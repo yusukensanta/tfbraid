@@ -537,6 +537,14 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if opt.Isolate != nil {
 		// Before this engine reads the backend: it runs with everything that
 		// the job has.
+		//
+		// This check and asTheBaseHas below compare with the base of the plan,
+		// and not with the commit of the base branch (branch.sha), as
+		// programsOfTheBase does. The two are one commit here: only a rollback
+		// plans a base that tfbraid made (PlanOptions.branch), and a rollback
+		// has no Isolate (RollbackOptions.apply). Should it get one, both have
+		// to ask for branch.sha: a checkout of the change can be as a base
+		// that was made from the change has it.
 		if err := CheckSettings(ctx, opt.Dir, rep.BaseSHA); err != nil {
 			return p, err
 		}

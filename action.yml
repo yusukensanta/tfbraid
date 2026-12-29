@@ -8,12 +8,17 @@ branding:
 inputs:
   command:
     description: >-
-      plan, apply, land, status, reconcile, export, recover, comment, approval, or merge. export writes the block rate, the
+      plan, apply, land, status, reconcile, export, recover, rollback, comment, approval, or merge. export writes the block rate, the
       conflict rate, and the drift repair rate of the last 28 days to the output report and the
       step summary. recover deals with the transaction of an apply that was cut off, which the
       input tx names: it reads the resources again, writes the state, and changes no resource. It
       is for a run started by hand or through the API (workflow_dispatch), in a job with the role of an apply,
-      and takes tx, base, actor, and engine. comment posts the report of a plan, an apply, or a land that another job
+      and takes tx, base, actor, and engine. rollback undoes what the transaction wrote that the
+      input tx names, as a transaction of its own, and is for such a run as well. Without digest
+      it plans the rollback and applies nothing: the result is blocked, the step does not fail
+      for it, and the output digest is what to approve. With digest it applies that plan and no
+      other, in a job with the role of an apply. It takes tx, base, digest, wait, actor, engine,
+      and inputs, and nothing makes it apply without a digest. comment posts the report of a plan, an apply, or a land that another job
       made, for a job that runs no code of the pull request: it takes report-file, comment-file,
       about, head, pr, working-directory, comment-author, environment, merge-method,
       approval-comment, and github-token, and installs nothing. approval refuses a run that nobody
@@ -46,7 +51,9 @@ inputs:
       is not the base branch. For approval it is required: the branch that
       pull requests are applied for, such as main or origin/main; for merge as well. For recover,
       the base branch, whose settings and backend recover then goes by, and which defaults to
-      HEAD: it is fetched first, and only origin/NAME or the whole ID of a commit is taken.
+      HEAD: it is fetched first, and only origin/NAME or the whole ID of a commit is taken. For
+      rollback, the base branch as it is now, which is applied without the change of the
+      transaction: it defaults to HEAD and is taken in the same two forms.
     default: ""
   head:
     description: >-
@@ -67,13 +74,15 @@ inputs:
     description: >-
       For apply, the plan digest that was approved, from the output of plan, together with head:
       a digest is the approval of one commit. For reconcile with apply-base, the digest of the
-      repair, from the output of an earlier run.
+      repair, from the output of an earlier run. For rollback, the digest of the plan of the
+      rollback, sha256: and 64 digits, from the output of a run without one: with it the rollback
+      is applied, without it only planned.
     default: ""
   auto-approve:
-    description: For apply, and for reconcile with apply-base, "true" applies whatever the plan is now.
+    description: For apply, and for reconcile with apply-base, "true" applies whatever the plan is now. Refused for rollback, which the action applies by digest only.
     default: "false"
   wait:
-    description: For apply, how long to queue while another transaction is in the way, such as 15m.
+    description: For apply and rollback, how long to queue while another transaction is in the way, such as 15m.
     default: ""
   actor:
     description: >-
@@ -82,8 +91,8 @@ inputs:
     default: ""
   tx:
     description: >-
-      For recover, the ID of the transaction, as tfbraid status and the report of its apply show
-      it: letters and digits. Required there.
+      For recover and rollback, the ID of the transaction, as tfbraid status and the report of
+      its apply show it: letters and digits. Required there.
     default: ""
   apply-base:
     description: >-
@@ -112,7 +121,7 @@ inputs:
     default: ""
   inputs:
     description: >-
-      For plan, apply, and reconcile, files or directories of the root module that the plan needs and git
+      For plan, apply, reconcile, and rollback, files or directories of the root module that the plan needs and git
       does not track, such as terraform.tfvars: one path on each line, relative to
       working-directory. They add to "inputs" in .tfbraid/config.yaml of the base branch.
     default: ""
@@ -160,7 +169,9 @@ inputs:
     description: >-
       Whether the step fails when the result is blocked: another transaction is in the way, or
       a landing was refused.
-      Defaults to "false" for plan, where it is a forecast, and "true" otherwise.
+      Defaults to "false" for plan, where it is a forecast, and "true" otherwise. A rollback
+      without digest that is planned and waits for its approval does not fail the step by
+      default; one that tfbraid refuses does.
     default: ""
   github-token:
     description: >-
@@ -241,7 +252,8 @@ outputs:
   digest:
     description: >-
       The plan digest, to be approved and passed to apply, or to reconcile with apply-base. For
-      approval by a comment, the digest that was approved.
+      rollback, the digest of the plan of the rollback, to be passed to a run of rollback that
+      applies it. For approval by a comment, the digest that was approved.
     value: ${{ steps.run.outputs.digest || steps.comment.outputs.digest || steps.approval.outputs.digest }}
   commit:
     description: >-
@@ -250,7 +262,7 @@ outputs:
       For approval, the commit that was approved; empty if it was not.
     value: ${{ steps.run.outputs.commit || steps.comment.outputs.commit || steps.approval.outputs.commit }}
   transaction:
-    description: ID of the transaction
+    description: ID of the transaction. For rollback, that of the rollback itself, which is a transaction of its own.
     value: ${{ steps.run.outputs.transaction || steps.comment.outputs.transaction }}
   report:
     description: Path of the report as JSON (docs/spec/report.schema.json; for export, docs/spec/export.schema.json)

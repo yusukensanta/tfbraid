@@ -19,7 +19,7 @@ Before it, check out with `fetch-depth: 0`, set up credentials and Terraform or
 OpenTofu, and run `terraform init`. The setup actions may keep their wrapper
 script: tfbraid runs the binary behind it.
 
-Before `plan` and `apply`, and before `land` and `recover` with `base`, the action fetches the
+Before `plan` and `apply`, and before `land`, `recover`, and `rollback` with `base`, the action fetches the
 base branch when the base is
 a branch of `origin`, such as `origin/main`, which it is by default for a pull
 request. The checkout of a job can be minutes old by then, and tfbraid refuses
@@ -61,33 +61,35 @@ action builds from source at the pinned commit.
 
 | Input | For | Meaning |
 |---|---|---|
-| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `recover`, `comment`, `approval`, or `merge` |
-| `working-directory` | plan, apply, land, status, reconcile, export, recover | the root module, default `.` |
-| `coordinator` | plan, apply, land, status, reconcile, export, recover | `s3://bucket/prefix`, `gcs://bucket/prefix`, or `azblob://account/container/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
-| `engine` | plan, apply, land, reconcile, recover | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
-| `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
+| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `recover`, `rollback`, `comment`, `approval`, or `merge` |
+| `working-directory` | plan, apply, land, status, reconcile, export, recover, rollback | the root module, default `.` |
+| `coordinator` | plan, apply, land, status, reconcile, export, recover, rollback | `s3://bucket/prefix`, `gcs://bucket/prefix`, or `azblob://account/container/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
+| `engine` | plan, apply, land, reconcile, recover, rollback | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
+| `inputs` | plan, apply, reconcile, rollback | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `base` | plan, apply, land, reconcile | a commit, or the base branch. Written as `origin/main` (or `remotes/origin/main`, `refs/remotes/origin/main`), it is the branch of origin: plan, apply, and land fetch it first, and that fetch changes no other ref and not `FETCH_HEAD` (git 2.29 or newer; with an older one it writes `FETCH_HEAD`, and the log says so). `origin/HEAD` and other symbolic refs are not fetched: name the branch. Land takes only that form or the whole ID of a commit, and ends with an error for anything else, as `main`, `origin/main~1`, `FETCH_HEAD`, or a tag, and where the fetch fails: it records the commit of the base branch as origin has it now. The whole ID of a commit, of the length that the IDs of the repository have, is taken as what the workflow says the base is, and is not checked to be on a branch. For plan, apply, and reconcile every other value is passed to tfbraid as it is, with nothing fetched, and means what it means for `-base` of tfbraid: the bare name `main` is the local branch if the clone has one, else the branch of origin as the clone has it, which may be old; never the branch of origin are a name of capital letters, digits, `_`, and `-` only, such as `FETCH_HEAD`, a name that begins with `refs/`, `heads/`, `tags/`, `remotes/`, or a remote, and what begins the ID of an object. A bare name that a tag or another ref has on another commit is refused, so whoever can push a tag or a branch of the name of the base can make the step fail, and cannot choose the base: write `origin/main`, or the ref in full, as `refs/heads/main` |
 | `head` | apply with `digest` | required: the commit that the approved plan was made of, with all 40 or 64 digits of its ID. No default, and no name: a branch, `HEAD`, and the head of the pull request can be another commit by now |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
 | `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |
 | `base` | recover | the base branch, whose settings and backend recover goes by (`-base`); default: what is checked out. Like land, it takes only `origin/NAME`, which is fetched first, or the whole ID of a commit |
-| `tx` | recover | required: the ID of the transaction, letters and digits. See [recover by hand](#recover-by-hand) |
+| `base` | rollback | the base branch as it is now, which the rollback applies without the change of the transaction (`-base`); default: what is checked out. Like land, it takes only `origin/NAME`, which is fetched first, or the whole ID of a commit |
+| `tx` | recover, rollback | required: the ID of the transaction, letters and digits. See [recover by hand](#recover-by-hand) and [roll back by hand](#roll-back-by-hand) |
 | `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
 | `unfinished` | land | `true` lands a transaction whose apply did not finish (`-unfinished`). For a run that a person starts for one transaction |
 | `unmerged` | land | `true` lands although the base branch does not have the change that was applied (`-unmerged`). For a run that a person starts for one transaction |
 | `skip-outputs` | land | `true` releases without bringing outputs up to date (`-skip-outputs`) |
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
-| `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
-| `wait` | apply | how long to queue, such as `15m` |
-| `actor` | apply, land, reconcile with `apply-base`, recover | `kind:name`; default: the login that started the workflow, as `human:NAME`, or as `agent:NAME` where the login ends in `[bot]` |
+| `digest` | rollback | the digest of the plan of the rollback, `sha256:` and 64 digits, as a run without it gave it as its output. Without it the rollback is planned and nothing is applied; with it that plan is applied, and no other |
+| `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is. A rollback is refused with it: the action applies one by its digest only |
+| `wait` | apply, rollback | how long to queue, such as `15m` |
+| `actor` | apply, land, reconcile with `apply-base`, recover, rollback | `kind:name`; default: the login that started the workflow, as `human:NAME`, or as `agent:NAME` where the login ends in `[bot]` |
 | `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
 | `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |
 | `isolate-file` | plan with `isolate` | files and directories that the engine can read as well, one absolute path on each line (`-isolate-file`) |
 | `isolate-credentials` | plan with `isolate` | `true` gives the engine AWS credentials of its own (`-isolate-credentials`), from the three variables `TFBRAID_ISOLATED_AWS_*` in `env` of the step. Default `false`; anything else than these two is an error |
 | `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts) |
 | `github-token` | plan, apply, land | default: none, and no comment is written. With a token the job that ran tfbraid writes the comment itself: see [one job with a token](#one-job-with-a-token) |
-| `github-token` | status, reconcile, export, recover | writes nothing. As for every command that installs tfbraid, the step that downloads a release reads its attestation with it; default: the token of the job |
+| `github-token` | status, reconcile, export, recover, rollback | writes nothing. As for every command that installs tfbraid, the step that downloads a release reads its attestation with it; default: the token of the job |
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
@@ -113,7 +115,7 @@ action builds from source at the pinned commit.
 | `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, as for approval |
 | `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
-| `fail-on-blocked` | plan, apply, land, status, reconcile, export | default: `false` for plan, `true` otherwise |
+| `fail-on-blocked` | plan, apply, land, status, reconcile, export, rollback | default: `false` for plan, `true` otherwise. A rollback without `digest` whose plan waits for its approval does not fail the step by default: see [roll back by hand](#roll-back-by-hand) |
 
 **An input that the command does not use.** The table says which command
 uses which input, and the action has the same as a list, `action/inputs.txt`.
@@ -375,6 +377,7 @@ the landing after it in [another](../../e2e/merge/README.md). A landing on a pus
 its environment. An [approval by a comment](#approve-with-a-comment) ran in
 [a fourth](../../e2e/approval-comment/README.md). All were without a cloud and with OpenTofu. **These were written and not run on GitHub:**
 [land](#land) by hand, [recover by hand](#recover-by-hand),
+[roll back by hand](#roll-back-by-hand),
 [reconcile](rollback-and-reconcile.md#reconcile),
 [one job with a token](#one-job-with-a-token), and the examples for `isolate`,
 `isolate-credentials`, and `accept-loss`.
@@ -1659,7 +1662,10 @@ The action runs `tfbraid recover <tx>` with `-dir`, with `-coordinator` and
 `-engine` where they are given, with `-actor` as for an apply, and with
 `-base` for the input `base`, here `-base refs/remotes/origin/main`. `-json`
 and `-markdown` write the report. It passes nothing else, and no input can
-make it. `fail-on-blocked` does nothing for recover, which has no blocked
+make it. It starts tfbraid without the variables that name the files of the
+runner, such as `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY`, and writes the
+outputs and the summary itself: [roll back by hand](#roll-back-by-hand) says
+what that is worth. `fail-on-blocked` does nothing for recover, which has no blocked
 result. It takes the ID only in the form that tfbraid gives one, letters and
 digits, and ends with an error before it starts tfbraid otherwise. It
 fetches the base branch first and ends with an error where it cannot, or where
@@ -1704,6 +1710,269 @@ is there. Where it is not, as after the branch was deleted, recover ends with
 an error that says so and has done nothing: add a step before the action that
 fetches the head of the pull request, `git fetch origin pull/N/head`. This
 workflow was written and not run on GitHub.
+
+## Roll back by hand
+
+`tfbraid rollback <tx>` undoes what a transaction wrote, as a transaction of
+its own ([rolling back](rollback-and-reconcile.md#rolling-back)). This
+workflow runs it from GitHub, for one transaction, with the approval by
+digest that an apply has: the first job plans the rollback and applies
+nothing, a reviewer reads what it reported, and the second job plans again
+and applies only a plan that has the digest of the first.
+
+**Two runs of the command.** `command: rollback` without `digest` plans the
+rollback. tfbraid answers `blocked` with exit code 3 and the digest of the
+plan, and nothing is reserved or applied. The step does not fail for that
+answer: it is what the run was asked for. Its outputs are `result`, which is
+`blocked`, `digest`, and `report`, and the summary of the run shows what the
+rollback would write. With `digest` the command applies the rollback if its
+plan still has that digest. If the plan is another one by then, nothing is
+applied, the step fails with exit code 3 and `PLAN_CHANGED`, and the output
+`digest` is that of the plan of now: start the workflow again. Nothing that
+the action is given applies a rollback without a digest. `auto-approve` is
+refused for it, and the step fails before tfbraid is started.
+
+**Who may start it.** As for [recover by hand](#recover-by-hand): the action
+runs rollback only in a run started by hand or through the API
+(`workflow_dispatch`), and the gate that counts is the environment. Start it
+on the default branch.
+
+**What the two roles need.** Both jobs name the environment of the applies,
+whose reviewers approve each run, and take their role. The job `apply`
+changes resources. The job `plan` changes none, and it has the same gate all
+the same: the plan of a rollback runs code of the base branch, its providers
+and modules, and for a change that was applied and not merged it also runs
+the configuration of that change, with a role of the cloud, and a rollback
+opens the coordinator as a command that writes, also where it only plans, so
+a role that can only read does not do for it. So the reviewers are asked
+twice, once before anything of the rollback runs and once when the plan is
+there to read: that is the price of planning the rollback behind the gate of
+an apply.
+
+**What the job `plan` writes.** It changes no resource, and it does not write
+the state or take its lock: tfbraid reads the state once and plans in a copy
+of the checkout with a state file of its own. In the coordinator it leaves no
+reservation, no transaction, no event in a journal, and no attempt in the
+measurements, so nothing waits for an approval that never comes: a plan that
+nobody approves needs no `recover` and nothing that runs out, and the run
+that waits for its reviewers holds nothing but the place in `concurrency`.
+What it sends is what every command that writes sends when it opens the
+coordinator. To S3, Google Cloud Storage, and Azure Blob Storage these are
+conditional writes of `probe.json` that the store refuses, which is the check
+that it honors conditions. A place that has no coordinator yet gets an empty
+one, with its key for digests, and the rollback then ends with the error that
+the transaction is not there: look at `TFBRAID_COORDINATOR` first. A SQLite
+log of an older version is brought to the schema of this one. The checkout of
+the job gets the commits that the plan was made from, and the runner is gone
+with them.
+
+**Read the summary of the job `plan`, not the title.** `run-name` is the
+input as it was typed. The summary of `plan` shows what tfbraid reported: the
+transaction that is undone and its pull request, the resources that the
+rollback writes, and the digest. The job `apply` is given the digest by the
+output of the job `plan`, and not by anything that a person typed.
+
+**What the summary proves, and what it does not.** It is no proof against the
+code that the plan ran. That code is the configuration of the base branch,
+with its providers, its modules, and its `external` programs, and, for a
+transaction that was applied and not merged, the configuration of that change,
+which already ran once with the role of an apply. tfbraid passes the
+environment of the job on to the engine, and the code runs as the user of the
+job. So it can read what the processes of the job were started with and leave
+a process behind, and it can write what the reviewer reads: a line above the
+report in the summary, a summary that is rewritten after tfbraid has ended, a
+second `digest=` line among the outputs, which the runner takes in place of
+the first. The summary, the output `digest`, and the report can each have been
+written by that code, whatever they look like.
+
+The action makes this harder, and does not close it. For a recover and a
+rollback it starts tfbraid without the variables that name the files of the
+runner, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_ENV`, `GITHUB_PATH`,
+and `GITHUB_STATE`, and writes the outputs and the summary itself, after
+tfbraid has ended. The code of the plan, and a process that it leaves behind,
+is not told where those files are. That is hardening and no boundary: the code
+still reaches the file system of the runner and the processes of the job, and
+can find the files there. `isolate`, which keeps such code apart from the job,
+is for the plan of a pull request and not for a rollback: the action refuses
+the input with any other command than `plan`, since a rollback is an apply
+([running the engine apart](isolation.md#running-the-engine-apart)).
+
+What to rely on:
+
+- **The plan that is applied is the one that the job `apply` makes.** tfbraid
+  plans the rollback again there, compares the digest of that plan with the
+  one it was given, and applies only where they are the same. So nothing is
+  applied that was not planned in the job `apply`, from the base branch as
+  that job fetched it and the transaction that the input names. A digest that
+  the code of the plan made up fits no plan, and applies nothing.
+- **Not that the plan is the one you read.** A summary that was rewritten can
+  show other resources than the digest stands for. The artifact
+  `tfbraid-rollback-plan` has the same limit: its two files were written in
+  the job that ran the code.
+- **The base branch is what a review let in**, if it is protected
+  ([whom a workflow can trust](#whom-a-workflow-can-trust)). The case to think
+  about is a transaction that was applied and not merged: its change was
+  approved for an apply, and nobody merged it.
+- **For a change that you do not trust, roll back at a machine.** There
+  tfbraid prints the plan to your terminal, and no summary, output, or
+  artifact of a job stands between it and you. Read the commit of the change
+  first, as before any apply: its code runs there too, with what the machine
+  holds.
+
+```yaml
+name: tfbraid rollback
+run-name: roll back transaction ${{ inputs.tx }}
+on:
+  workflow_dispatch:
+    inputs:
+      tx: { description: "ID of the transaction to undo, as tfbraid status and the report of its apply show it", required: true }
+permissions: {}
+# Two rollbacks of one transaction must not overlap. Those of different
+# transactions may.
+concurrency: tfbraid-rollback-${{ inputs.tx }}
+jobs:
+  # What the reviewer reads before the second approval: the plan of the
+  # rollback. Nothing is reserved or applied here.
+  plan:
+    runs-on: ubuntu-latest
+    # The environment of the applies here, too: the plan runs configuration
+    # with a role of the cloud and opens the coordinator as a writer.
+    environment: tfbraid-apply
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    outputs:
+      digest: ${{ steps.plan.outputs.digest }}
+    steps:
+      # The default branch, with the history and the branches: a rollback
+      # needs the commits of the transaction. With its credentials: the
+      # action fetches the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
+      # ... the credentials of the apply, setup-terraform ...
+      - run: terraform init
+      - id: plan
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: rollback
+          tx: ${{ inputs.tx }}
+          base: origin/main
+      - if: ${{ !cancelled() && steps.plan.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-rollback-plan
+          retention-days: 30
+          path: |
+            ${{ steps.plan.outputs.report }}
+            ${{ steps.plan.outputs.comment-file }}
+  apply:
+    needs: plan
+    # Only where there is a plan to approve.
+    if: ${{ needs.plan.outputs.digest != '' }}
+    runs-on: ubuntu-latest
+    # Required reviewers, and the default branch as the only one that may
+    # deploy: the environment of the applies, and their role. This approval
+    # is the one of the plan.
+    environment: tfbraid-apply
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
+      # ... the credentials of the apply, setup-terraform ...
+      - run: terraform init
+      - id: rollback
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: rollback
+          tx: ${{ inputs.tx }}
+          base: origin/main
+          digest: ${{ needs.plan.outputs.digest }}
+          wait: 15m
+      - if: ${{ !cancelled() && steps.rollback.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-rollback
+          retention-days: 30
+          path: |
+            ${{ steps.rollback.outputs.report }}
+            ${{ steps.rollback.outputs.comment-file }}
+```
+
+The action runs `tfbraid rollback <tx>` with `-dir`, with `-coordinator` and
+`-engine` where they are given, with `-input` for each line of `inputs`, with
+`-actor` as for an apply, with `-base` for the input `base`, here
+`-base refs/remotes/origin/main`, and with `-digest` and `-wait` where those
+inputs are given. `-json` and `-markdown` write the report. It passes nothing
+else, and no input can make it. It takes the ID as recover does, and a digest
+only in the form of one, `sha256:` and 64 digits, and ends with an error
+before it starts tfbraid otherwise. It fetches the base branch first and ends
+with an error where it cannot, or where `base` is neither `origin/NAME` nor
+the whole ID of a commit: a rollback applies that commit without the change,
+and an old one would undo what was merged since. Both jobs name the branch,
+and each fetches it. If the base branch got a commit between the two, the
+plan of the second job can be another one, and then nothing is applied.
+
+**When the step fails.** By default, a rollback without `digest` fails the
+step for every answer but two: the plan that waits for its approval, and a
+rollback that has nothing left to do, which ends `ok`. The plan that waits is
+the whole answer of tfbraid for one: exit code 3, the result `blocked`, a
+transaction that is `PLANNED` and has a digest, and `PLAN_CHANGED` as the one
+finding that blocks. A report that lacks one of these fails the step. The job `apply` is
+skipped where the job `plan` gave no digest. Where tfbraid refuses the rollback, as for later
+transactions that build on this one (`DEPENDENT_TX`), a write that can only
+be undone with a loss (`NOT_REVERSIBLE`), or a change that cannot be taken
+out of the base branch (`MERGE_CONFLICT`), the exit code is 3 as well, but
+there is no digest: the step fails, and the report says what to do first.
+With `digest`, every blocked answer fails the step, as for an apply.
+`fail-on-blocked` set to `true` or `false` decides for all of these alike.
+
+**What it did** is in three places, as for a recover. The last line of the
+step in the log has the exit code, the result, the transaction of the
+rollback with its status, and the codes of the findings:
+
+```
+tfbraid rollback: ended with exit code 0, result ok, transaction 01KD4N7C3W5X8Y0Z2A4B6D8F9G COMMITTED, findings CONFIG_DRIFT, NOT_RESTORED
+```
+
+The transaction of that line, and of the output `transaction`, is the
+rollback itself, and not the one that it undoes. The ID of a run that only
+plans is of no use later: the run that applies has another. The summary of the run has the report as a
+person reads it, and the output `report` is the path of its JSON. No comment
+is written on a pull request.
+
+Four things the action does not do, and a person at a machine does them:
+
+- **Accept a loss.** `tfbraid rollback <tx> -accept-loss <address>` undoes a
+  write although that loses something, such as the data of an object that is
+  created again. The input `accept-loss` is for plan and apply, means
+  something else there, and is refused with rollback.
+- **Apply without a digest**, with `-auto-approve`.
+- **Put the revert on the base branch.** Where the base branch has the
+  change, the rollback applies a commit that is the base branch without it,
+  and the report names that commit (`rollback.revert_commit`, and the next
+  action of the note `CONFIG_DRIFT`). The commit is in the checkout of the
+  job `apply` and nowhere else, the job may only read the repository, and its
+  runner is gone with it. So write the revert as a pull request by hand: its
+  content is the base branch without the change. Or give the job a step that
+  pushes the commit to a branch, with the command that the report has for
+  it. That needs `contents: write` in the job that holds the role of the
+  applies, which is yours to decide, and the example does not do it.
+  `tfbraid recover` of such a rollback needs the commit in its clone, too.
+- **Land the rollback.** A rollback keeps its reservation until
+  `tfbraid land <rollback>`, with the ID of the output `transaction`. The
+  action lands by the pull request of a transaction, and a rollback has none.
+
+A rollback that failed part way is PARTIAL, like an apply. Start the workflow
+again, with the ID of the transaction that is undone: it goes on with the
+same rollback. If it ended `IN_DOUBT`, recover the rollback first, by its own
+ID ([a job that died](troubleshooting.md#a-job-that-died)). This workflow
+was written and not run on GitHub.
 
 ## One job with a token
 

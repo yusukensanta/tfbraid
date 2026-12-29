@@ -40,8 +40,9 @@ Part of [Using tfbraid](../usage.md). Exit codes, findings, and what to do for e
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](rollback-and-reconcile.md#reconcile) |
 | 4, `STRICT_MODE` from reconcile | this run switched strict mode on: too many of the changes that landed caused drift | look at the transactions that `tfbraid mode` names, then switch back: see [Strict mode](rollback-and-reconcile.md#strict-mode) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
+| 3, `PLAN_CHANGED` from rollback | the rollback is planned, and nobody has approved that plan, or the plan is not the one whose digest was given | review the writes, then run it again with `-digest` and the digest of the report. From GitHub the workflow [roll back by hand](github-actions.md#roll-back-by-hand) does both: its first job ends with this finding and does not fail for it |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](rollback-and-reconcile.md#rolling-back) |
-| 3 or 5, `NOT_REVERSIBLE` | a rollback: a write cannot be undone (5), or only with a loss (3) | for a loss, `-accept-loss <address>`; else decide by hand what puts things right |
+| 3 or 5, `NOT_REVERSIBLE` | a rollback: a write cannot be undone (5), or only with a loss (3) | for a loss, `-accept-loss <address>`, at a machine: the action does not accept a loss for a rollback; else decide by hand what puts things right |
 | 3, `MERGE_CONFLICT` from plan or apply | the change does not merge into the base branch | bring the branch up to date and solve the conflict |
 | 3, `MERGE_CONFLICT` from rollback | the change cannot be taken out of the base branch | write the revert as a pull request and apply it like any change |
 | `NOT_SETTLED`, a note | outputs, or resources that another transaction holds, were left as they are | nothing for now: `tfbraid reconcile`, in a checkout of the base branch, looks at them again |
@@ -225,7 +226,8 @@ the apply. What to do depends on why:
   out the base branch, and land again. With `-base origin/main`, fetch first.
 - It is not merged: merge it, then land.
 - The change is given up: `tfbraid rollback -base origin/main <tx>` undoes it in the resources
-  and ends the transaction. See [rolling back](rollback-and-reconcile.md#rolling-back).
+  and ends the transaction. See [rolling back](rollback-and-reconcile.md#rolling-back), and
+  for GitHub [roll back by hand](github-actions.md#roll-back-by-hand).
 - It is a rollback, and its commit is not on the base branch yet: the next
   action is the push that makes a branch of it.
 
