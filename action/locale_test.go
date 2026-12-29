@@ -13,8 +13,8 @@ import (
 	"testing"
 )
 
-// The function matches, as shared.sh and run.sh have it: the one place where
-// a script tests with [[ =~ ]], in the locale C.
+// The function matches, as shared.sh has it: the one place where a script
+// tests with [[ =~ ]], in the locale C.
 const matchesInC = "matches() {\n  local LC_ALL=C\n  [[ $1 =~ $2 ]]\n}\n"
 
 var (
@@ -58,11 +58,9 @@ func scriptsOfTheAction(t *testing.T) map[string][]string {
 // that differs: the next test runs them where it has one.
 func TestScriptsTestRangesOnlyInMatches(t *testing.T) {
 	scripts := scriptsOfTheAction(t)
-	// The function is in shared.sh, and run.sh has a copy that is the same.
-	for _, name := range []string{"shared.sh", "run.sh"} {
-		if n := strings.Count(strings.Join(scripts[name], "\n"), "\n"+matchesInC); n != 1 {
-			t.Errorf("%s has the function matches %d times in the form that tests in the locale C, and needs it once:\n%s", name, n, matchesInC)
-		}
+	// The function is in shared.sh, and nowhere else.
+	if n := strings.Count(strings.Join(scripts["shared.sh"], "\n"), "\n"+matchesInC); n != 1 {
+		t.Errorf("shared.sh has the function matches %d times in the form that tests in the locale C, and needs it once:\n%s", n, matchesInC)
 	}
 	inMatches := strings.Split(matchesInC, "\n")[2]
 	for name, lines := range scripts {
@@ -80,7 +78,7 @@ func TestScriptsTestRangesOnlyInMatches(t *testing.T) {
 					t.Errorf("%s\ntests with =~ outside of matches, with an expression that can have a range", at)
 				}
 			}
-			if line == inMatches && name != "shared.sh" && name != "run.sh" {
+			if line == inMatches && name != "shared.sh" {
 				t.Errorf("%s has a copy of matches: read shared.sh", name)
 			}
 			if callOfMatches.MatchString(code) {
@@ -97,12 +95,12 @@ func TestScriptsTestRangesOnlyInMatches(t *testing.T) {
 				}
 			}
 		}
-		// Whoever calls matches has it: from shared.sh, or as run.sh has it.
+		// Whoever calls matches has it from shared.sh.
 		// The two parts of approval.sh are read by it, after shared.sh.
 		text := strings.Join(lines, "\n")
 		reads := readsShared.MatchString(text)
 		switch {
-		case !calls, name == "run.sh", name == "shared.sh", reads:
+		case !calls, name == "shared.sh", reads:
 		case name == "approval-review.sh" || name == "approval-comment.sh":
 			whole := strings.Join(scripts["approval.sh"], "\n")
 			first, part := strings.Index(whole, "/shared.sh\"\n"), strings.Index(whole, "/"+name+"\"\n")
@@ -243,7 +241,7 @@ func TestScriptsMatchInTheLocaleCWhereAnotherDiffers(t *testing.T) {
 			t.Errorf("inputs.sh with a name: exit %d\n%s", code, out)
 		}
 	}
-	// run.sh, with its copy: the ID of a commit with such a character.
+	// run.sh, which reads it too: the ID of a commit with such a character.
 	if char := differs(locale, digit); char != "" {
 		ran++
 		remote := t.TempDir()

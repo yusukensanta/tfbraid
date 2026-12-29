@@ -10,8 +10,8 @@
 # locale of the job. What the brackets of the expression caught is in
 # BASH_REMATCH afterwards, as after [[ =~ ]].
 #
-# No script tests with [[ =~ ]] itself, and a test says so. run.sh has a copy
-# of this function.
+# No script tests with [[ =~ ]] itself, and none has a copy of this function:
+# a test says so.
 matches() {
   local LC_ALL=C
   [[ $1 =~ $2 ]]
