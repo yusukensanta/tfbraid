@@ -135,7 +135,7 @@ plan はプルリクエストのコードを実行します。そのため、pla
 持たせません。このジョブはレポートとコメントをファイルに書き出すだけで、コメントの投稿は、
 プルリクエストのコードを一切実行しない別のワークフローが行います。
 コピーして使えるワークフロー、それぞれが誰を信頼できるか、plan の承認が何を意味するかは
-[docs/usage.md](docs/usage.md#github-actions)(英語)にあります。
+[docs/usage/github-actions.md](docs/usage/github-actions.md#github-actions)(英語)にあります。
 
 ## 現在できること
 

@@ -335,7 +335,7 @@ jobs:
           test "$(jq -c '.kinds.change | [.outcomes.plan_changed, .outcomes.committed, .not_reconciled]' "$EXPORT_REPORT")" = '[1,1,0]'
           grep '^| Conflict rate: .* | 50% | 1/2 |$' "$EXPORT_SUMMARY"
           cd "$RUNNER_TEMP/demo" && terraform plan -detailed-exitcode -input=false
-      # The command comment, as docs/usage.md uses it in a job of its own, here
+      # The command comment, as docs/usage/github-actions.md uses it in a job of its own, here
       # with a stand-in for gh: this job has no pull request to write to. What
       # the command refuses is in the tests of the action (action/comment_test.go).
       - name: A stand-in for gh that keeps what it is given
@@ -399,7 +399,7 @@ jobs:
           fi
           END
           git add -A && git commit -q -m change
-          # The work tree is the base, as docs/usage.md has it for isolate.
+          # The work tree is the base, as docs/usage/isolation.md has it for isolate.
           git checkout -q main
           echo "OF_THE_JOB=a-variable-of-the-job" >> "$GITHUB_ENV"
       # As Ubuntu 24.04 is without a step that allows it, whatever the image of
@@ -451,7 +451,7 @@ jobs:
       - id: apart
         if: runner.os == 'Linux'
         uses: ./
-        # In env of the step, where docs/usage.md has the credentials of the engine.
+        # In env of the step, where docs/usage/isolation.md has the credentials of the engine.
         env:
           FOR_THE_ENGINE: given
         with:
@@ -491,7 +491,7 @@ jobs:
           test "$(jq -c '[.writes[]? | "\(.action) \(.address)"]' "$RUNNER_TEMP/apart.json")" = '["update terraform_data.a"]'
           test "$(jq -c '[.writes[]? | "\(.action) \(.address)"]' "$REPORT")" = '[]'
 
-  # The action pinned to the commit of a release, as docs/usage.md tells users to
+  # The action pinned to the commit of a release, as docs/usage/github-actions.md tells users to
   # do it: it installs the binary of the release, also on macOS, and leaves the
   # Go version of the job alone. This is the action of that release and not of
   # the commit under test, so change the commit after a release.
@@ -600,7 +600,7 @@ jobs:
       - run: docker build -t tfbraid .
       - run: docker run --rm tfbraid --help
 
-  # The commits that docs/usage.md tells users to pin, and those of action.yml,
+  # The commits that the pages of docs/usage.md tell users to pin, and those of action.yml,
   # are the versions named beside them. It asks each repository for one tag.
   pins:
     runs-on: ubuntu-latest
@@ -609,7 +609,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: e2e/pins.sh docs/usage.md action.yml
+      - run: e2e/pins.sh docs/usage.md docs/usage/*.md action.yml
 
   # An approval asks GitHub who pushed, with the token of a job. The tests have
   # a stand-in for GitHub.

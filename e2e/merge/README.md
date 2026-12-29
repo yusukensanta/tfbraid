@@ -15,7 +15,7 @@ or `trial-base-rules`, and the second workflow took no other. The state was empt
 in every run and was thrown away; the coordinator and the state were files that one
 job handed to the next. There was no secret and no cloud role. **Do not copy that
 part into a real workflow.** The comment at the top of `trial-merge.yml` said what
-else differed from the examples of [docs/usage.md](../../docs/usage.md#merge-and-land-in-the-same-run).
+else differed from the examples of [docs/usage/github-actions.md](../../docs/usage/github-actions.md#merge-and-land-in-the-same-run).
 
 It ran on 27 December 2026: see [how it ended](#how-it-ended).
 

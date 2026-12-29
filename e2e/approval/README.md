@@ -16,7 +16,7 @@ while they were there.
 | `.github/workflows/trial-approval-plan.yml` | planned a pull request that changed this directory |
 | `.github/workflows/trial-approval.yml` | posted the plan, waited for the reviewer, applied, and recorded what GitHub said |
 
-Both were the examples of [docs/usage.md](../../docs/usage.md#github-actions);
+Both were the examples of [docs/usage/github-actions.md](../../docs/usage/github-actions.md#github-actions);
 the comment at the top of each said what differed and why. The state was empty in
 every run and was thrown away with the runner, so each apply created the one
 value again. The coordinator was a file that the plan job handed to the apply

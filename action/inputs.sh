@@ -21,7 +21,7 @@ for name in isolate isolate-credentials; do
   if [ "$name" = isolate ]; then value=${INPUT_ISOLATE:-}; else value=${INPUT_ISOLATE_CREDENTIALS:-}; fi
   case $value in
     false) ;;
-    true) [ "$cmd" = plan ] || fail "$name is for command plan only, and nothing was run: with another command nothing is isolated. docs/usage.md, \"Running the engine apart\", says why" ;;
+    true) [ "$cmd" = plan ] || fail "$name is for command plan only, and nothing was run: with another command nothing is isolated. docs/usage/isolation.md, \"Running the engine apart\", says why" ;;
     *) fail "$name must be \"true\" or \"false\"" ;;
   esac
 done

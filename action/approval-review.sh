@@ -68,7 +68,7 @@ said=$(jq -rs --arg environment "$environment" "$common"'
 ' "$answer" 2>/dev/null) || said=unreadable
 case $said in
   "ok "*) ;;
-  none) fail "nobody approved this run: GitHub started the job, and has no approval of it for the environment \"$environment\". Either the environment has no required reviewers, or it was never made and GitHub made it without any rule, or its name is written in another way here. In a private repository, required reviewers need GitHub Enterprise. Set the reviewers and plan again. Where there can be none, start the apply by hand, as docs/usage.md of tfbraid says under Apply by hand: whoever may write to the repository can do that. The other way is a comment, as the same page says under Approve with a comment" ;;
+  none) fail "nobody approved this run: GitHub started the job, and has no approval of it for the environment \"$environment\". Either the environment has no required reviewers, or it was never made and GitHub made it without any rule, or its name is written in another way here. In a private repository, required reviewers need GitHub Enterprise. Set the reviewers and plan again. Where there can be none, start the apply by hand, as docs/usage/github-actions.md of tfbraid says under Apply by hand: whoever may write to the repository can do that. The other way is a comment, as the same page says under Approve with a comment" ;;
   rejected) fail "this run was rejected for the environment \"$environment\"" ;;
   # GitHub records this where an administrator starts a waiting job. Its
   # documentation of the answer does not name the state; the trial showed it.

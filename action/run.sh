@@ -21,7 +21,7 @@ fail() {
 # credentials, its files. What a job that plans or applies a pull request is
 # given, the code of that pull request can take. So the action has no token
 # unless the user gives one, and the comment is then posted by another job,
-# which runs no code of the pull request (comment.sh): see docs/usage.md.
+# which runs no code of the pull request (comment.sh): see docs/usage/github-actions.md.
 comment_token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
 
@@ -400,7 +400,7 @@ echo "::$token::"
 # again and again, they could give a digest of one content and a commit of
 # another. This narrows the time in which a rewrite counts to the moment
 # between tfbraid's end and these lines. It does not close it: what a job
-# reports about a pull request whose code it ran is no proof (docs/usage.md).
+# reports about a pull request whose code it ran is no proof (docs/usage/github-actions.md).
 report_json=$(cat "$report" 2>/dev/null) || report_json=""
 comment_text=""
 if [ "$cmd" != export ] && [ -s "$markdown" ]; then comment_text=$(cat "$markdown"); fi
@@ -513,7 +513,7 @@ fi
 # The action changes no setting of the machine, so it says which one is missing.
 if [ "$code" = 1 ] && [ "${INPUT_ISOLATE:-false}" = true ] &&
   [[ $(jq -r '.error // ""' <<<"$report_json" 2>/dev/null) == *"this machine does not let tfbraid make the namespaces"* ]]; then
-  echo "::error title=tfbraid::isolate: this machine does not allow what it needs, and nothing was planned. On Ubuntu 24.04 and later a step of the workflow before this one can allow it: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0. The action does not do so by itself, because every program of the machine can then make user namespaces: docs/usage.md, \"Running the engine apart\""
+  echo "::error title=tfbraid::isolate: this machine does not allow what it needs, and nothing was planned. On Ubuntu 24.04 and later a step of the workflow before this one can allow it: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0. The action does not do so by itself, because every program of the machine can then make user namespaces: docs/usage/isolation.md, \"Running the engine apart\""
 fi
 
 fail_on_blocked=$INPUT_FAIL_ON_BLOCKED
@@ -528,7 +528,7 @@ if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
     # the runner takes a line for a command again.
     codes=$(jq -r '[.findings[]? | select(.blocking == true) | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
     if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then
-      echo "tfbraid: blocked by $codes; see the report, and docs/usage.md, \"When something goes wrong\""
+      echo "tfbraid: blocked by $codes; see the report, and docs/usage/troubleshooting.md, \"When something goes wrong\""
     else
       echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
     fi

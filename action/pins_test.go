@@ -71,7 +71,11 @@ func TestPinsAreTheVersionsBesideThem(t *testing.T) {
 // Every action of the page and of action.yml has the form that the check reads:
 // with a git that knows no tag, each is asked for and none is passed over.
 func TestPinsReadsThePage(t *testing.T) {
-	out, _ := pins(t, "", filepath.Join("..", "docs", "usage.md"), filepath.Join("..", "action.yml"))
+	files := []string{filepath.Join("..", "action.yml")}
+	for _, name := range usagePages(t) {
+		files = append(files, filepath.Join("..", filepath.FromSlash(name)))
+	}
+	out, _ := pins(t, "", files...)
 	if strings.Contains(out, "not pinned") {
 		t.Error(out)
 	}

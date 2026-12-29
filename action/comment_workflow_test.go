@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// The workflow that answers a comment (ADR 0011), as docs/usage.md has it:
+// The workflow that answers a comment (ADR 0011), as docs/usage/github-actions.md has it:
 // what each job may, that the check comes first, and that no text of the event
 // reaches a script.
 

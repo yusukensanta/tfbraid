@@ -28,7 +28,7 @@ var ErrSystem = errors.New("-isolate works on Linux only, and nothing was run: l
 // ErrNamespaces is the error where the system is Linux and does not let this
 // user, or this container, make the namespaces.
 var ErrNamespaces = errors.New("-isolate: this machine does not let tfbraid make the namespaces that the engine would run in, and no engine was run without them. " +
-	"docs/usage.md, \"Running the engine apart\", says what they need")
+	"docs/usage/isolation.md, \"Running the engine apart\", says what they need")
 
 // Settings say what the engines of one command see beside the system.
 type Settings struct {

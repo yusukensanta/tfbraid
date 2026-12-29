@@ -28,7 +28,7 @@ TFBRAID_TEST_ENGINE=tofu go test ./internal/engine ./internal/tx ./cmd/tfbraid
 
 The tests of `plan -isolate` need Linux and user namespaces. Where a machine
 does not allow them, `go test ./...` skips these tests, and a run with an engine
-fails. [docs/usage.md](docs/usage.md#running-the-engine-apart) says what to set.
+fails. [docs/usage/isolation.md](docs/usage/isolation.md#running-the-engine-apart) says what to set.
 
 The S3 coordinator against a real server, such as RustFS, and the whole flow
 with the AWS provider against an emulator, such as moto:
@@ -119,13 +119,13 @@ only a person starts and approves; [e2e/trial/](e2e/trial/README.md) says how
 the account is set up. It sets `E2E_FULL`, as the job `e2e` of `verify.yml`
 does.
 
-The examples of docs/usage.md for GitHub were tried in this repository, without
+The examples of docs/usage/github-actions.md for GitHub were tried in this repository, without
 a cloud, by workflows that are removed since: an approval on GitHub
 ([e2e/approval/](e2e/approval/README.md)), an approval by a comment
 ([e2e/approval-comment/](e2e/approval-comment/README.md)), a merge after the
 apply ([e2e/merge/](e2e/merge/README.md)), and a landing on a push and an apply
 by hand ([e2e/land/](e2e/land/README.md)). Each page has the cases and how they
-ended. The tests of `action/` read the examples from docs/usage.md itself, and
+ended. The tests of `action/` read the examples from the pages of docs/usage.md themselves, and
 compare each with its copy in `action/testdata/examples`, which has the same
 YAML without the comments. So a change of an example fails
 `TestExamplesAreTheRecordedOnes` until the copy has it too, and a change of what
@@ -158,7 +158,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS; a plan with `isolate` on Linux, where a program of the change looks for a variable of the job, and its refusal on macOS |
 | `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
 | `docker` | the image builds and starts |
-| `pins` | every action that `docs/usage.md` and `action.yml` pin is at the commit that the tag of its version names (`e2e/pins.sh`) |
+| `pins` | every action that `docs/usage.md`, the pages of `docs/usage/`, and `action.yml` pin is at the commit that the tag of its version names (`e2e/pins.sh`) |
 
 Start it by hand, on the branch of a change that touches what it covers, from
 the Actions page or with `gh workflow run verify.yml --ref <branch>`.
@@ -271,7 +271,7 @@ the last release, and both are done on what will be tagged:
    what runs before it is verified, and tests that would still pass with the
    change removed.
 2. **The design.** Every checkable statement of [docs/DESIGN.md](docs/DESIGN.md),
-   the records in [docs/adr/](docs/adr/), [docs/usage.md](docs/usage.md), and
+   the records in [docs/adr/](docs/adr/), [docs/usage.md](docs/usage.md) with its pages, and
    the schemas in [docs/spec/](docs/spec/), against what the code does. A
    difference is settled one way or the other: the code changes, or the
    document does.
@@ -325,6 +325,17 @@ commit of the job `action-release` to the new tag and run `verify.yml`.
 is the one that counts. A change of one changes the other in the same pull
 request. A test in [release/readme_test.go](release/readme_test.go) fails where
 the two have other headings in number, other commands, or other links.
+
+## Links between the documents
+
+[docs/usage.md](docs/usage.md) is the first page of the guide, and its other
+pages are in `docs/usage/`. A test in [release/links_test.go](release/links_test.go)
+fails where a relative link of a markdown file leads to no file, or with `#`
+to no heading and no anchor of it. A heading of the guide that moves or gets
+another name keeps its old anchor in "Where things moved" of docs/usage.md,
+because released notes and issues link to it. The anchors that docs/usage.md
+had as one page are in `release/testdata/usage-anchors.txt`, and a test fails
+where one of them leads nowhere.
 
 ## Security
 
