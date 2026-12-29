@@ -23,10 +23,10 @@ var version string
 const (
 	exitOK    = 0
 	exitError = 1
-	// exitRefused is the answer no to action/run.sh (forTheAction). It is not
-	// exitError, with which an older tfbraid ends at a command that it does not
-	// know: the script tells the two apart.
-	exitRefused = 5
+	// exitRefused is the answer no to action/run.sh (forTheAction), and no code
+	// of a report. An older tfbraid ends with exitError at a command that it
+	// does not know, and the script tells the two apart.
+	exitRefused = 10
 )
 
 const usage = `tfbraid applies disjoint Terraform changes in parallel against one state.

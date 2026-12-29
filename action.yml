@@ -323,8 +323,8 @@ runs:
     # What is trusted is the commit that the workflow pins. If it is the commit of
     # a release, action/install.sh downloads the binary and proves that it was
     # built from that commit; otherwise it is built here. A second use in the
-    # same job finds it in place, and run.sh ends with an error if that one is
-    # older than the action.
+    # same job finds it in place, and run.sh ends with an error if that one
+    # does not know what the script asks of it.
     - id: binary
       if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge'
       shell: bash

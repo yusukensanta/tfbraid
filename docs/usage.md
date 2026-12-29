@@ -3456,7 +3456,8 @@ pull request ends with `STALE_BASE` once that one has merged and landed: start
 the job again.
 
 **Which commit to pin.** The first use in a job installs tfbraid; later uses find
-it there. How it is installed depends on the commit:
+it there, so pin every use in a job to the same commit. How it is installed depends
+on the commit:
 
 - The commit of a release later than v0.1.0: the action downloads the binary of
   the release, on Linux and macOS runners with amd64 or arm64. This is the fast

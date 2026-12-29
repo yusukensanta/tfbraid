@@ -146,12 +146,18 @@ func hasAt(ctx context.Context, around, top string) (bool, error) {
 		return false, err
 	}
 	depth := strings.Count(filepath.ToSlash(rel), "/") + 1
-	out, err := git(ctx, around, "ls-files", "-z")
+	out, err := git(ctx, around, "ls-files", "--stage", "-z")
 	if err != nil {
 		return false, unread(err)
 	}
 	seen := map[string]bool{}
-	for name := range strings.SplitSeq(out, "\x00") {
+	for entry := range strings.SplitSeq(out, "\x00") {
+		// <mode> <object> <stage>\t<path>. A submodule counts at any depth: a
+		// link in the work tree can lead to it from another place.
+		mode, name, _ := strings.Cut(entry, "\t")
+		if strings.HasPrefix(mode, "160000 ") && sameFile(filepath.Join(around, filepath.FromSlash(name)), top) {
+			return true, nil
+		}
 		parts := strings.SplitN(name, "/", depth+1)
 		if len(parts) < depth || name == "" {
 			continue

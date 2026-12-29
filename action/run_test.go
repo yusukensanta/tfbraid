@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+
+	_ "github.com/yusukensanta/tfbraid/internal/tx"
 )
 
 // The stand-ins of run.sh. tfbraid records its arguments and its whole
@@ -29,7 +31,7 @@ case $1 in
   check-*) echo "$*" >>"$FAKE/checked" ;;
 esac
 case $1 in
-  check-settings) if [ -e "$FAKE/settings-refused" ]; then exit 5; else exit 0; fi ;;
+  check-settings) if [ -e "$FAKE/settings-refused" ]; then exit 10; else exit 0; fi ;;
   check-directory) exec 'REAL' "$@" ;;
 esac
 printf '%s\n' "$*" >>"$FAKE/args"
@@ -75,8 +77,20 @@ type action struct {
 	real string
 }
 
-// tfbraid builds the program once for all tests, and TestMain deletes it.
+// tfbraid builds the program once for all tests, and TestMain deletes it. The
+// cache of go test does not see what another process reads: a change of the
+// packages counts through the import of internal/tx, and one of the program
+// because its files are read here.
 var tfbraid = sync.OnceValues(func() (string, error) {
+	files, err := filepath.Glob("../cmd/tfbraid/*.go")
+	if err != nil {
+		return "", err
+	}
+	for _, file := range files {
+		if _, err := os.ReadFile(file); err != nil {
+			return "", err
+		}
+	}
 	name := filepath.Join(buildDir, "tfbraid")
 	if out, err := exec.Command("go", "build", "-o", name, "../cmd/tfbraid").CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %w\n%s", err, out)

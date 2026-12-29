@@ -56,10 +56,10 @@ dir=$INPUT_WORKING_DIRECTORY
 git_in_dir() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" "$@"; }
 
 # Asks tfbraid whether the directory is one to run git in, with the command $1,
-# before this script does. No is exit code 5, and $2 says what that means. Any
-# other code is no answer: an older tfbraid ends with 1 at a command that it
-# does not know. The message can have names that a commit chose: until the token
-# is printed, the runner takes none of it for a workflow command.
+# before this script does. No is exit code 10, and $2 says what that means. Any
+# other code is no answer: an older tfbraid ends with 1, as at every command
+# that it does not know. Its message is printed as the output of the command is,
+# further down.
 ask_tfbraid() {
   local said token code=0
   said=$("$TFBRAID_BIN" "$1" "$dir" 2>&1) || code=$?
@@ -67,8 +67,8 @@ ask_tfbraid() {
   token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
   printf '%s\n' "::stop-commands::$token" "$said" "::$token::"
   case $code in
-    5) fail "$2; see the message above" ;;
-    1) fail "the tfbraid of this job is older than this action and does not know what the action asks of it ($1): an earlier step installed it, with the action at another commit. Pin every use of the action in a job to the same commit" ;;
+    10) fail "$2; see the message above" ;;
+    1) fail "the tfbraid of this job is older than this action, which cannot use its answer to $1; see the message above. An earlier step installed it, with the action at another commit: pin every use of the action in a job to the same commit" ;;
     *) fail "tfbraid ended with exit code $code when it was asked about working-directory ($1); see the message above" ;;
   esac
 }
@@ -77,7 +77,7 @@ ask_tfbraid() {
 # the change in any command of git here, outside of the isolation. tfbraid
 # refuses them, so it is asked before the first one.
 if [ "${INPUT_ISOLATE:-false}" = true ]; then
-  ask_tfbraid check-settings "nothing was planned: isolate is on, and settings of the repository could run a program outside of the isolation"
+  ask_tfbraid check-settings "nothing was planned: isolate is on, and tfbraid refuses working-directory, or settings that could run a program outside of the isolation"
 fi
 # The directory belongs to the repository that the checkout is of, git takes it
 # for no other, and no link of a repository leads to it. Every command of

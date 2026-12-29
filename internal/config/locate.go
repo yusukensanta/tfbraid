@@ -98,7 +98,8 @@ func CheckDirectory(ctx context.Context, dir string) error {
 		return err
 	}
 	if top := repositoryAround(real); top != "" {
-		return errtext.Errorf("there is a .git entry in %q, and git finds no repository there. Check out the repository again", errtext.Name(top))
+		return errtext.Errorf("there is a .git entry in %q, and git finds no repository by it. It is damaged, or leads to a directory that is not there, "+
+			"or git does not go up to it (GIT_CEILING_DIRECTORIES, or another file system between the two)", errtext.Name(top))
 	}
 	return nil
 }
