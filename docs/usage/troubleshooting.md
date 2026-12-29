@@ -1173,7 +1173,7 @@ What cannot be read from the real resources is then not in the state:
   is gone.
 
 **With a kept state.** Name a directory, with `-keep-state <directory>` of
-`apply` and `rollback` or with `keep_state` in `.tfbraid/config.yaml` of the
+`apply`, `rollback`, and `reconcile -apply` or with `keep_state` in `.tfbraid/config.yaml` of the
 base branch. A refused state is then written to
 `<directory>/tfbraid-<tx>.tfstate`. The finding gives the name of the file,
 and its next action the command with the whole path, which the log of the

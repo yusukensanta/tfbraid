@@ -5764,8 +5764,8 @@ reality:
 - An attribute that the provider gives only when it creates the object, and
   cannot read again, is not in the state after the import.
 
-*With a place*, which is the option `-keep-state <directory>` of `apply` and
-`rollback` or `keep_state` in `.tfbraid/config.yaml` (13.11), the apply writes
+*With a place*, which is the option `-keep-state <directory>` of `apply`,
+`rollback`, and `reconcile -apply` or `keep_state` in `.tfbraid/config.yaml` (13.11), the apply writes
 its private state to `<directory>/tfbraid-<tx>.tfstate`: the whole file, mode
 0600, in a directory that is made with mode 0700 if it is missing. It is what
 the engines keep as `errored.tfstate`, and it has neither limit.
@@ -6571,6 +6571,14 @@ Limits of what is built:
 - A repair of the state changes what a plan in flight was made from. If that
   plan reads or writes a repaired address, the reservation of its change is
   refused as stale, and it is planned again (13.2).
+- **The repair with `-apply` keeps its state like an apply.** Where its changes
+  are made and the backend refuses the state, it is STATE_NOT_COMMITTED, not
+  landed, and its state is kept where `-keep-state` or `keep_state` names a
+  place (13.7): a refused push of a repair loses what that of an apply loses.
+  The place is checked before anything is planned. Nothing else that a run
+  writes to the state is kept: it changes no resource, and the next run reads
+  it again. A run without `-apply` passes the setting over, and refuses the
+  option.
 - **The repair with `-apply` is planned twice.** The run plans the base branch
   once with refresh, to compare, and the apply plans it again as any apply
   does. What differs between the two plans is not applied without being in
@@ -7105,8 +7113,8 @@ takes `-dir`, `-engine`, `-coordinator`, `-input` like a plan, `-json`,
 the state and the coordinator, and read access to the resources; a dry run
 only reads the coordinator, and unlike a plan does not even create the digest
 key (13.6). `-apply` applies the base branch where a resource is not as it wants it, and takes `-digest` or `-auto-approve`,
-`-actor`, and `-allow-untested-engine` like an apply; it needs the right to
-change resources, and excludes `-dry-run`. `-digest` and `-auto-approve`
+`-actor`, `-keep-state`, and `-allow-untested-engine` like an apply, but no `-wait`; it needs the right to
+change resources, and excludes `-dry-run`. `-digest`, `-auto-approve`, and `-keep-state`
 without `-apply` are an error.
 
 `tfbraid export` prints the rates of 13.9 with the numbers behind them to

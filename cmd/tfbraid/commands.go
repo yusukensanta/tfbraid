@@ -1139,6 +1139,10 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		opt.AcceptLoss = append(opt.AcceptLoss, address)
 		return nil
 	})
+	// With -apply the repair is an apply, and a backend that refuses its state
+	// loses what it loses for an apply. Nothing else of the run is kept: it
+	// changes no resource.
+	c.keep(&opt.KeepState)
 	actor := c.actor("with -apply or -accept-loss: who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		switch {
@@ -1146,6 +1150,10 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 			return report.Report{}, errors.New("-apply and -dry-run exclude each other: a dry run changes nothing")
 		case !opt.Apply && (opt.Digest != "" || opt.AutoApprove):
 			return report.Report{}, errors.New("-digest and -auto-approve approve what -apply does: give -apply with them")
+		case !opt.Apply && opt.KeepState != "":
+			// The option, not yet the setting of the file, which is for
+			// every command that applies and says nothing about this run.
+			return report.Report{}, errors.New("-keep-state is for the state of what -apply applies: give -apply with it")
 		}
 		var err error
 		if opt.Actor, err = parseActor(*actor); err != nil {

@@ -43,7 +43,15 @@ more: give `-actor human:name`. And on a runner of GitHub Actions without
 `GITHUB_ACTOR` the default is `human:unknown`, no longer `human:` and the user of the
 runner.
 
-Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
+Upgrading from v0.5.0 or older, if `.tfbraid/config.yaml` of the base branch has
+`keep_state`: `tfbraid reconcile -apply`, and the action with `apply-base`, now keep the
+state of the repair in that directory where its changes are applied and the backend
+refuses the state, as an apply does. Before, nothing was kept there, whatever the
+setting said. The file has every attribute, secrets included, and is not encrypted: see
+that the job of reconcile has the protected place that the job of the apply has, or the
+place is made on its runner. `reconcile -apply` also takes `-keep-state` now.
+
+ who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
 thing before the release, so a transaction that has landed is the only one that has it
 as a rule, and older versions read those as before; their `show` prints the event

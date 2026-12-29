@@ -30,8 +30,8 @@ lfs:
 - `inputs`: files and directories that every plan needs and git does not
   track, as `-input` takes them: a list of paths relative to the root module.
   See [Name what git ignores](rules-to-keep.md#rules-to-keep).
-- `keep_state`: a directory, as `-keep-state` of `apply` and `rollback` takes
-  it. If the changes are applied and the backend does not take the state, the
+- `keep_state`: a directory, as `-keep-state` of `apply`, `rollback`, and
+  `reconcile -apply` takes it. If the changes are applied and the backend does not take the state, the
   state of the transaction is written there, for `tfbraid recover -state`. A
   relative path is a place in the root module, and so in the checkout: name
   a whole path outside of it, such as one on an encrypted volume. A place in

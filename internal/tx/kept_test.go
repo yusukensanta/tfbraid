@@ -957,6 +957,107 @@ func TestApplyRefusesToKeepStateBehindALinkOfTheChange(t *testing.T) {
 	if left, _ := os.ReadDir(outside); len(left) != 0 {
 		t.Errorf("written where the link of the commit points: %v", left)
 	}
+	// And so does a reconcile that applies the base branch, before it reads
+	// the coordinator or plans. One that applies nothing keeps nothing, and
+	// asks nothing of the place.
+	log.Reset()
+	repair := ReconcileOptions{Dir: f.root, Base: "main", Engine: f.bin, Coordinator: f.c, Apply: true, AutoApprove: true, KeepState: filepath.Join(f.root, "kept"), Log: &log}
+	rep, err = Reconcile(ctx, repair)
+	refusedForTheLink("reconcile", rep, err)
+	if strings.Contains(log.String(), "planning") || len(f.verifications()) != 0 {
+		t.Errorf("a reconcile that must not plan:\n%s", log.String())
+	}
+	repair.Apply, repair.AutoApprove, repair.DryRun = false, false, true
+	if rep, err := Reconcile(ctx, repair); err != nil || rep.Result == report.Unsupported {
+		t.Errorf("a reconcile that applies nothing: %+v, %v", rep, err)
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 0 {
+		t.Errorf("written where the link of the commit points: %v", left)
+	}
+}
+
+// The repair of a reconcile is an apply: where its changes are made and the
+// backend refuses the state, it loses what an apply loses, and keeps its
+// state where the user says, for "recover -state".
+func TestReconcileApplyKeepsItsStateWhereTheUserSays(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		f := newApplyFixture(t)
+		f.commit(map[string]string{"n.tf": resourceN}) // on the base branch, and not applied
+		before := f.raw()
+		tmp := t.TempDir()
+		t.Setenv("TMPDIR", tmp)
+		dir := filepath.Join(t.TempDir(), "kept") // not there yet
+		engine, down := f.offline()
+		opt := ReconcileOptions{Engine: engine, Apply: true, AutoApprove: true, Actor: registry.Actor{Kind: "human", Name: "ops"}}
+		if keep {
+			opt.KeepState = dir
+		}
+		rep := f.reconcile(opt)
+		fd := finding(rep, "STATE_NOT_COMMITTED")
+		if rep.Result != report.NeedsAttention || rep.ExitCode() != 4 || rep.Transaction == nil || rep.Transaction.Status != "APPLIED" || rep.Transaction.Kind != "repair" ||
+			!fd.Blocking || !slices.Equal(fd.Addresses, []string{"terraform_data.n"}) || f.raw() != before {
+			t.Fatalf("%+v %+v", rep, rep.Findings)
+		}
+		// The repair is not landed: it holds what it wrote until recover.
+		id := rep.Transaction.ID
+		if f.status(id) != registry.Applied {
+			t.Errorf("the repair is %s", f.status(id))
+		}
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("left in the temporary directory: %v", left)
+		}
+		if found, _ := filepath.Glob(filepath.Join(f.root, "tfbraid-*")); len(found) != 0 {
+			t.Errorf("state of the repair beside the root module: %v", found)
+		}
+		created := createdID(t, f.c, id, "terraform_data.n")
+		if !keep {
+			if !strings.Contains(fd.Message, "Nothing of the state of this transaction was kept on disk") ||
+				!slices.Equal(fd.NextActions[0].Command, []string{"tfbraid", "recover", id}) {
+				t.Errorf("%+v", fd)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Errorf("a place that nobody named was made: %v", err)
+			}
+			continue
+		}
+		file := keptFile(t, report.Report{Result: rep.Result, Transaction: rep.Transaction, Findings: []report.Finding{fd}}, dir)
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || !ownerOnly(t, file) || !ownerOnly(t, dir) {
+			t.Errorf("in %s: %v, %v", dir, entries, err)
+		}
+		if found := holding(t, dir, created); created == "" || len(found) != 1 {
+			t.Errorf("the kept state does not have what was created: %v", found)
+		}
+		if found := holding(t, f.repo, created); len(found) != 0 {
+			t.Errorf("state of the repair is in the repository: %v", found)
+		}
+		// A run that applies nothing keeps nothing, whatever place it is given.
+		other := filepath.Join(t.TempDir(), "other")
+		f.reconcile(ReconcileOptions{Engine: f.bin, DryRun: true, KeepState: other})
+		if _, err := os.Stat(other); !os.IsNotExist(err) {
+			t.Errorf("a run without -apply made the place: %v", err)
+		}
+
+		// The backend works again: recover takes the file, and the object
+		// that the repair created is the one in the state.
+		if err := os.Remove(down); err != nil {
+			t.Fatal(err)
+		}
+		recovered, log, err := f.recoverKept(id, file)
+		if err != nil || recovered.Transaction.Status != "COMMITTED" || f.attribute("n", "id") != created {
+			t.Fatalf("%+v, %v\n%s", recovered, err, log)
+		}
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Errorf("the file after recover: %v", err)
+		}
+		// It lands like any repair, and nothing differs any more.
+		if landed := f.land(LandOptions{TxID: id}); landed.Transaction.Status != "LANDED" {
+			t.Errorf("%+v", landed)
+		}
+		if again := f.reconcile(ReconcileOptions{Engine: f.bin}); again.Result != report.OK || again.Reconciliation.ConfigDifferences != 0 {
+			t.Errorf("after the recovery: %+v %+v", again, again.Findings)
+		}
+		f.run(f.root, f.bin, "plan", "-detailed-exitcode")
+	}
 }
 
 // Between the check of the place and the moment a state is kept, code of the

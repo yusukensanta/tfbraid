@@ -288,6 +288,15 @@ When it does not go through:
 - The apply fails part way (`PARTIAL_APPLY`): what was changed is in the
   state, and the transaction has ended. The next run reports what still
   differs, and `-apply` starts a new repair for it.
+- The changes are applied and the backend refuses the state
+  (`STATE_NOT_COMMITTED`): the repair is not landed and holds what it wrote. Its
+  state is kept where `-keep-state <directory>` or `keep_state` of
+  `.tfbraid/config.yaml` says, as for an apply, and nowhere otherwise. Then
+  `tfbraid recover <tx> -state <file>` with the file that the finding names, or
+  `tfbraid recover <tx>` without one, and `tfbraid land <tx>`: see
+  [when the backend refuses the state](troubleshooting.md#when-the-backend-refuses-the-state).
+  `-keep-state` without `-apply` is an error, and the setting of the file is
+  passed over there: a run that applies nothing has nothing to keep.
 - The state could not be written, the process was killed, or its engine was
   killed or its output cut (`IN_DOUBT` with the next action `recover`):
   `tfbraid recover <tx>` as for any apply, and then `tfbraid land <tx>` to
