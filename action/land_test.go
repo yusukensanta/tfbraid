@@ -251,14 +251,16 @@ func TestRunTakesTheBareNameOfABranch(t *testing.T) {
 	remote := t.TempDir()
 	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one && git tag v1 && git tag same && git tag other
 git commit -q --allow-empty -m two && git branch same HEAD~1 && git branch other && git branch abc1234 && git branch release/1
-git branch upstream/main && git branch V2 && git branch v1-1-g$(git rev-parse --short=7 HEAD)
+git branch upstream/main && git branch V2 && git tag -a -m noted noted HEAD~1 && git branch noted && git tag -a -m noted2 noted2 && git branch noted2 && git branch v1-1-g$(git rev-parse --short=7 HEAD)
 for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name HEAD; done`)
 	described := "v1-1-g" + sh(t, remote, "git rev-parse --short=7 HEAD")
 	const refused = "which one is the base is not clear"
 	const cannot = "a landing must not record a commit of it that may be old"
 	const unasked = "could not ask origin whether base is a branch of it"
-	const digits = "base can be the first digits of the ID of a commit"
-	const notBehind = "the local one is not behind origin's"
+	const kept = "base is a name that is never taken for a branch of origin without origin/ before it"
+	const notBehind = "the local one is not the branch that is checked out and behind origin's"
+	const symbolic = "Name the branch that it stands for"
+	const gone = "git remote rename origin gone && git update-ref refs/remotes/origin/main HEAD"
 	// On a commit that origin does not have, as a step before puts a branch
 	// to name a commit that it trusts.
 	const aside = "git commit -q --allow-empty -m aside && git branch -f main HEAD && git checkout -q --detach HEAD~1"
@@ -274,23 +276,54 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 		"reconcile, as the clone has":  {"reconcile", "main", "", "refs/remotes/origin/main", false},
 		"with a FETCH_HEAD of the job": {"plan", "main", "git fetch -q origin other", "refs/remotes/origin/main", true},
 		"with a slash":                 {"plan", "release/1", "", "refs/remotes/origin/release/1", true},
-		"a local branch that is older": {"plan", "main", "git branch -f main HEAD", "refs/remotes/origin/main", true},
-		"a tag on the same commit":     {"plan", "same", "", "refs/remotes/origin/same", true},
-		"a tag on another commit":      {"plan", "other", "", refused, true},
-		"a tag on another, for land":   {"land", "other", "", refused, true},
-		"a tag, for reconcile":         {"reconcile", "other", "git fetch -q origin refs/heads/other:refs/remotes/origin/other", refused, true},
-		"a tag and no branch":          {"plan", "v1", "", "v1", true},
-		"a tag and no branch, to land": {"land", "v1", "", "v1", true},
-		"no branch of origin":          {"plan", "nowhere", "", "nowhere", true},
-		"what follows a name":          {"plan", "main~1", "", "main~1", true},
-		"digits of an ID":              {"plan", "abc1234", "", "abc1234", true},
-		"a whole name":                 {"plan", "refs/heads/main", "", "refs/heads/main", true},
-		"another place":                {"plan", "heads/main", "", "heads/main", true},
-		"HEAD":                         {"plan", "HEAD", "", "HEAD", true},
+		"a local branch that is older": {"plan", "main", "git checkout -q -B main", "refs/remotes/origin/main", true},
+		"the same, to land":            {"land", "main", "git checkout -q -B main", "refs/remotes/origin/main", true},
+		// A branch that a step put on a commit, and that is not checked out:
+		// what origin has under its name does not stand for it, also not
+		// where that follows it.
+		"a branch that origin's follows": {"plan", "main", "git branch -f main HEAD", notBehind, true},
+		"such a branch, to land":         {"land", "main", "git branch -f main HEAD", notBehind, true},
+		"such a branch, for reconcile":   {"reconcile", "main", "git branch -f main HEAD && git fetch -q origin main:refs/remotes/origin/main", notBehind, false},
+		// A tag that only origin has, as after a checkout without tags.
+		"a tag of origin on another commit": {"plan", "other", "git tag -d other", refused, true},
+		"such a tag, to land":               {"land", "other", "git tag -d other", refused, true},
+		"such a tag with a message":         {"plan", "noted", "git tag -d noted", refused, true},
+		"a tag of origin on the commit":     {"plan", "noted2", "git tag -d noted2", "refs/remotes/origin/noted2", true},
+		// A symbolic ref is not fetched: that would write what it points to.
+		"origin/HEAD":             {"plan", "origin/HEAD", "", "origin/HEAD", false},
+		"origin/HEAD, to land":    {"land", "origin/HEAD", "", symbolic, false},
+		"a symbolic ref, to land": {"land", "release/1", "git symbolic-ref refs/remotes/origin/release/1 refs/remotes/origin/main", symbolic, false},
+		// The branch of origin by the whole name of its ref is fetched, too.
+		"the whole name of the ref":        {"land", "refs/remotes/origin/main", "", "refs/remotes/origin/main", true},
+		"the name from remotes":            {"land", "remotes/origin/main", "", "refs/remotes/origin/main", true},
+		"the whole name, origin is silent": {"land", "refs/remotes/origin/main", offline, cannot, false},
+		// Origin has the branch, and the fetch fails.
+		"the fetch fails":          {"plan", "release/1", "no fetch", "release/1", false},
+		"the fetch fails, to land": {"land", "release/1", "no fetch", cannot, false},
+		// No remote origin, and a ref of it that is left.
+		"a ref of no remote, to land":          {"land", "main", gone, cannot, false},
+		"a ref of no remote, with origin/":     {"land", "origin/main", gone, cannot, false},
+		"a ref of no remote, for a plan":       {"plan", "main", gone, "refs/remotes/origin/main", false},
+		"at, which is HEAD":                    {"reconcile", "@", "git update-ref refs/heads/@ HEAD && git fetch -q origin main:refs/remotes/origin/@", "@", false},
+		"capitals, to land":                    {"land", "V2", "", kept, true},
+		"capitals and no such branch, to land": {"land", "PROD-1", "", "PROD-1", true},
+		"capitals, and origin is silent":       {"land", "2024-12", offline, kept, false},
+		"a tag on the same commit":             {"plan", "same", "", "refs/remotes/origin/same", true},
+		"a tag on another commit":              {"plan", "other", "", refused, true},
+		"a tag on another, for land":           {"land", "other", "", refused, true},
+		"a tag, for reconcile":                 {"reconcile", "other", "git fetch -q origin refs/heads/other:refs/remotes/origin/other", refused, true},
+		"a tag and no branch":                  {"plan", "v1", "", "v1", true},
+		"a tag and no branch, to land":         {"land", "v1", "", "v1", true},
+		"no branch of origin":                  {"plan", "nowhere", "", "nowhere", true},
+		"what follows a name":                  {"plan", "main~1", "", "main~1", true},
+		"digits of an ID":                      {"plan", "abc1234", "", "abc1234", true},
+		"a whole name":                         {"plan", "refs/heads/main", "", "refs/heads/main", true},
+		"another place":                        {"plan", "heads/main", "", "heads/main", true},
+		"HEAD":                                 {"plan", "HEAD", "", "HEAD", true},
 		// A name that git keeps for itself, with a branch of that name on
 		// origin: never the branch, whether git has the ref or not.
 		"FETCH_HEAD":           {"plan", "FETCH_HEAD", "git fetch -q origin other", "FETCH_HEAD", true},
-		"FETCH_HEAD, to land":  {"land", "FETCH_HEAD", "git fetch -q origin other", "FETCH_HEAD", true},
+		"FETCH_HEAD, to land":  {"land", "FETCH_HEAD", "git fetch -q origin other", kept, true},
 		"no FETCH_HEAD":        {"plan", "FETCH_HEAD", "", "FETCH_HEAD", true},
 		"ORIG_HEAD":            {"plan", "ORIG_HEAD", "", "ORIG_HEAD", true},
 		"MERGE_HEAD, as it is": {"reconcile", "MERGE_HEAD", "git fetch -q origin MERGE_HEAD:refs/remotes/origin/MERGE_HEAD", "MERGE_HEAD", true},
@@ -309,9 +342,9 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 		"such a branch, and origin's by its name": {"land", "origin/main", aside, "refs/remotes/origin/main", true},
 		// Digits of an ID are passed on, but a landing must not go by a
 		// branch of that name as the clone has it.
-		"digits of an ID, to land":             {"land", "abc1234", "", digits, true},
+		"digits of an ID, to land":             {"land", "abc1234", "", kept, true},
 		"digits and no such branch, to land":   {"land", "cafe", "", "cafe", true},
-		"digits, and origin is silent":         {"land", "cafe", offline, digits, false},
+		"digits, and origin is silent":         {"land", "cafe", offline, kept, false},
 		"digits, origin is silent, for a plan": {"plan", "cafe", offline, "cafe", false},
 		"a whole ID, and origin is silent":     {"land", strings.Repeat("a", 40), offline, strings.Repeat("a", 40), false},
 		// Origin does not answer: that is not "origin has none".
@@ -332,13 +365,16 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 			// As a job has it: one commit behind, and on no branch.
 			sh(t, dir, "git clone -q file://"+remote+" . && git checkout -q --detach HEAD~1 && git branch -D -q main && git update-ref refs/remotes/origin/main HEAD"+
 				" && git for-each-ref --format='delete %(refname)' refs/remotes/origin | grep -v -e /main$ -e /HEAD$ | git update-ref --stdin")
-			if tt.before == "old git" {
+			if tt.before == "old git" || tt.before == "no fetch" {
 				real, err := exec.LookPath("git")
 				if err != nil {
 					t.Fatal(err)
 				}
 				old := "#!/usr/bin/env bash\nfor a in \"$@\"; do\n  if [ \"$a\" = -h ]; then echo 'usage: git fetch [<options>]'; exit 129; fi\n" +
 					"  if [ \"$a\" = --no-write-fetch-head ]; then echo 'error: unknown option' >&2; exit 129; fi\ndone\nexec '" + real + "' \"$@\"\n"
+				if tt.before == "no fetch" {
+					old = "#!/usr/bin/env bash\nfor a in \"$@\"; do\n  if [ \"$a\" = --no-write-fetch-head ]; then echo 'cannot reach origin' >&2; exit 1; fi\ndone\nexec '" + real + "' \"$@\"\n"
+				}
 				if err := os.WriteFile(filepath.Join(a.fake, "bin", "git"), []byte(old), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -363,7 +399,7 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 			a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, tt.base, ""
 			out, code := a.run()
 			args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
-			if strings.Contains(out, "fatal") {
+			if strings.Contains(strings.ReplaceAll(out, "  git: fatal", ""), "fatal") {
 				t.Errorf("an error of git in the log:\n%s", out)
 			}
 			if strings.Contains(tt.want, " ") {
@@ -375,11 +411,11 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 			if code != 0 || !strings.Contains(args, " -base "+tt.want+" ") {
 				t.Fatalf("exit %d, arguments %q\n%s", code, args, out)
 			}
-			failing := name == "no remote any more" || name == "a git from before 2.29"
-			if silent := strings.Contains(out, unasked); silent != (name == "origin is silent, and a tag") {
+			failing := name == "a git from before 2.29" || name == "the fetch fails"
+			if silent := strings.Contains(out, unasked); silent != (name == "no remote any more" || name == "origin is silent, and a tag" || name == "a ref of no remote, for a plan") {
 				t.Errorf("warned that origin did not answer: %t\n%s", silent, out)
 			}
-			if warned := strings.Contains(out, "could not fetch"); warned != failing || strings.Contains(out, "git: ") != (name == "a git from before 2.29") {
+			if warned := strings.Contains(out, "could not fetch"); warned != failing || strings.Contains(out, "git: ") != failing {
 				t.Errorf("warned of a fetch: %t\n%s", warned, out)
 			}
 			if tt.base != "main" || !strings.HasPrefix(tt.want, "refs/") {
@@ -446,6 +482,47 @@ git branch V2 && git branch abc1234 && git branch ABc && git branch 'déf1' && g
 	for n, line := range strings.Split(string(script), "\n") {
 		if strings.Contains(line, "=~") && !strings.Contains(line, "[[ $1 =~ $2 ]]") && strings.ContainsAny(line, "[") && strings.Contains(line, "-") && strings.Contains(line, "=~ ^[") {
 			t.Errorf("run.sh:%d tests a range outside of matches: %s", n+1, line)
+		}
+	}
+}
+
+// The jobs that are usual: a checkout of a pull request, which is on no
+// branch, and one of a push, which is on the branch, each whole or with one
+// commit only, and origin has a commit more by now. The base is the branch of
+// origin under both of its names, and it is fetched where the command does.
+func TestRunTakesTheBaseOfTheUsualJobs(t *testing.T) {
+	for _, depth := range []string{"", "--depth 1"} {
+		for _, event := range []string{"pull_request", "push"} {
+			for _, base := range []string{"main", "origin/main"} {
+				for _, command := range []string{"plan", "apply", "land", "reconcile"} {
+					remote, dir := t.TempDir(), t.TempDir()
+					sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two")
+					checkout := "git clone -q " + depth + " file://" + remote + " ."
+					if event == "pull_request" {
+						checkout += " && git checkout -q --detach && git branch -D -q main"
+					}
+					sh(t, dir, checkout)
+					sh(t, remote, "git commit -q --allow-empty -m three")
+					a := newAction(t, command)
+					a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, base, ""
+					out, code := a.run()
+					args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
+					if depth != "" && (command == "plan" || command == "apply") {
+						// A plan compares with the base, and asks for the whole history.
+						if code != 1 || !strings.Contains(out, "the checkout is shallow") {
+							t.Errorf("%s %s, base %s, %s: exit %d\n%s", event, depth, base, command, code, out)
+						}
+						continue
+					}
+					if code != 0 || !strings.Contains(args, " -base refs/remotes/origin/main ") || strings.Contains(out, "warning") {
+						t.Errorf("%s %s, base %s, %s: exit %d, arguments %q\n%s", event, depth, base, command, code, args, out)
+					}
+					fetched := sh(t, dir, "git rev-parse refs/remotes/origin/main") == sh(t, remote, "git rev-parse refs/heads/main")
+					if fetched != (command != "reconcile") {
+						t.Errorf("%s %s, base %s, %s: the branch was fetched: %t\n%s", event, depth, base, command, fetched, out)
+					}
+				}
+			}
 		}
 	}
 }

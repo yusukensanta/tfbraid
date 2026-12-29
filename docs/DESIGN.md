@@ -3600,27 +3600,30 @@ it runs:
 - It fetches. For a bare name it first asks `origin` whether it has the
   branch, fetches only then, and leaves `FETCH_HEAD` as it is, so a name that
   is a tag causes no fetch that fails. With a git from before 2.29, which
-  cannot leave `FETCH_HEAD`, it does not fetch a bare name and says so.
-- "Origin has no such branch" and "origin did not answer" are two things. On
-  the second, a landing ends with an error, as it does where `origin/main`
-  cannot be fetched: it must not record a commit that may be old. A plan and
-  an apply warn, and go on with what the clone has. A clone without a remote
-  `origin` has nothing to ask.
+  cannot leave `FETCH_HEAD`, it does not fetch a bare name and says so. The
+  ref of the branch by its whole name, `refs/remotes/origin/main`, is fetched
+  as `origin/main` is. A symbolic ref, as `origin/HEAD`, is never fetched: the
+  fetch would write the ref that it points to.
+- A landing must not record a commit that may be old, so for `command: land`
+  every doubt of that kind ends the step with an error: `origin` does not
+  answer, or has the branch and the fetch fails; the base is a symbolic ref;
+  the clone has a branch of `origin` and no remote of that name any more; or
+  the name is one that is never bare by (a) or (c), as `PROD` or `cafe`, and
+  `origin` has a branch of that name or does not answer. A whole ID is passed
+  on. A plan and an apply warn where they cannot ask or fetch, and go on with
+  what the clone has.
+- It asks `origin` for a tag of the name, too: a checkout need not have the
+  tags. A tag there on another commit than the branch ends the step with an
+  error, as a tag of the clone does.
 - A local branch of that name is not taken as it is, since the script passes
   the ref of `origin` on by its whole name. Where both exist on different
-  commits, origin's stands for the local one only if it contains it: that is
-  the branch that the job checked out, which is merely older. A local branch
-  on a commit that origin's does not have was put there, as an earlier step
-  does to name a commit that it trusts, and whoever pushes a branch of that
-  name to `origin` must not replace it: the step ends with an error. Where
-  the history of the clone is too short to tell, that is doubt, and the step
-  ends the same way.
-- What can be the first digits of an ID is passed on, and tfbraid refuses it
-  where the clone has it as a branch of `origin`. For a landing that is not
-  enough, because the clone can lack the branch or have it old: where
-  `origin` has a branch of that name, or does not answer, the landing ends
-  with an error that says to write `origin/` before the name. A whole ID is
-  passed on.
+  commits, origin's stands for the local one only if the local one is the
+  branch that is checked out and origin's contains it: that is the branch of
+  the job, which is merely older. Any other local branch was put on its
+  commit, as an earlier step does to name a commit that it trusts, and
+  whoever pushes a branch of that name to `origin` must not replace it, also
+  not with a commit that follows it: the step ends with an error.
+- `@` is never bare: git takes it for `HEAD`.
 - Which characters a name is made of is asked in the locale C, whatever the
   job has set. What the script starts keeps the locale of the job.
 
