@@ -58,7 +58,7 @@ type Event struct {
 const (
 	EventRecoverRun = "recover_run" // tfbraid recover
 	EventReleaseRun = "release_run" // tfbraid recover -release
-	EventLandRun    = "land_run"    // tfbraid land, for a transaction that it ends
+	EventLandRun    = "land_run"    // tfbraid land, for a transaction that it is about to end
 	// EventAcceptLoss is about one address: -accept-loss of tfbraid reconcile
 	// and tfbraid apply.
 	EventAcceptLoss = "accept_loss"

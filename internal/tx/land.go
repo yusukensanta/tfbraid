@@ -48,7 +48,7 @@ type LandOptions struct {
 	// knows it: without, the landing is refused (check).
 	Unfinished, Unmerged bool
 	// Actor is who runs this, for the journal of a transaction that this run
-	// ends.
+	// is about to end (recordLanding).
 	Actor registry.Actor
 	Now   func() time.Time
 	Log   io.Writer
@@ -185,6 +185,10 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 
 // recordLanding adds to the journal of tx who lands it (coord.EventLandRun),
 // as the last thing before the release.
+//
+// The event is of a run that set out to end the transaction, as the events of
+// recover are: it stays where the release fails, and where another landing
+// released first, so two runs can each leave one (DESIGN.md 13.3).
 //
 // It comes late, and not for every transaction, because of the versions that
 // do not know the event and take it for one of an attempt (v0.5.0 and

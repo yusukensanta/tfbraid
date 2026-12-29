@@ -1850,9 +1850,14 @@ normative schema. Its principles:
     says that somebody ran the command, not that it got through: what came of
     it is the status and the writes. That holds where the swap after it is lost
     and where the process is killed in between. `land_run` says the same of
-    `tfbraid land`, for a transaction that the run ends: it is appended after
-    the outputs are settled, as the last thing before the release, and a
-    landing that cannot append it releases nothing. A run that only corrects
+    `tfbraid land`, for a transaction that the run found committed or partial
+    and is about to end: it is appended after the outputs are settled, as the
+    last thing before the release, and a landing that cannot append it
+    releases nothing. It stays where the release after it does not happen: the
+    log refuses it, the process is killed, or another landing of the same
+    transaction got there first, which leaves one event of each run and one
+    release. So the event names a run that set out to end the transaction,
+    and not the run that ended it. A run that only corrects
     the record of a transaction that has landed appends none. It comes that
     late, and not for every transaction, because v0.5.0 and older do not know
     the type and take it for an event of an attempt. Their `recover -state`
