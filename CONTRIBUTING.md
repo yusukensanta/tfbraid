@@ -179,7 +179,8 @@ tests, and a build in a checkout all use it:
   of `verify.yml` sets up Go 1.25, to see that the action leaves the Go of a job
   alone when it downloads a release.
 - The Dockerfile cannot read `go.mod` before the build starts, so it names the
-  same version in the tag of its image, `golang:1.27.5-alpine`.
+  same version in the tag of its image, `golang:1.27.5-alpine`, with the digest
+  of that image behind it.
 - In a checkout, `go build`, `go test`, and `go install` with an older Go
   download the one of `go.mod`, unless `GOTOOLCHAIN` forbids it, as `local`
   does. A newer Go builds with itself.
@@ -214,7 +215,9 @@ How, in one pull request with nothing else in it:
 go mod edit -toolchain=go1.27.6
 ```
 
-Then set the same version in the `FROM` line of the Dockerfile, and run
+Then set the same version in the `FROM` line of the Dockerfile, with the digest
+of the image of that tag for every platform, which `docker buildx imagetools
+inspect golang:1.27.6-alpine` prints, and run
 `go mod tidy` and `go test ./release`. Start `verify.yml` on the branch. The
 pull request changes the Dockerfile, so the release workflow builds the binaries
 and the image with the new version and publishes nothing.

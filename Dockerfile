@@ -4,7 +4,9 @@
 
 # The build runs on the machine's own architecture and compiles for the target.
 # The Go version is the one that go.mod names: see CONTRIBUTING.md.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build
+# Each image is named by its tag and by the digest of its index, which has
+# every platform. The digest is what is fetched; the tag says what it is.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 WORKDIR /src
@@ -15,7 +17,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /tfbraid ./cmd/tfbraid
 
-FROM alpine:3.25
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # git: tfbraid reads the base and the change from the repository.
 RUN apk add --no-cache ca-certificates git
 COPY --from=build /tfbraid /usr/local/bin/tfbraid
