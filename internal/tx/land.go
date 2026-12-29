@@ -48,7 +48,7 @@ type LandOptions struct {
 	// knows it: without, the landing is refused (check).
 	Unfinished, Unmerged bool
 	// Actor is who runs this, for the journal of a transaction that this run
-	// ends.
+	// is about to end (recordLanding).
 	Actor registry.Actor
 	Now   func() time.Time
 	Log   io.Writer
@@ -186,6 +186,10 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 // recordLanding adds to the journal of tx who lands it (coord.EventLandRun),
 // as the last thing before the release.
 //
+// The event is of a run that set out to end the transaction, as the events of
+// recover are: it stays where the release fails, and where another landing
+// released first, so two runs can each leave one (DESIGN.md 13.3).
+//
 // It comes late, and not for every transaction, because of the versions that
 // do not know the event and take it for one of an attempt (v0.5.0 and
 // older). Their recover -state wants the kept state to be the last event, so
@@ -222,6 +226,13 @@ func (opt LandOptions) recordLanding(ctx context.Context, tx registry.Tx) error 
 // Without a checkout to ask it returns no commit, and the landing records
 // none. A Base that names no commit is an error: who gives one wants it
 // recorded.
+//
+// The command reads the settings of the commit that Base names before it
+// lands (configure), so in a repository a name that is no commit ends there,
+// with the error of the settings. The error here is what is left: for a
+// directory that is in no repository, where no settings are read and the
+// landing goes on to this point, and for a caller that is not the command.
+// Both say where the name was looked for in the same words (config.LookedFor).
 func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) (string, error) {
 	if opt.Base != "" {
 		commit, err := config.ResolveCommit(ctx, opt.Dir, opt.Base)

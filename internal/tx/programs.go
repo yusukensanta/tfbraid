@@ -134,7 +134,8 @@ func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
 // another commit than base is checked out: the file can be as the base has
 // it, and the program, or what it reads, of the change. A file that git does
 // not track is of the job, and nothing is asked of it. Where the checkout is
-// the base, nothing is of a change.
+// the base, nothing is of a change. base is the commit of the base branch, also
+// where the plan has another base that was made for it (PlanOptions.branch).
 func programsOfTheBase(ctx context.Context, repo, base string, names []string, by string) error {
 	top, err := filepath.EvalSymlinks(repo)
 	if err != nil {

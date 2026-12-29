@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -175,9 +174,6 @@ func askAgain(kind string, given bool) string {
 		"Nothing was reserved or applied. Review this plan, and approve its commit and its digest together."
 }
 
-// commitID is the full ID of a commit, as git prints it: SHA-1 or SHA-256.
-var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-
 // approvesACommit reports whether the apply is on the approval of a digest,
 // which is the approval of one commit. With AutoApprove nobody approved a
 // commit, and whatever the head stands for is applied.
@@ -193,7 +189,8 @@ func (opt ApplyOptions) approvesACommit() bool { return opt.Digest != "" && !opt
 // The head has to have the form of a full ID, and git has to resolve it to
 // that very ID. The form alone is not enough: in a repository of SHA-1, 64
 // hexadecimal digits are a name that a tag or a branch can have, and the ID
-// of an annotated tag stands for the commit that the tag points to.
+// of an annotated tag stands for the commit that the tag points to. The rule
+// is config.ExactCommit, here and in the plan.
 //
 // It reads nothing but the repository, and changes nothing. A command asks
 // it before it reads the configuration of the base commit and before it
@@ -205,7 +202,7 @@ func (opt ApplyOptions) RefuseHead(ctx context.Context) (report.Report, bool) {
 	if !opt.approvesACommit() {
 		return report.Report{}, false
 	}
-	refused := !commitID.MatchString(opt.Head)
+	refused := !config.WholeID(opt.Head)
 	if refused {
 		// What was given, for whoever looks into it: in the log, as text.
 		opt.logf("the head of an apply with -digest has to be the whole ID of a commit, and %q is none", opt.Head)
@@ -213,10 +210,10 @@ func (opt ApplyOptions) RefuseHead(ctx context.Context) (report.Report, bool) {
 		// Git is not asked for a commit there. Whatever comes next ends with
 		// this error.
 		return report.Report{}, false
-	} else if resolved, err := git(ctx, opt.Dir, "rev-parse", "--verify", opt.Head+"^{commit}"); err == nil && resolved != opt.Head {
+	} else if resolved, exact, err := config.ExactCommit(ctx, opt.Dir, opt.Head); err == nil && !exact {
 		refused = true
 		opt.logf("the head of an apply with -digest has to be the ID of a commit, and git resolves %s to another object, the commit %s: "+
-			"it is the name of a tag or a branch, or the ID of an annotated tag", opt.Head, resolved)
+			"it is the name of a tag or a branch, or the ID of an annotated tag", opt.Head, cmpOr(resolved, "of one of several refs of that name"))
 	}
 	if !refused {
 		return report.Report{}, false

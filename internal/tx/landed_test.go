@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -1068,7 +1069,7 @@ func TestLandTakesBothNamesOfTheBase(t *testing.T) {
 	}
 	tx, err := land("NONE", "nowhere")
 	if err == nil || tx.Status != registry.Committed || !strings.Contains(err.Error(), `-base "nowhere" names no commit`) ||
-		!strings.Contains(err.Error(), "as the branch of origin (refs/remotes/origin/nowhere), and as the ID of an object") {
+		!strings.Contains(err.Error(), "and as the branch of origin (refs/remotes/origin/nowhere)") || strings.Contains(err.Error(), "as the ID of an object") {
 		t.Errorf("%+v, %v", tx, err)
 	}
 	// Only origin is asked: a branch that another remote has is no commit,
@@ -1084,5 +1085,51 @@ func TestLandTakesBothNamesOfTheBase(t *testing.T) {
 	gitScript(t, r.clone, "git tag pr HEAD")
 	if tx, err := land("TAG", "pr"); !errors.Is(err, config.ErrAmbiguous) || tx.Status != registry.Committed {
 		t.Errorf("%+v, %v", tx, err)
+	}
+}
+
+// With Base, the outputs are settled with the commit that the landing records,
+// by its ID: the name is read once. A name that moves while the landing runs,
+// to a commit with another backend, changes neither what is recorded nor what
+// the work tree is compared with.
+//
+// The engine is a script, so this runs without one. It moves the branch when
+// it is asked for its version, which is the first thing that settling does.
+func TestLandSettlesWithTheCommitThatItRecords(t *testing.T) {
+	backend := func(path string) string {
+		return "terraform {\n  backend \"local\" {\n    path = \"" + path + "\"\n  }\n}\nresource \"terraform_data\" \"moves\" {}\n"
+	}
+	repo := gitRepo(t, "printf '%s' '"+backend("one.tfstate")+"' > main.tf; git add -A; git commit -q -m base; git commit -q --allow-empty -m merged\n"+
+		"git checkout -q -b next; printf '%s' '"+backend("other.tfstate")+"' > main.tf; git commit -q -a -m later; git checkout -q main")
+	sha := func(rev string) string { return gitScript(t, repo, "git rev-parse --verify "+rev+"^{commit}") }
+	base, merged, later := sha("main~1"), sha("main"), sha("next")
+	asked := filepath.Join(t.TempDir(), "asked")
+	engine := filepath.Join(t.TempDir(), "terraform")
+	if err := os.WriteFile(engine, []byte(`#!/bin/sh
+echo "$*" >> '`+asked+`'
+case "$1" in
+version) git -C '`+repo+`' update-ref refs/heads/main `+later+` && echo "Terraform v1.6.6" ;;
+state) echo '{"version": 4, "serial": 1, "lineage": "x", "resources": []}' ;;
+*) exit 1 ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := logOf(t)
+	applied(t, c, registry.Tx{ID: "MOVES", BaseSHA: base, HeadSHA: base})
+	var log strings.Builder
+	rep, err := Land(ctx, LandOptions{Dir: repo, TxID: "MOVES", Base: "main", Engine: engine, Coordinator: c, Log: &log})
+	if err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Fatalf("%v %+v\n%s", err, rep, log.String())
+	}
+	if tx, _ := loaded(t, c).Find("MOVES"); tx.Status != registry.Landed || tx.LandedSHA != merged {
+		t.Errorf("recorded %s as %s, want %s", tx.Status, tx.LandedSHA, merged)
+	}
+	if now := sha("main"); now != later {
+		t.Fatalf("the name did not move, so nothing was tested: main is %s", now)
+	}
+	// It got as far as the state, which is read after the comparison.
+	if said, _ := os.ReadFile(asked); !strings.Contains(string(said), "version\n") || !strings.Contains(string(said), "state pull") {
+		t.Errorf("the engine was asked for:\n%s", said)
 	}
 }

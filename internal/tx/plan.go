@@ -441,14 +441,19 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if rep.BaseSHA, err = config.ResolveCommit(ctx, repo, opt.Base); err != nil {
 		return p, err
 	}
-	rep.HeadSHA, err = config.ResolveCommit(ctx, repo, opt.Head)
-	// A name of the form of an ID that is another object is an error of its
-	// own there, and for an approval it is the finding below.
-	another := opt.exactHead && errors.Is(err, config.ErrNotThatCommit)
-	if err != nil && !another {
+	// For an approval the head has to be the commit itself, by the rule that
+	// RefuseHead asked with. A name of the form of an ID that is another
+	// object is an error elsewhere, and here it is the finding below.
+	exact := true
+	if opt.exactHead {
+		rep.HeadSHA, exact, err = config.ExactCommit(ctx, repo, opt.Head)
+	} else {
+		rep.HeadSHA, err = config.ResolveCommit(ctx, repo, opt.Head)
+	}
+	if err != nil {
 		return p, err
 	}
-	if another || opt.exactHead && rep.HeadSHA != opt.Head {
+	if !exact {
 		// This is the resolution that the plan is made of, so it is the one
 		// that has to give the approved ID: a tag of the name of an ID can
 		// have appeared since the apply was let in. Nothing of the commit
@@ -639,9 +644,15 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), true); err != nil {
 			return p, err
 		}
-	} else if err := programsOfTheBase(ctx, repo, rep.BaseSHA, named, "the backend"); err != nil {
+	} else if err := programsOfTheBase(ctx, repo, branch.sha, named, "the backend"); err != nil {
 		// After the comparison of the backends, which says as a finding that a
 		// change alters such a file. Left is a file as the base has it.
+		//
+		// The checkout is asked for, so the commit is the one of the base
+		// branch, and not the base of the plan where a rollback made that one
+		// (target.base): a checkout of the base branch has nothing of a change
+		// for a rollback either, and one of a commit that tfbraid made from the
+		// change does.
 		return p, err
 	}
 	state, err := pullState(ctx, shared)

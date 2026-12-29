@@ -197,7 +197,7 @@ type group struct {
 var said = []group{
 	{"names and values that the caller gave with an option, an argument, or a variable of the environment", []string{
 		`cmd/tfbraid: *actor`,
-		`cmd/tfbraid: *actorOf`,
+		`cmd/tfbraid.parseActor: value`,
 		`cmd/tfbraid: *format`,
 		`cmd/tfbraid: c.flags.Arg(0)`,
 		`cmd/tfbraid: rest[0]`,
@@ -219,7 +219,7 @@ var said = []group{
 	}},
 	{"the name of a commit or a branch that the caller gave, and the refs of the clone that it can stand for", []string{
 		`internal/config.Load: rev`,
-		`internal/config.ResolveCommit: rev`,
+		`internal/config.resolve: rev`,
 		`internal/config.Revision: rev`,
 		// A Text of this package already: the test does not see what a call returns.
 		`internal/config: LookedFor(ctx, dir, rev)`,
