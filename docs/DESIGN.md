@@ -3516,10 +3516,12 @@ commit decides where both lead.
   another repository that has nothing there, and a linked work tree, are
   fine. If a repository above cannot be read, that is an error.
 - These checks come before any setting, commit, or tracked file is read, in
-  every command. The script of the action fetches the base branch before it
-  starts tfbraid, and makes the same checks before that, links and submodules
-  included; it looks at the links in the path as it was given, and tfbraid
-  follows links to links as well.
+  every command. The script of the action runs git before it starts the command,
+  as to fetch the base branch, so it has tfbraid make them first
+  (`tfbraid check-directory`, a command for this alone) and has no copy of them.
+  No is an exit code of its own there. An earlier step of the job, with the
+  action at an older commit, can have left a tfbraid that does not know the
+  command: the step then ends with an error that says so, and runs no git.
 - The way on is the directory of the root module itself, or a clone of its own
   for a repository that is a submodule elsewhere. Submodules below the root
   module's repository, for modules, are not concerned.
@@ -6586,7 +6588,8 @@ while the backend block stays the same. So:
   with `isolate`, its first step refuses a `HOME`, or a variable that names the
   settings of one of them, that leads into the workspace, whether or not git tracks
   what is there. The install takes no settings of git, and `run.sh` has tfbraid look
-  (`tfbraid check-settings`, a command for this alone) before its first git command.
+  (`tfbraid check-settings`, a command for this alone, and then `tfbraid check-directory`)
+  before its first git command.
 - The best way is to have no file of the change on disk: `plan -head <commit>` reads
   the change from git, and the work tree can be the base commit, initialized there.
   That was tried with Terraform 1.6.6 and OpenTofu 1.13.11.

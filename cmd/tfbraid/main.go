@@ -11,7 +11,9 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/isolate"
+	"github.com/yusukensanta/tfbraid/internal/tx"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -21,6 +23,10 @@ var version string
 const (
 	exitOK    = 0
 	exitError = 1
+	// exitRefused is the answer no to action/run.sh (forTheAction). It is not
+	// exitError, with which an older tfbraid ends at a command that it does not
+	// know: the script tells the two apart.
+	exitRefused = 5
 )
 
 const usage = `tfbraid applies disjoint Terraform changes in parallel against one state.
@@ -86,7 +92,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "export":
 		return export(ctx, args[1:], stdout, stderr)
 	case "check-settings":
-		return checkSettings(ctx, args[1:], stderr)
+		return forTheAction(ctx, args, stderr, func(ctx context.Context, dir string) error { return tx.CheckSettings(ctx, dir, "") })
+	case "check-directory":
+		return forTheAction(ctx, args, stderr, config.CheckDirectory)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitOK

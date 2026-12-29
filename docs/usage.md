@@ -627,6 +627,10 @@ The history of the workspace is lost with it: rollback, `show`, and the rates.
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.5.0 or older, if a job uses the action more than once: pin every use
+in the job to the same commit. The first one installs tfbraid for all of them, and the
+action ends with an error where that tfbraid is older than itself.
+
 Upgrading from v0.5.0 or older, if a file of the repository has settings of AWS that
 `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` names: a job that checks out a pull
 request which changes that file, or a branch from before the base branch changed it, ends

@@ -614,18 +614,23 @@ func checkChange(opt *tx.PlanOptions) error {
 	return nil
 }
 
-// checkSettings is for action/run.sh, which runs git itself before it starts a
-// plan with -isolate, and has to know first that no settings of git, or of
-// what else runs outside of the isolation, are of the change. It is no command
-// for a person, so the usage does not have it.
-func checkSettings(ctx context.Context, args []string, stderr io.Writer) int {
-	err := errors.New("want the directory of the root module and nothing else")
-	if len(args) == 1 {
-		err = tx.CheckSettings(ctx, args[0], "")
+// forTheAction runs a check that action/run.sh asks for, which runs git itself
+// before it starts a command, and has to know some things first:
+//
+//   - check-directory: the directory is a root module of the repository that the
+//     checkout is of, and git takes it for nothing else.
+//   - check-settings, for a plan with -isolate: no settings of git, or of what
+//     else runs outside of the isolation, are of the change.
+//
+// They are no commands for a person, so the usage does not have them.
+func forTheAction(ctx context.Context, args []string, stderr io.Writer, check func(ctx context.Context, dir string) error) int {
+	code, err := exitError, errors.New("want the directory of the root module and nothing else")
+	if len(args) == 2 {
+		code, err = exitRefused, check(ctx, args[1])
 	}
 	if err != nil {
-		logline.Printf(stderr, "tfbraid check-settings: ", "%v", err)
-		return exitError
+		logline.Printf(stderr, "tfbraid "+args[0]+": ", "%v", err)
+		return code
 	}
 	return exitOK
 }

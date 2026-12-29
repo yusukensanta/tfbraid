@@ -55,108 +55,34 @@ dir=$INPUT_WORKING_DIRECTORY
 # and no monitor of files is started: the clone can name some in the checkout.
 git_in_dir() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" "$@"; }
 
-# The nearest directory with a .git entry, from $1 up, or nothing.
-repository_around() {
-  local at=$1
-  while [ ! -e "$at/.git" ] && [ ! -L "$at/.git" ]; do
-    [ "$at" != "$(dirname "$at")" ] || return 0
-    at=$(dirname "$at")
-  done
-  printf '%s\n' "$at"
-}
-
-# tfbraid checks that the directory belongs to the repository that the
-# checkout is of, and is not reached through a link of it. This script asks
-# git before tfbraid does, so it checks the same first.
-own_repository() {
-  local part at rest top real here there around
-  # Where the path as it was given goes through a link.
-  case $dir in
-    /*) at="" rest=$dir ;;
-    *) at=$PWD rest=$dir ;;
+# Asks tfbraid whether the directory is one to run git in, with the command $1,
+# before this script does. No is exit code 5, and $2 says what that means. Any
+# other code is no answer: an older tfbraid ends with 1 at a command that it
+# does not know. The message can have names that a commit chose: until the token
+# is printed, the runner takes none of it for a workflow command.
+ask_tfbraid() {
+  local said token code=0
+  said=$("$TFBRAID_BIN" "$1" "$dir" 2>&1) || code=$?
+  [ "$code" != 0 ] || return 0
+  token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  printf '%s\n' "::stop-commands::$token" "$said" "::$token::"
+  case $code in
+    5) fail "$2; see the message above" ;;
+    1) fail "the tfbraid of this job is older than this action and does not know what the action asks of it ($1): an earlier step installed it, with the action at another commit. Pin every use of the action in a job to the same commit" ;;
+    *) fail "tfbraid ended with exit code $code when it was asked about working-directory ($1); see the message above" ;;
   esac
-  while [ -n "$rest" ]; do
-    part=${rest%%/*}
-    if [ "$part" = "$rest" ]; then rest=""; else rest=${rest#*/}; fi
-    [ -n "$part" ] || continue
-    if [ -L "$at/$part" ] && [ -n "$(repository_around "$(cd "$at/" && pwd -P)")" ]; then
-      fail "the way to working-directory goes through a symbolic link in the work tree of a repository: name the directory of the root module itself, without the link"
-    fi
-    at=$at/$part
-  done
-  if [ -n "${GIT_DIR:-}" ]; then
-    case $GIT_DIR in
-      /* | [A-Za-z]:*) ;; # the user names the repository
-      *) fail "GIT_DIR is set to a relative path, which is another place for every directory that git runs in: set it to an absolute path, or unset it" ;;
-    esac
-    case ${GIT_WORK_TREE:-} in
-      /* | [A-Za-z]:*) return 0 ;;
-    esac
-    fail "GIT_DIR is set, and GIT_WORK_TREE is not set to an absolute path, so nothing says where in the repository the root module is: set both, or unset GIT_DIR"
-  fi
-  real=$(cd "$dir" && pwd -P)
-  top=$(repository_around "$real")
-  # Without a repository or git, tfbraid says what it needs them for.
-  if [ -z "$top" ] || ! command -v git >/dev/null; then return 0; fi
-  local own="git takes working-directory, or a directory above it in the checkout, for a repository of its own: take the files that a repository consists of (HEAD with config, objects, or refs) out of it"
-  at=$real
-  while [ "$at" != "$top" ]; do
-    if [ -e "$at/HEAD" ] || [ -L "$at/HEAD" ]; then
-      for part in objects refs commondir; do
-        if [ -e "$at/$part" ] || [ -L "$at/$part" ]; then fail "$own"; fi
-      done
-    fi
-    at=$(dirname "$at")
-  done
-  here=$(git_in_dir rev-parse --show-toplevel) || fail "git cannot read the repository of working-directory: see its message above"
-  [ "$(cd "$here" && pwd -P)" = "$top" ] || fail "$own"
-  here=$(git_in_dir rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
-  there=$(git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$top" rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
-  [ "$(cd "$here" && pwd -P)" = "$(cd "$there" && pwd -P)" ] || fail "$own"
-  local tab=$'\t' common inside="working-directory is in a submodule of another repository: run tfbraid in a clone of the repository of the root module itself. If it is in no submodule now, the repository around it has files at the same place: a submodule of an earlier checkout was left there, so remove that directory and check out again; or a clone was made there, which has to be elsewhere"
-  around=$(git_in_dir rev-parse --show-superproject-working-tree) || fail "git cannot read the repository of working-directory: see its message above"
-  [ -z "$around" ] || fail "$inside"
-  # The answer is empty also where git could not tell, and where the submodule
-  # is of a commit that was checked out before: git leaves its work tree there.
-  # Every repository above is asked: the nearest can be a left one, too.
-  around=$top
-  while [ "$around" != "$(dirname "$around")" ]; do
-    around=$(repository_around "$(dirname "$around")")
-    [ -n "$around" ] || return 0
-    # Git keeps the repository of a submodule in that of the one around it.
-    for part in --absolute-git-dir --git-common-dir; do
-      common=$(git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$around" rev-parse "$part") || fail "git cannot read the repository around the one of working-directory: see its message above"
-      case $common in
-        /* | [A-Za-z]:*) ;;
-        *) common=$around/$common ;;
-      esac
-      [ -d "$common/modules" ] || continue
-      there=$(cd "$here" && pwd -P)
-      while [ "$there" != "$(dirname "$there")" ]; do
-        if [ "$there" -ef "$common/modules" ]; then fail "$inside"; fi
-        there=$(dirname "$there")
-      done
-    done
-    # Whatever is tracked at the place of the top or below it. Asked twice: the
-    # exit code of the second one is lost.
-    git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$around" ls-files --stage >/dev/null || fail "git cannot read the repository around the one of working-directory: see its message above"
-    while IFS= read -r -d '' part; do
-      if [[ $part == 160000\ * ]] && [ "$around/${part#*"$tab"}" -ef "$top" ]; then fail "$inside"; fi
-    done < <(git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$around" ls-files --stage -z)
-    # tfbraid looks at this again, also where the case of a letter is another.
-    part=${top#"$around"}
-    part=$(git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$around" --literal-pathspecs ls-files -- "${part#/}" | head -c 1) || true
-    [ -z "$part" ] || fail "$inside"
-  done
 }
 
 # With isolate, settings of git from the repository could start a program of
 # the change in any command of git here, outside of the isolation. tfbraid
 # refuses them, so it is asked before the first one.
 if [ "${INPUT_ISOLATE:-false}" = true ]; then
-  "$TFBRAID_BIN" check-settings "$dir" || fail "nothing was planned: isolate is on, and settings of the repository could run a program outside of the isolation; see the message above"
+  ask_tfbraid check-settings "nothing was planned: isolate is on, and settings of the repository could run a program outside of the isolation"
 fi
-own_repository
+# The directory belongs to the repository that the checkout is of, git takes it
+# for no other, and no link of a repository leads to it. Every command of
+# tfbraid checks this as well, but the script runs git before.
+ask_tfbraid check-directory "working-directory cannot be used"
 
 # Without the input, tfbraid chooses the engine: TFBRAID_ENGINE, then "engine"
 # in .tfbraid/config.yaml of the base branch, then whichever is installed. It

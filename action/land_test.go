@@ -165,7 +165,7 @@ func TestRunSaysWhyALandingIsBlocked(t *testing.T) {
 	for command, want := range map[string]string{"land": "blocked: the change is not merged, or its apply is not finished", "apply": "blocked: another transaction is in the way"} {
 		a := newAction(t, command)
 		a.report(`{"schema_version": "1", "command": "` + command + `", "result": "blocked"}`)
-		stub := strings.Replace(fakeTfbraid, `cat "$FAKE/report"`, `cat "$FAKE/report"; exit 3`, 1)
+		stub := strings.Replace(a.standIn(), `cat "$FAKE/report"`, `cat "$FAKE/report"; exit 3`, 1)
 		if err := os.WriteFile(filepath.Join(a.fake, "tfbraid"), []byte(stub), 0o700); err != nil {
 			t.Fatal(err)
 		}
