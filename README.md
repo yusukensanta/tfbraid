@@ -144,14 +144,14 @@ says whom each can trust and what an approval of a plan means.
 |---|---|
 | **Commands** | `plan`, `apply`, `land`, `status`, `show`, `recover`, `reconcile`, `rollback`, `export`, `mode` |
 | **In the GitHub Action** | all but `show`, `rollback`, and `mode`; of `recover`, the recovery of one transaction |
-| **Engines** | Terraform 1.6 to 1.17, OpenTofu 1.6 to 1.13 |
+| **Engines** | Terraform 1.6 to 1.17, OpenTofu 1.6 to 1.13. The tests run on 1.6 and on the three newest minors of each: Terraform 1.15 to 1.17, OpenTofu 1.11 to 1.13 |
 | **Coordinator** | S3; Google Cloud Storage and Azure Blob Storage, tried with emulators only; a local SQLite file for one machine |
 | **Tested with** | built-in resources, and the AWS provider against an emulator; the basic flow on a real AWS account with each engine |
 
 Two changes to one real object under different addresses, such as two rules of
-one security group, are told apart from two changes that collide, by
-[rules for AWS types](docs/policy-aws.md). Rules for other clouds are not
-built yet.
+one security group, are a conflict too. tfbraid finds it before either
+applies, by [rules for AWS types](docs/policy-aws.md). Rules for other clouds
+are not built yet.
 
 tfbraid is young. Try it first on a state that you can afford to repair.
 

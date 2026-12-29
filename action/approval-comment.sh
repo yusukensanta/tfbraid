@@ -19,7 +19,7 @@ most_packed=8388608
 most_unpacked=4194304
 
 plan_workflow=${INPUT_PLAN_WORKFLOW:-}
-[[ $plan_workflow =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml$ ]] ||
+matches "$plan_workflow" '^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml$' ||
   fail "set plan-workflow to the file name of the workflow that plans, such as tfbraid-plan.yml, without its directory"
 # What a workflow gives and nothing compares would look as if it counted.
 [ -z "${INPUT_ENVIRONMENT:-}" ] ||
@@ -70,7 +70,7 @@ ask "repos/$GITHUB_REPOSITORY/contents/$approvers" ||
 # has more values than it has as a whole.
 pieces=$(jq -rj '.content | gsub("[\\r\\n]"; "") | @base64d' "$answer" 2>/dev/null |
   jq -n --stream '[inputs | select(length == 2)] | length' 2>/dev/null) || pieces=0
-[[ $pieces =~ ^[0-9]+$ ]] || pieces=0
+matches "$pieces" '^[0-9]+$' || pieces=0
 listed=$(jq -rs --argjson pieces "$pieces" --arg path "$approvers" --arg id "$author_id" --arg login "$author_login" "$common"'
   if length != 1 or (.[0] | type) != "object" or .[0].type != "file" or .[0].path != $path or .[0].encoding != "base64"
     or (.[0].content | type) != "string" then "unreadable"

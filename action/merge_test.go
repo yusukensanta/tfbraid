@@ -321,11 +321,13 @@ func TestMergeOfTheAppliedCommit(t *testing.T) {
 	}
 	// The branch as plan, apply, and land name it: origin/main is main, and
 	// the rules that are asked for are those of main.
-	m = newMerge(t)
-	m.env["INPUT_BASE"] = "origin/main"
-	m.mustMerge()
-	if calls := m.read("gh"); !strings.Contains(calls, "rules/branches/main?per_page=100\n") || strings.Contains(calls, "origin") {
-		t.Errorf("calls:\n%s", calls)
+	for _, base := range []string{"origin/main", "remotes/origin/main", "refs/remotes/origin/main"} {
+		m = newMerge(t)
+		m.env["INPUT_BASE"] = base
+		m.mustMerge()
+		if calls := m.read("gh"); !strings.Contains(calls, "rules/branches/main?per_page=100\n") || strings.Contains(calls, "origin") {
+			t.Errorf("base %s, calls:\n%s", base, calls)
+		}
 	}
 	// It is never the branch that is itself called origin/main.
 	m = newMerge(t)
@@ -544,6 +546,9 @@ func TestMergeNeedsItsInputs(t *testing.T) {
 		"no pull request":        {"INPUT_PR", "", "set pr to a pull request of this repository"},
 		"of another":             {"INPUT_PR", "o/x#7", "set pr to a pull request of this repository"},
 		"a path as number":       {"INPUT_PR", "o/r#7/../8", "set pr to a pull request of this repository"},
+		"the pull request 0":     {"INPUT_PR", "o/r#0", "set pr to a pull request of this repository"},
+		"a zero before it":       {"INPUT_PR", "o/r#07", "set pr to a pull request of this repository"},
+		"only remotes/origin/":   {"INPUT_BASE", "remotes/origin/", "set base"},
 		"no method":              {"INPUT_MERGE_METHOD", "", "set merge-method"},
 		"another method":         {"INPUT_MERGE_METHOD", "fast-forward", "set merge-method"},
 		"no token":               {"INPUT_GITHUB_TOKEN", "", "command merge needs github-token"},
@@ -956,6 +961,10 @@ func TestMergeEndsWhereGitHubHangs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	shared, err := os.ReadFile("shared.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	short, limit := string(text), "\none_call=30\n"
 	if strings.Count(string(lib), limit) != 1 {
 		t.Fatal("github.sh has another limit")
@@ -983,7 +992,7 @@ func TestMergeEndsWhereGitHubHangs(t *testing.T) {
 			m := newMerge(t)
 			c.change(m)
 			m.script = filepath.Join(m.fake, "merge.sh")
-			for name, content := range map[string]string{"merge.sh": short, "github.sh": strings.Replace(string(lib), limit, "\none_call=2\n", 1)} {
+			for name, content := range map[string]string{"merge.sh": short, "shared.sh": string(shared), "github.sh": strings.Replace(string(lib), limit, "\none_call=2\n", 1)} {
 				if err := os.WriteFile(filepath.Join(m.fake, name), []byte(content), 0o700); err != nil {
 					t.Fatal(err)
 				}

@@ -27,7 +27,11 @@ var (
 	goLine        = regexp.MustCompile(`(?m)^go (\S+)$`)
 	// A release of Go, and no candidate for one.
 	exactGo = regexp.MustCompile(`^1\.(\d+)\.(\d+)$`)
-	goImage = regexp.MustCompile(`\bgolang(:\S*)?`)
+	// The image of Go by its tag, without the digest that follows it.
+	goImage = regexp.MustCompile(`\bgolang(:[^\s@]*)?`)
+	// An image by its tag and its digest, as "alpine:3.25@sha256:" and 64
+	// digits.
+	pinnedImage = regexp.MustCompile(`^[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$`)
 )
 
 // The one job that sets up another Go on purpose: the action must leave it
@@ -199,6 +203,44 @@ func TestImageIsBuiltWithTheGoOfGoMod(t *testing.T) {
 	}
 	if !built {
 		t.Error("the Dockerfile builds nothing: has the line changed?")
+	}
+}
+
+// A tag can be moved to another image. Every image that the Dockerfile
+// starts from is named by its digest as well, and the tag stays, for the
+// reader and for the test of the Go version (CONTRIBUTING.md, "Continuous
+// integration").
+func TestImagesOfTheDockerfileAreByDigest(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages, images := map[string]bool{}, 0
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || !strings.EqualFold(fields[0], "FROM") {
+			continue
+		}
+		fields = fields[1:]
+		for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
+			fields = fields[1:] // an option, as --platform
+		}
+		if len(fields) != 1 && (len(fields) != 3 || !strings.EqualFold(fields[1], "AS")) {
+			t.Fatalf("the line %q is not FROM, an image, and at most AS and a name", strings.TrimSpace(line))
+		}
+		// An earlier stage, by its name, is no image of a registry.
+		if image := fields[0]; !stages[image] {
+			images++
+			if !pinnedImage.MatchString(image) {
+				t.Errorf("the Dockerfile starts from %s, which is not an image by its tag and its digest, as name:tag@sha256: and 64 digits", image)
+			}
+		}
+		if len(fields) == 3 {
+			stages[fields[2]] = true
+		}
+	}
+	if images != 2 {
+		t.Errorf("the Dockerfile starts from %d images, and two are expected: the one that builds and the one that is released", images)
 	}
 }
 

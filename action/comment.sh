@@ -29,6 +29,8 @@ unset INPUT_GITHUB_TOKEN
 # one can have left such a file where a runner is kept. Below /dev/null there
 # is none.
 jq() { HOME=/dev/null command jq "$@"; }
+# shellcheck source=action/shared.sh
+. "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
 about=${INPUT_ABOUT:-plan}
 case $about in
@@ -40,15 +42,16 @@ esac
 # for a plan the event (github.event.pull_request.head.sha), for an apply the
 # commit that was approved and given to the workflow.
 head=${INPUT_HEAD:-}
-[[ $head =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+matches "$head" '^([0-9a-f]{40}|[0-9a-f]{64})$' ||
   fail "set head to the commit that the report is about, with all 40 or 64 digits of its ID, from the event or from what the workflow was given: never from the report"
 
 [ -n "$token" ] || fail "command comment needs github-token: a token that may write to the pull request (permission pull-requests: write)"
 
 pr=${INPUT_PR:-}
 if [ -z "$pr" ] && [ -n "${PR_NUMBER:-}" ]; then pr="$GITHUB_REPOSITORY#$PR_NUMBER"; fi
-[[ $pr =~ ^"$GITHUB_REPOSITORY"#([0-9]+)$ ]] || fail "set pr to a pull request of this repository, as owner/repo#number"
-number=${BASH_REMATCH[1]}
+number=$pr
+[[ $number == "$GITHUB_REPOSITORY#"* ]] && number=${number#"$GITHUB_REPOSITORY#"} && matches "$number" "$pull_number" ||
+  fail "set pr to a pull request of this repository, as owner/repo#number"
 
 # Whose comment is replaced: only one that the token of this job wrote. The
 # marker of a comment is no secret, and anyone who can comment on the pull
@@ -56,7 +59,7 @@ number=${BASH_REMATCH[1]}
 # the paragraph of the workflow would stand in a comment that its author can
 # change afterwards.
 author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-[[ $author =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]] ||
+matches "$author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
 
 # plain_file PATH: PATH is a file, and neither it nor a directory on the way
@@ -97,8 +100,8 @@ plain_file() {
 environment=${INPUT_ENVIRONMENT:-}
 if [ -n "$environment" ]; then
   [ "$about" = plan ] || fail "environment is for a comment about a plan: what was applied or landed needs no approval any more"
-  [[ $environment =~ ^[A-Za-z0-9][A-Za-z0-9\ ._/-]{0,200}$ ]] || fail "environment must be the name of the environment whose reviewers approve the apply"
-  [[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] && [[ ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ ]] ||
+  matches "$environment" '^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,200}$' || fail "environment must be the name of the environment whose reviewers approve the apply"
+  matches "${GITHUB_SERVER_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' && matches "${GITHUB_RUN_ID:-}" '^[1-9][0-9]*$' ||
     fail "with environment, the comment links to this run, and GITHUB_SERVER_URL or GITHUB_RUN_ID does not name it"
 fi
 
@@ -108,7 +111,7 @@ fi
 method=${INPUT_MERGE_METHOD:-}
 if [ -n "$method" ]; then
   [ "$about" = plan ] || fail "merge-method is for a comment about a plan: it says what an approval leads to"
-  [[ $method =~ ^(merge|squash|rebase)$ ]] || fail "merge-method must be merge, squash, or rebase"
+  matches "$method" '^(merge|squash|rebase)$' || fail "merge-method must be merge, squash, or rebase"
 fi
 
 # Where no environment has reviewers, a comment approves, which another
@@ -164,7 +167,7 @@ shape=$(jq -r --arg about "$about" '
 # printed only where it has the form of an ID.
 reported=$(jq -r '.head_sha // ""' <<<"$report_json")
 if [ -n "$reported" ] && [ "$reported" != "$head" ]; then
-  if [[ $reported =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then named="commit $reported"; else named="something that is no commit ID"; fi
+  if matches "$reported" '^([0-9a-f]{40}|[0-9a-f]{64})$'; then named="commit $reported"; else named="something that is no commit ID"; fi
   echo "tfbraid: the workflow names commit $head, and the report names $named"
   fail "the report is about another commit than the workflow names (head): it is of another run, or it was changed. Nothing was posted"
 fi
@@ -174,9 +177,9 @@ digest=$(jq -r '.transaction.plan_digest // ""' <<<"$report_json" 2>/dev/null ||
 transaction=$(jq -r '.transaction.id // ""' <<<"$report_json" 2>/dev/null || true)
 # Only values of the expected form become outputs, and a digest and a commit
 # only of a report that names the commit of the workflow.
-[[ $result =~ ^[a-z_]+$ ]] || result=error
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || digest=""
-[[ $transaction =~ ^[0-9A-Za-z]+$ ]] || transaction=""
+matches "$result" '^[a-z_]+$' || result=error
+matches "$digest" '^sha256:[0-9a-f]{64}$' || digest=""
+matches "$transaction" '^[0-9A-Za-z]+$' || transaction=""
 commit=$head
 if [ -z "$reported" ]; then
   digest=""
@@ -186,7 +189,7 @@ fi
 # of the commit of the workflow, of a plan that an apply can carry out, now or
 # after a wait.
 approvable=false
-if { [ -n "$environment" ] || [ "$by_comment" = true ]; } && [ -n "$digest" ] && [[ $result =~ ^(ok|blocked)$ ]]; then approvable=true; fi
+if { [ -n "$environment" ] || [ "$by_comment" = true ]; } && [ -n "$digest" ] && matches "$result" '^(ok|blocked)$'; then approvable=true; fi
 [ "$approvable" = true ] || method=""
 # command merge does not merge files that decide about later runs, so the
 # comment does not promise it. merge.sh asks again and by itself.
@@ -287,7 +290,7 @@ id=$(GH_TOKEN=$token gh api "$comments?per_page=100" --paginate |
     .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
   tail -n 1) || id=""
 # An ID is a number, and becomes a part of a path below.
-[[ $id =~ ^[0-9]+$ ]] || id=""
+matches "$id" '^[0-9]+$' || id=""
 if [ -n "$id" ]; then
   body | GH_TOKEN=$token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
     fail "could not update the comment (permission pull-requests: write?)"

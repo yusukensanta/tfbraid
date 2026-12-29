@@ -159,6 +159,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
 | `docker` | the image builds and starts |
 | `pins` | every action that `docs/usage.md`, the pages of `docs/usage/`, and `action.yml` pin is at the commit that the tag of its version names (`e2e/pins.sh`) |
+| `pushes` | GitHub says who pushed to the branch of a pull request, asked with the token of a job and the code of an approval; it changes nothing (`e2e/pushes.sh`) |
 
 Start it by hand, on the branch of a change that touches what it covers, from
 the Actions page or with `gh workflow run verify.yml --ref <branch>`.
@@ -171,14 +172,23 @@ proposes updates for Go modules, actions, and the Dockerfile.
 
 One place names the version of Go: the line `toolchain` of `go.mod`. It is an
 exact release, such as `go1.27.5`. The binaries of a release, its image, the
-tests, and a build from source all use it:
+tests, and a build in a checkout all use it:
 
 - Every workflow, and the action when it builds from source, sets up Go with
-  `go-version-file` and `go.mod`.
+  `go-version-file` and `go.mod`. One job does not, on purpose: `action-release`
+  of `verify.yml` sets up Go 1.25, to see that the action leaves the Go of a job
+  alone when it downloads a release.
 - The Dockerfile cannot read `go.mod` before the build starts, so it names the
-  same version in the tag of its image, `golang:1.27.5-alpine`.
-- `go build` and `go install` with an older Go download the one of `go.mod`. A
-  newer Go builds with itself.
+  same version in the tag of its image, `golang:1.27.5-alpine`, with the digest
+  of that image behind it.
+- In a checkout, `go build`, `go test`, and `go install` with an older Go
+  download the one of `go.mod`, unless `GOTOOLCHAIN` forbids it, as `local`
+  does. A newer Go builds with itself.
+- `go install github.com/yusukensanta/tfbraid/cmd/tfbraid@version` does not read
+  the line `toolchain`: the go command reads it only in the module that it runs
+  in. An installed Go that is at least the line `go` of `go.mod` builds with
+  itself, and an older one downloads a newer Go that the go command chooses. So
+  a binary that is installed so can be built with another Go than the release.
 - The release workflow and the Dockerfile compare the Go they have with
   `go.mod` before they build, and stop at a difference.
 
@@ -205,7 +215,9 @@ How, in one pull request with nothing else in it:
 go mod edit -toolchain=go1.27.6
 ```
 
-Then set the same version in the `FROM` line of the Dockerfile, and run
+Then set the same version in the `FROM` line of the Dockerfile, with the digest
+of the image of that tag for every platform, which `docker buildx imagetools
+inspect golang:1.27.6-alpine` prints, and run
 `go mod tidy` and `go test ./release`. Start `verify.yml` on the branch. The
 pull request changes the Dockerfile, so the release workflow builds the binaries
 and the image with the new version and publishes nothing.

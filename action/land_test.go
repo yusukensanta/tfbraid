@@ -34,14 +34,17 @@ func TestRunLandFetchesTheHead(t *testing.T) {
 git commit -q --allow-empty -m base
 git commit -q --allow-empty -m tip
 git checkout -q --detach; git commit -q --allow-empty -m 'the pull request'
-git update-ref refs/pull/7/head HEAD; git rev-parse HEAD; git checkout -q main`)
+git update-ref refs/pull/7/head HEAD; git update-ref refs/pull/07/head HEAD; git rev-parse HEAD; git checkout -q main`)
 	for name, tt := range map[string]struct {
 		clone   string
 		pr      string
 		fetched bool
 	}{
-		"the pull request":       {"git clone -q file://" + remote + " .", "o/r#7", true},
-		"one without a ref":      {"git clone -q file://" + remote + " .", "o/r#8", false},
+		"the pull request":  {"git clone -q file://" + remote + " .", "o/r#7", true},
+		"one without a ref": {"git clone -q file://" + remote + " .", "o/r#8", false},
+		// No number that GitHub gives (pull_number of shared.sh), though the
+		// remote has a ref of that name.
+		"a zero before it":       {"git clone -q file://" + remote + " .", "o/r#07", false},
 		"of another repository":  {"git clone -q file://" + remote + " .", "o/other#7", false},
 		"a clone without remote": {"git init -q -b main .", "o/r#7", false},
 		"a shallow clone":        {"git clone -q --depth 1 file://" + remote + " .", "o/r#7", false},

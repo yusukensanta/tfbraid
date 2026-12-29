@@ -77,8 +77,9 @@ and is not the same in the base. The same goes for `~/.aws/config` and
 `~/.aws/credentials` where the home directory is in the repository. The error names the
 file and what leads to it.
 
-The base is the commit of `-base`. A command that has none, or was given none or `HEAD`,
-takes the base of the pull request where GitHub Actions names one (`GITHUB_BASE_REF`, in
+The base is the commit of `-base`. A command that has none (status, show, export, mode),
+or was given none or `HEAD` (land, recover, rollback, reconcile), takes the base of the
+pull request where GitHub Actions names one (`GITHUB_BASE_REF`, in
 a run for `pull_request` or `pull_request_target`, as `origin/` has it), and otherwise
 what is checked out: then only what is not committed differs. So in every other job that
 checks out a change (a run for a comment or by hand, another CI), give `-base` to the

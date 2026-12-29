@@ -13,6 +13,11 @@ fail() {
   exit 1
 }
 
+shared=$(dirname "${BASH_SOURCE[0]}")/shared.sh
+[ -r "$shared" ] || fail "the action is not complete: action/shared.sh is missing"
+# shellcheck source=action/shared.sh
+. "$shared"
+
 cmd=${INPUT_COMMAND:-}
 
 # Only "true" and "false" are an answer. Anything else, such as nothing from a
@@ -42,7 +47,7 @@ fi
 while IFS= read -r line; do
   line=${line#"${line%%[![:space:]]*}"}
   line=${line%"${line##*[![:space:]]}"}
-  [[ -z $line || $line =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
+  [ -z "$line" ] || matches "$line" '^[A-Za-z_][A-Za-z0-9_]*$' ||
     fail "isolate-env takes the names of variables, one on each line, and never a value: set the variable in env of the step or the job"
 done <<<"${INPUT_ISOLATE_ENV:-}"
 
@@ -99,7 +104,7 @@ while read -r name default commands || [ -n "$name" ]; do
   [ "$default" != - ] || default=""
   if [ -n "$value" ] && [ "$value" != "$default" ]; then unused="$unused $name"; fi
 done <"$table"
-if [ "$known" = true ] && [[ $cmd =~ ^[a-z]+$ ]]; then
+if [ "$known" = true ] && matches "$cmd" '^[a-z]+$'; then
   for name in $unused; do
     echo "::warning title=tfbraid::the command $cmd does not use the input $name, and nothing was done with it: take it out of the step. A later version of tfbraid refuses it"
     echo "tfbraid: warning: the command $cmd does not use the input $name"

@@ -80,13 +80,14 @@ action builds from source at the pinned commit.
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |
-| `actor` | apply, land, reconcile with `apply-base`, recover | `kind:name`; default: who started the workflow |
+| `actor` | apply, land, reconcile with `apply-base`, recover | `kind:name`; default: the login that started the workflow, as `human:NAME`, or as `agent:NAME` where the login ends in `[bot]` |
 | `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
 | `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |
 | `isolate-file` | plan with `isolate` | files and directories that the engine can read as well, one absolute path on each line (`-isolate-file`) |
 | `isolate-credentials` | plan with `isolate` | `true` gives the engine AWS credentials of its own (`-isolate-credentials`), from the three variables `TFBRAID_ISOLATED_AWS_*` in `env` of the step. Default `false`; anything else than these two is an error |
 | `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts) |
 | `github-token` | plan, apply, land | default: none, and no comment is written. With a token the job that ran tfbraid writes the comment itself: see [one job with a token](#one-job-with-a-token) |
+| `github-token` | status, reconcile, export, recover | writes nothing. As for every command that installs tfbraid, the step that downloads a release reads its attestation with it; default: the token of the job |
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
@@ -94,6 +95,7 @@ action builds from source at the pinned commit.
 | `approval-comment` | comment about a plan | `true` says that a comment approves the plan: the first paragraph then ends with the line to copy. Not together with `environment` or `merge-method`; default `false` |
 | `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
 | `pr` | comment | default: the pull request of the event |
+| `pr` | land | the pull request whose transaction lands, as `owner/repo#number`; default: the pull request of the event. A run on a push or one that a person starts has none: without `pr` the step then ends with an error and lands nothing |
 | `working-directory` | comment | the root module that the report is of, as the job that ran tfbraid had it: each root module has a comment of its own, and this names which one is replaced. Nothing is read there |
 | `working-directory` | merge | as for comment: it names which comment on a refusal is replaced. Nothing is read there |
 | `github-token` | comment | required: a token with `pull-requests: write` |
@@ -103,7 +105,7 @@ action builds from source at the pinned commit.
 | `environment`, `pr` | approval by a comment | refused: the comment is on the pull request, and no reviewers are asked |
 | `plan-workflow` | approval by a comment | required: the file name of the workflow that plans, such as `tfbraid-plan.yml`. Refused after a review |
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
-| `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main`, which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
+| `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main` (or `remotes/origin/main`, `refs/remotes/origin/main`), which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
 | `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
 | `self-approval` | approval | `true` also takes the approval of who started the plan, opened the pull request, or pushed to its branch; default `false` |
 | `github-token` | approval after a review | required: a token with `actions: read`, `contents: read` for who pushed to the branch, and `pull-requests: read` |

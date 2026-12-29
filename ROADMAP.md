@@ -20,7 +20,7 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 | [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates in v0.2.0, strict mode in v0.3.0 |
 | [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
 | [v0.5.0](#v050-workflow-and-configuration) | configure by file, approve in the pull request, merge and land in the same run; start faster | the config file is in v0.1.0, the faster start of the action in v0.2.0, the approval and the merge in v0.5.0 |
-| [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | the coordinators in GCS and Azure Blob are in v0.5.0, the rest is planned |
+| [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | the coordinators in GCS and Azure Blob are in v0.5.0; much of what the check of the whole repository found is built and in no release yet; the policies for GCP and Azure, the Postgres coordinator, and the commit against their backends are planned |
 | [v0.7.0](#v070-observation) | observe what plans read and refuse writes to what others hold | planned |
 | [v1.0.0](#v100-stable) | upgrade without changes to workflows, reports, or the coordinator | planned |
 
@@ -49,7 +49,8 @@ Built:
       and text for pull request comments
 - [x] GitHub Action, built from source
 - [x] Release workflow: binaries and an image without an engine
-- [x] Tests on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13, random pairs of
+- [x] Tests on Terraform 1.6 and its three newest minors, 1.15 to 1.17 today,
+      and on OpenTofu 1.6 and 1.11 to 1.13, random pairs of
       changes checked against the engine, and an end-to-end test with the AWS
       provider against an emulator
 - [x] A crash at every state transition, with a real process killed
@@ -207,17 +208,26 @@ Less to set up and less to wait for in CI.
 - [x] GCS coordinator, tried with emulators only ([#35](https://github.com/yusukensanta/tfbraid/issues/35))
 - [x] Azure Blob coordinator, tried with an emulator only ([#37](https://github.com/yusukensanta/tfbraid/issues/37))
 - [ ] What the check of the whole repository found and what can wait ([#217](https://github.com/yusukensanta/tfbraid/issues/217))
-- [ ] Settings of AWS that the change brings refused without `-isolate` as well ([#232](https://github.com/yusukensanta/tfbraid/issues/232))
-- [ ] The same options in every command: `land -actor`, `export -json`, both forms of `base` ([#220](https://github.com/yusukensanta/tfbraid/issues/220))
-- [ ] `recover`, then `rollback`, from the action ([#221](https://github.com/yusukensanta/tfbraid/issues/221))
-- [ ] A warning for an input that a command of the action does not use ([#222](https://github.com/yusukensanta/tfbraid/issues/222))
+- [x] Settings of AWS that the change brings refused without `-isolate` as well ([#232](https://github.com/yusukensanta/tfbraid/issues/232))
+- [x] The same options in every command: `land -actor`, `export -json`, both forms of `base` ([#220](https://github.com/yusukensanta/tfbraid/issues/220))
+- [ ] `recover`, then `rollback`, from the action ([#221](https://github.com/yusukensanta/tfbraid/issues/221)).
+      Built: `command: recover`, for one transaction, in a run that a person
+      starts. Left: `rollback` from the action
+- [x] A warning for an input that a command of the action does not use ([#222](https://github.com/yusukensanta/tfbraid/issues/222))
 - [ ] Merge and land after an approval by a comment ([#223](https://github.com/yusukensanta/tfbraid/issues/223))
 - [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
-- [ ] Differences from outside counted in `export` ([#225](https://github.com/yusukensanta/tfbraid/issues/225))
-- [ ] One path for what apply and rollback both do ([#226](https://github.com/yusukensanta/tfbraid/issues/226)), and for what is a repository of its own ([#227](https://github.com/yusukensanta/tfbraid/issues/227))
-- [ ] One version of Go for binaries, image, and tests ([#228](https://github.com/yusukensanta/tfbraid/issues/228))
-- [ ] docs/usage.md split into pages ([#229](https://github.com/yusukensanta/tfbraid/issues/229))
-- [ ] The workflows of trials that ended removed ([#230](https://github.com/yusukensanta/tfbraid/issues/230))
+- [x] Differences from outside counted in `export` ([#225](https://github.com/yusukensanta/tfbraid/issues/225))
+- [ ] One path for what apply and rollback both do ([#226](https://github.com/yusukensanta/tfbraid/issues/226)).
+      Built: one path for the checkout, the approval, the reservation, and
+      what follows it. Left: one difference that was kept, where one of the two
+      is to be chosen. Where the plan writes nothing and the state that the
+      engine left cannot be read, a rollback reports it and an apply does not
+      (`always` in `internal/tx/reserved.go`)
+- [x] One place that says what is a repository of its own: the action asks the
+      binary, `tfbraid check-directory` ([#227](https://github.com/yusukensanta/tfbraid/issues/227))
+- [x] One version of Go for binaries, image, and tests ([#228](https://github.com/yusukensanta/tfbraid/issues/228))
+- [x] docs/usage.md split into pages ([#229](https://github.com/yusukensanta/tfbraid/issues/229))
+- [x] The workflows of trials that ended removed ([#230](https://github.com/yusukensanta/tfbraid/issues/230))
 - [ ] Postgres coordinator ([#39](https://github.com/yusukensanta/tfbraid/issues/39))
 - [ ] Policy for GCP core types ([#41](https://github.com/yusukensanta/tfbraid/issues/41))
 - [ ] Policy for Azure core types ([#43](https://github.com/yusukensanta/tfbraid/issues/43))

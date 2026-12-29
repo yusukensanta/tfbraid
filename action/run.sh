@@ -30,16 +30,12 @@ unset INPUT_GITHUB_TOKEN
 # one can have left such a file where a runner is kept. Below /dev/null there
 # is none.
 jq() { HOME=/dev/null command jq "$@"; }
-# matches VALUE EXPRESSION: whether the value fits the extended regular
-# expression. A range such as [a-f] is by the order of the locale, and in some
-# locales it has capital letters and letters with accents in it. So every such
-# test of this script is made in the locale C, whatever the job has set, and
-# only here: the variable is local, and what the script starts keeps the
-# locale of the job.
-matches() {
-  local LC_ALL=C
-  [[ $1 =~ $2 ]]
-}
+# matches VALUE EXPRESSION tests in the locale C, whatever the job has set:
+# every test of a range of characters in this script is made with it.
+shared=$(dirname "${BASH_SOURCE[0]}")/shared.sh
+[ -r "$shared" ] || fail "the action is not complete: action/shared.sh is missing"
+# shellcheck source=action/shared.sh
+. "$shared"
 # The login that the token writes comments as: only its comments are replaced.
 comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
 matches "$comment_author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
@@ -126,7 +122,7 @@ if [ -z "$pr" ] && [ -n "${PR_NUMBER:-}" ]; then pr="$GITHUB_REPOSITORY#$PR_NUMB
 
 # The comment goes to the pull request that the transaction belongs to, which
 # need not be the one of the event: a person may start a run and name one.
-if [[ $pr == "$GITHUB_REPOSITORY#"* ]] && matches "${pr#"$GITHUB_REPOSITORY#"}" '^[0-9]+$'; then PR_NUMBER=${pr#"$GITHUB_REPOSITORY#"}; else PR_NUMBER=""; fi
+if [[ $pr == "$GITHUB_REPOSITORY#"* ]] && matches "${pr#"$GITHUB_REPOSITORY#"}" "$pull_number"; then PR_NUMBER=${pr#"$GITHUB_REPOSITORY#"}; else PR_NUMBER=""; fi
 
 args=()
 [ -z "$coordinator" ] || args+=(-coordinator "$coordinator")

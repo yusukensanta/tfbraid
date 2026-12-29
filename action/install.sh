@@ -50,6 +50,14 @@ limited() {
   if command -v timeout >/dev/null; then timeout 120 "$@"; else "$@"; fi
 }
 
+# What the scripts share is beside this one. Its directory is found without
+# another program.
+here=${BASH_SOURCE[0]%/*}
+[ "$here" != "${BASH_SOURCE[0]}" ] || here=.
+[ -r "$here/shared.sh" ] || refuse "the action is not complete, action/shared.sh is missing"
+# shellcheck source=action/shared.sh
+. "$here/shared.sh"
+
 # Only gh needs the token.
 gh_token=${GH_TOKEN:-}
 unset GH_TOKEN
@@ -60,7 +68,7 @@ if [ -z "$repository" ] || [ -z "$ref" ]; then
   build_from_source "the action is not used from a repository at a commit"
 fi
 [ "${GITHUB_SERVER_URL:-}" = https://github.com ] || build_from_source "releases are on github.com only"
-[[ $repository =~ ^[0-9A-Za-z_.-]+/[0-9A-Za-z_.-]+$ ]] || build_from_source "the name of the repository has an unexpected form"
+matches "$repository" '^[0-9A-Za-z_.-]+/[0-9A-Za-z_.-]+$' || build_from_source "the name of the repository has an unexpected form"
 case ${RUNNER_OS:-} in
   Linux) os=linux ;;
   macOS) os=darwin ;;
@@ -104,16 +112,16 @@ commit_of() {
 
 is_commit='^[0-9a-f]{40}$'
 is_release='^v[0-9]+\.[0-9]+\.[0-9]+$'
-if [[ $ref =~ $is_commit ]]; then commit=$ref; else commit=$(commit_of "$ref"); fi
-[[ $commit =~ $is_commit ]] || build_from_source "the action is pinned to neither a commit nor a tag"
+if matches "$ref" "$is_commit"; then commit=$ref; else commit=$(commit_of "$ref"); fi
+matches "$commit" "$is_commit" || build_from_source "the action is pinned to neither a commit nor a tag"
 
 tag=""
-if [[ $ref =~ $is_release ]]; then
+if matches "$ref" "$is_release"; then
   tag=$ref
 else
   while IFS=$'\t' read -r _ name; do
     name=${name#refs/tags/}
-    if [[ $name =~ $is_release ]] && [ "$(commit_of "$name")" = "$commit" ]; then
+    if matches "$name" "$is_release" && [ "$(commit_of "$name")" = "$commit" ]; then
       tag=$name
       break
     fi
@@ -146,7 +154,7 @@ sha256() {
 }
 want=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/checksums.txt") || want=""
 got=$(sha256 "$work/$archive") || got=""
-[[ $want =~ ^[0-9a-f]{64}$ ]] || refuse "checksums.txt does not name the archive"
+matches "$want" '^[0-9a-f]{64}$' || refuse "checksums.txt does not name the archive"
 [ "$got" = "$want" ] || refuse "the checksum of the archive is wrong"
 
 # The checksums come from where the archive does, so they show only that the

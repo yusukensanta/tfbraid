@@ -8,7 +8,10 @@ in the first paragraph of `command: comment`, both tested with a stand-in for
 ([e2e/approval/](../../e2e/approval/README.md)), which ran on GitHub and are
 removed since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
 says at which commit they were last there); and the
-example in docs/usage.md. Under "What the trial showed" is what is known from
+example in docs/usage.md, which is in
+[docs/usage/github-actions.md](../usage/github-actions.md#comment-and-apply)
+since the guide was split into pages (what else this record says docs/usage.md
+has is in the pages of [docs/usage/](../usage/)). Under "What the trial showed" is what is known from
 it. A number in brackets is a source at the end, which was
 read. "Reasoned" marks what follows from those and was not tried. "Tried" was
 run on a machine, not on GitHub.

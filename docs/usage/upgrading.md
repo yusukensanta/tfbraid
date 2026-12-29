@@ -31,8 +31,10 @@ Upgrading from v0.5.0 or older, if a file of the repository has settings of AWS 
 request which changes that file, or a branch from before the base branch changed it, ends
 with an error now. So does one whose file, or a file of the repository that its
 backend names, names a program (`credential_process`) while a change is checked out.
-And in a job for a pull request, status, show, export and mode need the base branch
-fetched (`origin/` and its name) once such a file is in the repository. See
+And in a job for a pull request, every command whose base is `HEAD` needs the base
+branch fetched (`origin/` and its name) once such a file is in the repository: status,
+show, export and mode, which have no `-base`, and land, recover, rollback and reconcile
+where they are given none. See
 [Settings in the repository](settings.md#settings-in-the-repository) for the ways on. A job
 whose file is the same on the base branch goes on as before.
 

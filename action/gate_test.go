@@ -630,19 +630,25 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 }
 
 // The branch is named by its bare name or as plan, apply, and land name it:
-// origin/main is main. It is never the branch that is itself called
-// origin/main, so one name stands for one branch.
+// origin/main is main, with or without remotes/ or refs/remotes/ before it.
+// It is never the branch that is itself called origin/main, so one name
+// stands for one branch.
 func TestApprovalTakesBothNamesOfTheBase(t *testing.T) {
+	for _, base := range []string{"origin/main", "remotes/origin/main", "refs/remotes/origin/main"} {
+		g := newGate(t)
+		g.env["INPUT_BASE"] = base
+		g.mustPass("reviewer")
+	}
 	g := newGate(t)
-	g.env["INPUT_BASE"] = "origin/main"
-	g.mustPass("reviewer")
 	const refused = "not for the branch that base names"
 	for name, c := range map[string]struct{ base, ref string }{
 		"a branch called origin/main, by that name":    {"origin/main", "origin/main"},
 		"a branch called origin/main, by the bare one": {"main", "origin/main"},
 		"twice origin/ for main":                       {"origin/origin/main", "main"},
 		"another remote":                               {"upstream/main", "main"},
-		"the whole name of the ref":                    {"refs/remotes/origin/main", "main"},
+		"the ref of another remote":                    {"refs/remotes/upstream/main", "main"},
+		"a ref that is no branch of a remote":          {"refs/origin/main", "main"},
+		"a branch called remotes/origin/main":          {"remotes/origin/main", "remotes/origin/main"},
 		"the whole name of the branch":                 {"refs/heads/main", "main"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -674,6 +680,11 @@ func TestApprovalNeedsItsInputs(t *testing.T) {
 		"no token":                         {"INPUT_GITHUB_TOKEN", "", "needs github-token"},
 		"another word for yes":             {"INPUT_SELF_APPROVAL", "yes", "self-approval must be"},
 		"a base that is only origin/":      {"INPUT_BASE", "origin/", "set base"},
+		"only refs/remotes/origin/":        {"INPUT_BASE", "refs/remotes/origin/", "set base"},
+		"the pull request 0":               {"INPUT_PR", "o/r#0", "set pr"},
+		"a number with a zero before it":   {"INPUT_PR", "o/r#07", "set pr"},
+		"a number with a sign":             {"INPUT_PR", "o/r#+7", "set pr"},
+		"a number of 19 digits":            {"INPUT_PR", "o/r#1234567890123456789", "set pr"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newGate(t)

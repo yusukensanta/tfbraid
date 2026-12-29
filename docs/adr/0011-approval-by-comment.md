@@ -4,7 +4,10 @@ Status: accepted
 
 Built: the approval by a comment in `command: approval`, and the line to copy in
 `command: comment`, both tested with a stand-in for `gh`; the example in
-docs/usage.md; and the workflow of a trial
+docs/usage.md, which is in
+[docs/usage/github-actions.md](../usage/github-actions.md#approve-with-a-comment)
+since the guide was split into pages (what else this record says docs/usage.md
+has is in the pages of [docs/usage/](../usage/)); and the workflow of a trial
 ([e2e/approval-comment/](../../e2e/approval-comment/README.md)), which ran on GitHub and is
 removed since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
 says at which commit it was last there).
