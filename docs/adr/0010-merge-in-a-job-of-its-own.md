@@ -4,7 +4,10 @@ Status: accepted
 
 Built: `command: merge` of the action, the outputs `committed` and `merge-method`
 and the input `merge-method` of `command: comment`, tested with a stand-in for
-`gh`; the example in docs/usage.md; and the workflows of a trial
+`gh`; the example in docs/usage.md, which is in
+[docs/usage/github-actions.md](../usage/github-actions.md#merge-and-land-in-the-same-run)
+since the guide was split into pages (what else this record says docs/usage.md
+has is in the pages of [docs/usage/](../usage/)); and the workflows of a trial
 ([e2e/merge/](../../e2e/merge/README.md)), which ran on GitHub and are removed
 since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
 says at which commit they were last there). Under "What the
