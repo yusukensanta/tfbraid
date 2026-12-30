@@ -278,7 +278,8 @@ type ForgetBaseOptions struct {
 // a landing from a fresh one: until the next landing records a commit, a plan
 // on an old base is not refused, and can undo what landed (13.1). The report
 // and the log say which records are gone.
-func ForgetBase(ctx context.Context, opt ForgetBaseOptions) (report.Report, error) {
+func ForgetBase(ctx context.Context, opt ForgetBaseOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	plan := PlanOptions{Now: opt.Now, Log: opt.Log}
 	rep := report.New("recover", plan.now())
 	if opt.Coordinator == nil {

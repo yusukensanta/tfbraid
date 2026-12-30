@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -43,10 +44,12 @@ echo 'resource "terraform_data" "a" { input = "1" }' > a.tf
 		Transaction   struct{ ID string }
 	}
 	log := "sqlite:" + filepath.Join(t.TempDir(), "log.db")
+	var logged string // what the last command wrote to its log
 	tfbraid := func(args ...string) result {
 		t.Helper()
 		var stdout bytes.Buffer
 		var stderr lockedBuffer
+		defer func() { logged = stderr.String() }()
 		run(context.Background(), append(args, "-dir", repo, "-coordinator", log, "-engine", bin, "-base", "main", "-json"), &stdout, &stderr)
 		var r result
 		if err := json.Unmarshal(stdout.Bytes(), &r); err != nil || r.Result == "error" {
@@ -60,6 +63,12 @@ echo 'resource "terraform_data" "a" { input = "1" }' > a.tf
 	for _, args := range [][]string{plan, apply, reconcile} {
 		if r := tfbraid(args...); r.Result != "unsupported" {
 			t.Errorf("%v with the setting in the change only: %+v", args, r)
+		}
+		// The report names the file by a key only. The log of the run has
+		// one line that says what is refused and which file
+		// it is: of reconcile as of a plan and an apply.
+		if line := "tfbraid: not supported: a file that Git LFS keeps"; strings.Count(logged, line) != 1 || !strings.Contains(logged, `"media/a.mp4"`) {
+			t.Errorf("%v: the log does not say once which file is refused:\n%s", args, logged)
 		}
 	}
 	cmd := exec.Command("sh", "-ec", "git checkout -q main\n"+setting+"echo 'resource \"terraform_data\" \"b\" { input = \"1\" }' > b.tf; git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m setting")

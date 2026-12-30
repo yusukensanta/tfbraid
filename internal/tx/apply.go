@@ -67,7 +67,8 @@ const maxStale = 3
 // Apply runs steps 1 to 6 of DESIGN.md 3.0: it plans, reserves the footprint,
 // applies in a private workspace, and merges what it wrote into the shared
 // state. The reservation stays until Land.
-func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
+func Apply(ctx context.Context, opt ApplyOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	if opt.Coordinator == nil {
 		return report.Report{}, errors.New("apply needs a coordinator")
 	}
@@ -86,6 +87,9 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	// A place for the state that cannot be used is said now, and not when
 	// the changes are made and the state has nowhere to go.
 	if rep, refused, err := opt.refuseKeepState(ctx, "apply"); refused || err != nil {
+		return rep, err
+	}
+	if rep, refused, err := opt.continuesQuarantined(ctx); refused || err != nil {
 		return rep, err
 	}
 	m := opt.measure()
@@ -198,12 +202,25 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	}
 
 	// Reserve the whole footprint, or queue for it.
+	//
+	// cut is the transaction that this apply was told to continue, if the
+	// reservation finds it QUARANTINED: another apply had it when this one
+	// was asked, and fell silent while the plan was made, so that its lease
+	// ran out since. The answer is the one from before the plan
+	// (continuesQuarantined), and not the error of a registry that refuses
+	// the step. Nothing is reserved, and the registry is left as it is.
+	var cut *registry.Tx
 	reserved, ended, replan, err := opt.reserveOrQueue(ctx, &rep, m, p, last, func() string { return tx.ID }, func(reg registry.Registry) (registry.Registry, registry.Decision, error) {
+		cut = nil
 		if _, ok := reg.Find(opt.TxID); opt.TxID != "" && !ok {
 			// Reserving would begin another transaction under an ID that
 			// the history may have already.
 			return reg, registry.Decision{}, fmt.Errorf("transaction %s cannot be continued: %w. It has ended, or there never was one; "+
 				"without its ID, the change is applied as a new transaction", opt.TxID, registry.ErrNotFound)
+		}
+		if now, ok := registry.Expire(reg, opt.now()).Find(opt.TxID); opt.TxID != "" && ok && now.Status == registry.Quarantined {
+			cut = &now
+			return reg, registry.Decision{}, nil
 		}
 		if opt.TxID == "" && tx.PRRef != "" {
 			// Continue what an earlier, failed apply of this pull request began.
@@ -219,7 +236,22 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		// one wrote, and Reserve says to plan again.
 		tx = p.continues.retryOf(tx)
 		return opt.reserveIn(reg, tx, registry.Reserve)
-	}, nil)
+	}, func() bool {
+		if cut == nil {
+			return false
+		}
+		if opt.Wait > 0 {
+			// As where the step fails: a place from an earlier round is in
+			// the way of others.
+			opt.leave([]string{tx.ID})
+		}
+		// The report is of the transaction as it is, as before the plan,
+		// and has nothing of the plan: that is not what an apply after
+		// recover will plan.
+		rep = txReport("apply", opt.now(), *cut)
+		quarantined(&rep, *cut, "A plan was made, and nothing was reserved or applied.")
+		return true
+	})
 	if ended || replan || err != nil {
 		return rep, replan, err
 	}
@@ -597,7 +629,7 @@ func untestedEngine(e interface {
 		return nil
 	}
 	return &report.Finding{
-		Code: "UNSUPPORTED", Blocking: true,
+		Code: "UNSUPPORTED", Blocking: true, NextActions: askHuman(), // a person allows the engine, or names another
 		Message: "tfbraid was not tested with " + e.String() + ". To apply with it all the same, allow untested engines.",
 	}
 }

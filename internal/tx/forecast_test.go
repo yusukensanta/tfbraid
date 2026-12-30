@@ -189,7 +189,7 @@ func TestForecastOfRealObjects(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := summary(forecast(refused(t, tt.mine, tt.others...), tt.writes, builtinShown(t)))
+			got := summary(forecast(refused(t, tt.mine, tt.others...), tt.writes, builtinShown(t), nil))
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("findings:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tt.want, "\n  "))
 			}
@@ -199,7 +199,7 @@ func TestForecastOfRealObjects(t *testing.T) {
 	t.Run("after the other transaction has landed, too", func(t *testing.T) {
 		d := refused(t, []footprint.Claim{onAddress(group), onObject("sg-1", "w", group), onAddress(queue)}, otherTx("A", onAddress(group), onObject("sg-1", "w")))
 		d.Outcome = registry.Stale
-		if got := summary(forecast(d, writing(group, queue), builtinShown(t))); !slices.Equal(got, []string{"STALE_SNAPSHOT w addr:" + group + " | " + group + " | A | retry"}) {
+		if got := summary(forecast(d, writing(group, queue), builtinShown(t), nil)); !slices.Equal(got, []string{"STALE_SNAPSHOT w addr:" + group + " | " + group + " | A | retry"}) {
 			t.Errorf("%q", got)
 		}
 	})
@@ -229,7 +229,7 @@ func TestForecastIsTheExample(t *testing.T) {
 	theirs := registry.Tx{ID: other.Tx, PRRef: other.PRRef, Status: registry.Status(other.Status), Claims: []footprint.Claim{
 		onAddress("aws_vpc_security_group_ingress_rule.https"), {Key: footprint.Key(shown.Keys[0].Key), Mode: footprint.Change},
 	}}
-	got := forecast(refused(t, mine, theirs), example.Writes, builtinShown(t))
+	got := forecast(refused(t, mine, theirs), example.Writes, builtinShown(t), nil)
 	if a, b := must(json.Marshal(got)), must(json.Marshal(example.Findings)); string(a) != string(b) {
 		t.Errorf("forecast gives\n%s\nand docs/spec/examples/blocked.json shows\n%s", a, b)
 	}
@@ -320,7 +320,7 @@ func TestForecastOfARetry(t *testing.T) {
 		if after := must(json.Marshal(reg)); string(after) != string(before) {
 			t.Fatalf("asking changed the registry:\n%s\n%s", before, after)
 		}
-		return d.Outcome, summary(forecast(d, writing(addresses...), builtinShown(t)))
+		return d.Outcome, summary(forecast(d, writing(addresses...), builtinShown(t), nil))
 	}
 	for _, tt := range []struct {
 		name, pr  string

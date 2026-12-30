@@ -115,7 +115,8 @@ var reconcileActor = registry.Actor{Kind: "system", Name: "tfbraid reconcile"}
 // down to a transaction that touched the address since the last verified
 // position of the log, else to a change from outside. At the end the position
 // that was read first is recorded as verified, with what was found.
-func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error) {
+func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	plan := PlanOptions{Coordinator: opt.Coordinator, LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log}
 	logf, c := plan.logf, opt.Coordinator
 	rep := report.New("reconcile", plan.now())
@@ -573,8 +574,14 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 
 func notSupported(rep report.Report, message string) report.Report {
 	rep.Result = report.Unsupported
-	rep.Findings = []report.Finding{{Code: "UNSUPPORTED", Blocking: true, Message: message}}
+	rep.Findings = []report.Finding{unsupportedState(message)}
 	return rep
+}
+
+// unsupportedState is the finding of a state that tfbraid cannot read. An
+// engine that tfbraid knows has to write it first, which a person decides.
+func unsupportedState(message string) report.Finding {
+	return report.Finding{Code: "UNSUPPORTED", Blocking: true, NextActions: askHuman(), Message: message}
 }
 
 // digestsBefore returns the digests, as tx_writes has them (DESIGN.md 13.3),
@@ -1012,7 +1019,7 @@ func notSettled(skipped map[string][]report.TxRef) report.Finding {
 		Message: "A transaction holds these resources, waits for them, or released them while reconcile ran. " +
 			"What differs here is not settled yet and was left alone. The next run looks at it again.",
 	}
-	var holding []string
+	var holding []report.TxRef
 	for a, refs := range skipped {
 		f.Addresses = append(f.Addresses, a)
 		for _, ref := range refs {
@@ -1020,17 +1027,18 @@ func notSettled(skipped map[string][]report.TxRef) report.Finding {
 				f.ConflictsWith = append(f.ConflictsWith, ref)
 				// A waiting one is no transaction of the log yet.
 				if status := registry.Status(ref.Status); status.Holds() && ref.Status != "WAITING" {
-					holding = append(holding, ref.Tx)
+					holding = append(holding, ref)
 				}
 			}
 		}
 	}
 	slices.Sort(f.Addresses)
 	slices.SortFunc(f.ConflictsWith, func(a, b report.TxRef) int { return strings.Compare(a.Tx, b.Tx) })
-	slices.Sort(holding)
+	slices.SortFunc(holding, func(a, b report.TxRef) int { return strings.Compare(a.Tx, b.Tx) })
 	again := []string{"tfbraid", "reconcile"}
 	if len(holding) > 0 {
-		f.NextActions = []report.Action{{Action: "wait", AfterTx: holding, Command: again}}
+		f.NextActions = afterHolders(holding, nil, again)
+		f.Message += holdsAfterRecover(holding, nil)
 	} else {
 		f.NextActions = []report.Action{{Action: "retry", Command: again}}
 	}

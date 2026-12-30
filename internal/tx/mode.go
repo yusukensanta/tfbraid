@@ -197,7 +197,8 @@ type ModeOptions struct {
 
 // ShowMode reports the mode, its switches, and the drift repair rate that the
 // next switch is decided by. It writes nothing.
-func ShowMode(ctx context.Context, opt ModeOptions) (report.Report, error) {
+func ShowMode(ctx context.Context, opt ModeOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	now := PlanOptions{Now: opt.Now}.now()
 	rep := report.New("mode", now)
 	reg, _, err := opt.Coordinator.Load(ctx)
@@ -229,7 +230,8 @@ func (opt ModeOptions) show(ctx context.Context, rep *report.Report, reg registr
 
 // SwitchBack ends the stored strict mode, for a person who has looked at what
 // caused it. Where the stored mode is aggressive already, nothing is written.
-func SwitchBack(ctx context.Context, opt ModeOptions) (report.Report, error) {
+func SwitchBack(ctx context.Context, opt ModeOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	plan := PlanOptions{Now: opt.Now, Log: opt.Log}
 	now := plan.now()
 	rep := report.New("mode", now)

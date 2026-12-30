@@ -319,6 +319,17 @@ resource "terraform_data" "a" {}`), "s3://my-state/tfbraid/v1/prod/network/terra
 		{"s3 with a key that is only the suffix", tf(backend("s3", `bucket = "b"`, `key = ".tfstate"`)), "", "no place for a coordinator"},
 		{"another backend", tf(backend("gcs", `bucket = "b"`)), "", `cannot take the coordinator from the backend "gcs"`},
 		{"a cloud block", tf("terraform {\n  cloud {\n    organization = \"o\"\n  }\n}\n"), "", "cloud block"},
+		// Not a module without a backend: the state is with a provider.
+		{"a state_store block", tf("terraform {\n  state_store \"aws_s3\" {\n    provider \"aws\" {}\n    bucket = \"b\"\n  }\n}\n"), "",
+			"state_store block, which keeps the state with a provider, and tfbraid cannot take the coordinator from it: name one, with -coordinator"},
+		{"a state_store block in JSON syntax", map[string][]byte{
+			"backend.tf.json": []byte(`{"terraform": {"state_store": {"aws_s3": {"bucket": "b"}}}}`),
+		}, "", "state_store block"},
+		{"a state_store block beside a backend", map[string][]byte{
+			"backend.tf": []byte(backend("s3", `bucket = "b"`, `key = "k.tfstate"`)),
+			"store.tf":   []byte("terraform {\n  state_store \"aws_s3\" {}\n}\n"),
+		}, "", "state_store block"},
+		{"a state_store block without a type", tf("terraform {\n  state_store {\n  }\n}\n"), "", `"main.tf":`},
 		{"local backend with a path", tf(backend("local", `path = "/srv/state/terraform.tfstate"`)), "", `sets "path"`},
 		{"local backend with a workspace directory", tf(backend("local", `workspace_dir = "/srv/state"`)), "", `sets "workspace_dir"`},
 		{"two backend blocks", map[string][]byte{

@@ -1469,6 +1469,59 @@ keeps the old footprint too and falls back to PARTIAL, never to ABORTED. Leases 
 different machines, but skew can only release or quarantine early; it cannot let
 two conflicting applies run.
 
+A command that is told to go on with a QUARANTINED transaction does nothing
+and says so in one way: an apply that continues it (`-tx`), a rollback of it,
+and its landing, by its ID or by its pull request, end `blocked` (exit code
+3), with the finding `IN_DOUBT` and the next action `recover` with its
+command. None of them plans or changes the registry, and a transaction whose
+lease has run out counts as the next reservation will see it. Where the lease
+runs out only while an apply with `-tx` plans, because another apply had the
+transaction and fell silent, the reservation of that apply finds it
+QUARANTINED: the answer is the same, with a plan made and nothing reserved or
+applied. A reservation
+that such a transaction is in the way of keeps its conflict finding, with
+`recover` as the next action for that transaction before `wait`: waiting
+does not end it. The `wait` that follows has it as well. Recover does not
+release what the transaction holds: it leaves it COMMITTED or PARTIAL, and it
+is in the way until it has landed, so the same command right after recover
+is blocked again. Every finding that names the transactions in the way has
+its next actions from the same place: the conflict, `EXCLUSIVE_CHANGE` for a
+plan that could not be made, `STATE_DRIFT` for resources that a plan does
+not find, and `NOT_SETTLED` from reconcile. A QUARANTINED transaction of the
+pull request that asks is recovered and not waited for, since it ends with
+the merge: the message says to run the command again after recover, and
+the next actions have no `wait` for it. For one of another pull request the
+landing that is waited for is that pull request's to bring about: its people
+or its jobs retry the apply or merge, and land, so the wait can be one for
+people, and the message says so. Where a person has to decide as well
+(`ask_human`, as for a COMMITTED transaction of the pull request that asks),
+`recover` still comes first.
+
+A landing by pull request (`land -pr`) can find a transaction of the pull
+request that can land, or has landed, and another one that is QUARANTINED.
+Transactions of one pull request block each other like any two, since a
+reservation leaves out only the transaction that it continues. So the two
+are side by side in two cases. The first has landed before, as with `land
+-unmerged` so that a later commit of the pull request could be applied (13.11):
+it holds nothing, and the apply of the later commit, which was cut off, can
+hold the same resources. Or they hold different resources, where the later
+apply wrote nothing that the first holds. After the merge the landing takes
+the first, as the newest that can land or has landed: it lands it, or only
+moves its record to the commit of the merge. It names the other in a finding
+`IN_DOUBT`, with `recover` and its command, and the result is
+`needs_attention` (exit code 4): the landing is done, and a job that lands
+must not be green while an apply of the pull request is cut off. Refusing the
+landing would protect nothing. It releases the footprint of its own
+transaction or nothing, the commit that it records says nothing of the other,
+and the other keeps all that it holds until recover. A recover that cannot
+settle it leaves it QUARANTINED, for a person (13.7); so every landing of the
+pull request answers the same until that transaction is recovered and has
+landed, or was released. A landing that is refused for a reason of its own
+ends `blocked` and names the other as well, and so does the report of one
+that fails: then nothing landed, and the finding says that the landing was
+not done, not that it is. A landing by ID says nothing of a
+transaction that it was not asked for.
+
 **Forgetting.** Every command reads the registry as a whole, and every
 reservation, change of status, and landing writes it as a whole. So it must not
 keep what has ended. The compare-and-swap that grants a reservation, which every
@@ -3878,7 +3931,11 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
   - *The provider refuses to work.* If a transaction of another change holds
     the whole state, as every change with a new `provider` block does (13.1),
     the answer is `blocked` with EXCLUSIVE_CHANGE and that transaction to wait
-    for: whatever this change turned out to be, it would have to wait. An
+    for: whatever this change turned out to be, it would have to wait. A
+    transaction of the pull request that asks counts where it is
+    QUARANTINED: the next action for it is `recover`, and no `wait` (13.2,
+    "Leases"). One of the pull request that moves does not count, and the
+    error stands. An
     apply with `-wait` does not queue then, since it has no footprint to queue
     with. A rollback and `reconcile -apply` end with the error in place of
     `blocked`: the transaction that holds the whole state can be the one that
@@ -5880,9 +5937,9 @@ record of writes either, and can be rolled back: the journal names them
 base branch (`reconcile -apply`, 13.9) has a record, and is refused all the
 same, with an error: it applied its base commit as it was, so there is no
 change of its own to take out. To undo it, change the configuration. For a
-transaction that is ABORTED,
-QUARANTINED, or still being applied, the command ends with an error that says
-what to do first.
+transaction that is ABORTED or still being applied, the command ends with an
+error that says what to do first. For one that is QUARANTINED it ends
+`blocked`, with `recover` as the next action (13.2, "Leases").
 
 **Dependent transactions.** Later is said by the log, not by a clock. Every
 transaction counts unless it released its footprint at or before the log
@@ -6720,6 +6777,20 @@ comes with its numerator and denominator, and there is none, neither 0 nor 1,
 if the denominator is 0. The export also says which mode there is now. The window begins after its first moment and includes
 its last, so windows that follow each other count nothing twice.
 
+**The whole state.** For each kind the export also has the share of the
+attempts whose transaction holds, or held, the whole state: its footprint has
+a write of the key `*` (13.1). It is no fourth rate and nothing decides by it.
+It is read from the transactions of the log and not from the attempts, which
+record the size of a footprint and no key: an attempt that was refused before
+its first reservation leaves no transaction, and counts as holding nothing.
+The footprint is the one that the transaction has now, since the log does
+not keep what it held at the time of an attempt: a transaction that took the
+whole state in a later attempt counts with all its attempts, and an attempt
+on a transaction that has landed counts with what that one held.
+Recording the key with the attempt would count those too, and needs a new
+schema version of the SQLite log (13.3, "What a new word takes"); that is not
+done.
+
 **Differences from outside.** The export also has, for each verification that
 was recorded in the window, its time and the number of instances whose
 difference it put down to `outside` (the record of step 7), and the sum of
@@ -7113,6 +7184,12 @@ transactions. `-state file` takes what the transaction wrote from the state
 that its apply kept (13.7), and goes with neither of the two. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
+Every option that takes a time is read by one parser: `-since` of `status`
+and `export`, `-wait` of `apply` and `rollback`, and `-lease` of `apply`. It
+takes what a duration of Go has and days before it, as in `15m`, `72h`,
+`28d`, or `1d12h`, and nothing below zero. `-wait 0` is not to queue; a
+window and a lease have to be more than nothing.
+
 `tfbraid rollback <tx>` (13.8) runs in the initialized root module, whose
 repository must have the commits of the transaction. `-base` is the base
 branch as it is now, by default `HEAD`: run it in a checkout of the base
@@ -7132,7 +7209,9 @@ the state and the coordinator, and read access to the resources; a dry run
 only reads the coordinator, and unlike a plan does not even create the digest
 key (13.6). `-apply` applies the base branch where a resource is not as it wants it, and takes `-digest` or `-auto-approve`,
 `-actor`, `-keep-state`, and `-allow-untested-engine` like an apply, but no `-wait`; it needs the right to
-change resources, and excludes `-dry-run`. `-digest`, `-auto-approve`, and `-keep-state`
+change resources, and excludes `-dry-run`. That it has no `-wait` is decided (29 December 2026): a repair
+that another transaction is in the way of ends `blocked`, and the schedule that runs reconcile runs it
+again (13.9). A queue would keep a place for a plan that the next run makes anew anyway. `-digest`, `-auto-approve`, and `-keep-state`
 without `-apply` are an error.
 
 `tfbraid export` prints the rates of 13.9 with the numbers behind them to
@@ -7140,7 +7219,8 @@ standard output. `-format` is `json`, the default, which follows
 [spec/export.schema.json](spec/export.schema.json)
 ([example](spec/examples/export.json)), or `prometheus`, the text exposition
 format 0.0.4. `-since` is the window up to now, such as `28d`, the default, or
-`72h`; Go has no unit for days, so `d` is added to what its durations know. It
+`72h`; Go has no unit for days, so `d` is added to what its durations know, for every
+option that takes a time. It
 finds the coordinator as `status` does, with `-coordinator` and `-dir`, only
 reads it, and needs no engine. For a place without a log it prints no numbers
 and ends with 1 (13.6, "Commands that only read"). It is no report, so it has no
@@ -7154,7 +7234,8 @@ nothing, and together with `-format prometheus` it is an error.
   are over the attempts that waited, applies over those that started the
   engine. `reconcile` has the differences from outside of 13.9: `runs`, with
   the time and the number of each verification of the window, the oldest
-  first, and `outside`, their sum.
+  first, and `outside`, their sum. Each kind has `whole_state`, the share of
+  its attempts whose transaction holds the whole state (13.9).
 - For Prometheus every metric is a gauge with the prefix `tfbraid_`, in seconds
   or as a ratio, with the label `kind`: a window moves, so no number only
   grows. A rate or a percentile of nothing has no sample. No server runs in
@@ -7162,7 +7243,9 @@ nothing, and together with `-format prometheus` it is an error.
   `tfbraid_reconcile_runs` and `tfbraid_reconcile_differences_outside` have no
   label and are the number of verifications of the window and the sum of their
   differences from outside; the single runs are in the JSON only.
-- The sizes of footprints are in the attempts and not in the export.
+- The sizes of footprints are in the attempts and not in the export. For
+  Prometheus the share that holds the whole state is
+  `tfbraid_whole_state_ratio`, and its numerator `tfbraid_attempts_whole_state`.
 
 The action has `command: export`: the output `report` is the JSON of the last
 28 days, and the step summary has the three rates. It writes no comment, since
@@ -7415,7 +7498,9 @@ recorded one is checked out, or because a file of Git LFS is only a pointer in
 the work tree; `reconcile` has that second note, too. `land` also has
 `PARTIAL_APPLY`, blocking for a PARTIAL transaction, and as a note with
 `-unfinished`. A report can have both, so that one run says all that is in the
-way.
+way. A landing by pull request that is done beside a QUARANTINED transaction
+of the pull request has `IN_DOUBT` for that one and the result
+`needs_attention` (13.2, "Leases").
 
 A conflict with a COMMITTED transaction of the same pull request has the next
 action `ask_human` in place of `wait`. An earlier commit of the pull request
@@ -7425,6 +7510,17 @@ ways out: `land -unmerged` for the earlier transaction and this apply right
 after it, which leaves the resources unprotected in between, and what only the
 earlier commit had unmanaged by any transaction; or a rollback of it first,
 with the loss that its plan shows. tfbraid takes neither by itself.
+
+Every finding that blocks has a next action. `UNSUPPORTED` has `ask_human`,
+whatever is not supported: a file or a name in the commit, a backend that the
+change touches, a pointer of Git LFS, an engine that tfbraid was not tested
+with, a state of another format. A person changes the repository, the job,
+or a setting, and the message says which; no program goes on by itself. A
+test reads the code for a finding that blocks and is made without one. What
+that test cannot see is caught where a report leaves a command: a finding
+that blocks and has no next action there gets `ask_human`, and the log says
+that this is an error of tfbraid. The tests fail if that ever happens in
+them.
 
 A finding blocks or does not (`blocking`). `OPAQUE_EFFECT` is both: the
 conflict of two changes that run what no plan shows (13.4), and a note on a
@@ -7882,7 +7978,8 @@ Whatever is in doubt gives none, because a wrong guess is a coordinator that
 other jobs do not use, and then no change sees another: a `bucket` or `key` that
 is missing or not a literal string (partial configuration with
 `-backend-config`, or a variable in OpenTofu), another backend type, a `cloud`
-block, more than one backend block (an override file, or a `.tf` and a `.tofu`
+block, a `state_store` block (the state is with a provider, and a root module
+with one is not one without a backend), more than one backend block (an override file, or a `.tf` and a `.tofu`
 file), a configuration file that does not parse or is a link, a root module
 that the commit does not have, and a local backend whose state is not in the
 directory of the root module. With none, every
@@ -7955,9 +8052,10 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
 | `internal/coord/{sqlite,object}` | Coordinator implementations; `object` is the one for object storage, without the requests: the layout, the write IDs, the probe, and the index of 13.6, for every store | coord |
 | `internal/coord/s3` | the requests of `object` for S3, and what is asked with the credentials of an engine (13.10) | object |
-| `internal/coord/gcs` | the requests of `object` for GCS over its JSON API, with the credentials of the environment | object, tokens |
-| `internal/coord/azblob` | the requests of `object` for Azure Blob Storage over its REST API, with the credentials of the environment | object, tokens |
+| `internal/coord/gcs` | the requests of `object` for GCS over its JSON API, with the credentials of the environment | object, tokens, resend |
+| `internal/coord/azblob` | the requests of `object` for Azure Blob Storage over its REST API, with the credentials of the environment | object, tokens, resend |
 | `internal/coord/tokens` | keeps the token of a client and renews it beside the requests | nothing |
+| `internal/coord/resend` | sends a request of such a client again where that can help: the waits, and when it gives up | nothing |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/isolate` | runs an engine in namespaces of its own, and with credentials of its own (13.10); Linux, and refuses elsewhere | errtext |
 | `internal/regular` | reads files where code of a change may have put a link or a pipe in their place (13.10) | nothing |

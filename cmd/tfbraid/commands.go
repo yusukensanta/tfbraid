@@ -143,8 +143,12 @@ func (c *command) isolate() func() (*isolate.Settings, error) {
 	on := c.flags.Bool("isolate", false, "run the engine, and the code of the change that it starts, apart from the job: without its processes, files, and variables. "+
 		"Linux only; an error where it cannot be done. For a plan only: an apply that misses a file would stop half way. It does not protect what the engine itself is given, which are the state and the credentials of the cloud, "+
 		"nor the network, and it does not make a plan true: code of the change can still falsify what this command reports about it")
+	// The prefixes are read from the list that decides, so that the help
+	// leaves none out.
+	families := isolate.Families()
 	c.flags.Func("isolate-env", "with -isolate: also give the engine the variable of this `name`, may be given more than once. "+
-		"It has PATH, HOME, those of proxies and certificates, and TF_*, AWS_*, GOOGLE_*, CLOUDSDK_*, ARM_*, and AZURE_*; the log names the others", func(name string) error {
+		"It has PATH, HOME, those of language, proxies, and certificates, and "+strings.Join(families[:len(families)-1], ", ")+", and "+families[len(families)-1]+
+		"; the log names the others", func(name string) error {
 		if name == "" || strings.ContainsAny(name, "=*") {
 			return errors.New("not the name of a variable")
 		}
@@ -829,12 +833,12 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan has this `digest`, as printed by plan: the plan that was approved. "+
 		"It is the digest of one commit, which -head has to name by its full ID")
 	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now, of whatever commit -head stands for")
-	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
+	spanVar(c.flags, &opt.Wait, "wait", true, "how long to queue while another transaction is in the way, as a `time` such as 15m or 1d (default: not at all)")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")
 	c.keep(&opt.KeepState)
 	opt.Registry = registry.DefaultOptions()
-	c.flags.DurationVar(&opt.Registry.Lease, "lease", opt.Registry.Lease, "how long this process may be silent before others take it for dead and it needs recover")
+	spanVar(c.flags, &opt.Registry.Lease, "lease", false, "how long this process may be silent before others take it for dead and it needs recover, as a `time` such as 5m or 1d")
 	actor := c.actor("who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		if err := checkChange(&opt.PlanOptions); err != nil {
@@ -1089,7 +1093,7 @@ in the repository.`, stdout, stderr)
 		opt.AcceptLoss = append(opt.AcceptLoss, address)
 		return nil
 	})
-	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
+	spanVar(c.flags, &opt.Wait, "wait", true, "how long to queue while another transaction is in the way, as a `time` such as 15m or 1d (default: not at all)")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.keep(&opt.KeepState)
 	actor := c.actor("who asks, as `kind:name` with kind human, agent, or system")

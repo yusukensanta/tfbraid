@@ -47,7 +47,15 @@ func TestMain(m *testing.M) {
 	}
 	raw, ok := os.LookupEnv(crashEnv)
 	if !ok {
-		os.Exit(m.Run())
+		code := m.Run()
+		// No test may have left a finding that blocks without a next
+		// action for finish to mend: that is an error of the package,
+		// whatever the test asked for.
+		if n := leftWithoutActions.Load(); n != 0 {
+			fmt.Fprintf(os.Stderr, "FAIL: %d findings that block left the package without a next action, and finish gave them ask_human (or a test did not take back what it counted)\n", n)
+			code = max(code, 1)
+		}
+		os.Exit(code)
 	}
 	var run crashRun
 	if err := json.Unmarshal([]byte(raw), &run); err != nil {

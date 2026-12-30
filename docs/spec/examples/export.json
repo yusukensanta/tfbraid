@@ -75,7 +75,12 @@
         "median": 30,
         "p95": 90
       },
-      "not_reconciled": 1
+      "not_reconciled": 1,
+      "whole_state": {
+        "numerator": 2,
+        "denominator": 10,
+        "rate": 0.2
+      }
     },
     "repair": {
       "rates": {
@@ -129,7 +134,12 @@
         "median": null,
         "p95": null
       },
-      "not_reconciled": 0
+      "not_reconciled": 0,
+      "whole_state": {
+        "numerator": 0,
+        "denominator": 1,
+        "rate": 0
+      }
     },
     "rollback": {
       "rates": {
@@ -183,7 +193,12 @@
         "median": 8,
         "p95": 8
       },
-      "not_reconciled": 0
+      "not_reconciled": 0,
+      "whole_state": {
+        "numerator": 0,
+        "denominator": 1,
+        "rate": 0
+      }
     }
   },
   "reconcile": {

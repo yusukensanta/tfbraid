@@ -39,7 +39,8 @@ const (
 // List returns the transactions of an actor, of a pull request, or of both,
 // the newest first: those that hold or wait for a footprint, and those that
 // ended since a time. It only reads.
-func List(ctx context.Context, opt ListOptions) (report.Report, error) {
+func List(ctx context.Context, opt ListOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	rep := report.New("status", opt.Now)
 	rep.Transactions = []report.TxInfo{}
 	rep.Query = &report.Query{Actor: opt.Actor, PRRef: opt.PRRef, Since: opt.Since.UTC()}

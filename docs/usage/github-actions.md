@@ -165,6 +165,29 @@ asked, and the action warns in the same two places:
 tfbraid: warning: the command reconcile does not use the input actor without apply-base
 ```
 
+**What the command line has and the action does not.** The action passes what
+its inputs say, and nothing else. This is all that `tfbraid` takes at a
+machine, or in a step that runs the binary itself, and that no input reaches:
+
+| Command | Not in the action | Instead |
+|---|---|---|
+| plan | nothing | |
+| apply | `-tx`, `-lease`, `-keep-state`, `-allow-untested-engine` | without `-tx` an apply continues the PARTIAL transaction of the pull request by itself. `keep_state` and `allow_untested_engine` of [the settings](settings.md) of the base branch count in the action too |
+| land | `-checked` | the action gives it with `tx`, and no input sets it for a landing by pull request |
+| status | `-actor`, `-pr`, `-since` | the action lists what holds or waits. For the transactions of an actor or a pull request, run `tfbraid status` yourself |
+| reconcile | `-dry-run`, `-accept-loss`, `-keep-state`, `-allow-untested-engine` | the two settings count as for apply. A loss is accepted by a person at a machine |
+| export | `-since`, `-format` | the action exports the last 28 days as JSON. For another window or for Prometheus, run `tfbraid export` yourself |
+| recover | `-release`, `-state`, `-show`, `-forget-base`, `-input` | at a machine: see [recover by hand](#recover-by-hand). Recover takes the inputs that the transaction recorded |
+| rollback | `-auto-approve`, `-accept-loss`, `-keep-state`, `-allow-untested-engine` | the action applies a rollback by its digest only. A loss is accepted at a machine: see [roll back by hand](#roll-back-by-hand). The two settings count as for apply |
+| mode, show, version | the whole command | at a machine, or in a job that installs `tfbraid` itself: the action leaves no binary in `PATH` |
+
+Every command that the action runs has `-json`, and every one but export has
+`-markdown`, which the action sets itself: its outputs `report` and
+`comment-file` are those files. The other way round,
+`comment`, `approval`, and `merge` are commands of the action alone, with no
+command of `tfbraid` behind them. A test holds this table against the options
+of the binary and against `action/inputs.txt`.
+
 Outputs: `result`, `exit-code`, `digest` (for an approval by a comment, the one that
 was approved), `commit` (for plan and apply, the
 commit that was planned: with `digest`, what an approval names; for approval,
@@ -1408,6 +1431,24 @@ A merged pull request is refused by `check`, so an unfinished apply that is
 continued after the merge is run by hand (see
 [after a failed apply](troubleshooting.md#after-a-failed-apply)).
 
+**What is left out.** [`command: approval`](#github-actions) asks GitHub what
+was recorded, after the approval and before anything is checked out. This
+apply has the job `check` and the environment in its place, and they do
+less:
+
+| The approval makes sure that | Apply by hand |
+|---|---|
+| the run answers a plan of the pull request, for that commit, and takes the digest from the report of that plan | nothing ties the run to a plan. The commit and the digest are typed; `check` looks at their form, and only the plan of the apply shows whether the digest is right |
+| a user approved the run for the environment, and GitHub has no rejection, no administrator who skipped the wait, and no entry of an app for it | nobody asks GitHub. An environment without reviewers, and an administrator who skips the wait, let the run through |
+| the approver neither started the plan, nor started it again, nor opened the pull request, unless the step has `self-approval: "true"` | not looked at. "Prevent self-review" keeps who started the run from approving it, and says nothing of who opened the pull request |
+| the approver never pushed to the branch of the pull request, unless the step has `self-approval: "true"` | not looked at: a reviewer who pushed a commit can approve the apply of it |
+| the pull request is open, for the base branch, and has the commit as its last, at the time of the approval | `check` looks once, before the wait for the approval, and not again |
+| the run is the first attempt | the job `apply` can be run again, and `check` does not run again with it |
+
+So the people who may approve this environment are trusted with all of it.
+Where that is too much, use the approval on GitHub of
+[Comment and apply](#comment-and-apply).
+
 Turn on "Prevent self-review" for the environment: without it, one person who
 may write to the repository and is a reviewer can start an apply and approve it
 alone. And see that the environment has reviewers at all: an environment that
@@ -1544,6 +1585,10 @@ step loop over the commits of the push. A pull request that was merged
 without an apply has no transaction, and its landing fails saying so. One
 whose apply did not finish, or that was merged with other content than was
 applied, is refused: see [a landing that is refused](troubleshooting.md#a-landing-that-is-refused).
+A landing that is done while another transaction of the pull request is
+QUARANTINED ends with exit code 4 and `IN_DOUBT`, and the step fails, whatever
+`fail-on-blocked` says: the apply of a later commit was cut off, and the
+summary names the transaction to recover. Run the job again after that.
 `tfbraid status` shows what is applied and not landed.
 
 The report is in the summary of the run. To have it on the pull request as

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/metrics"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
@@ -25,17 +27,125 @@ import (
 func TestSpan(t *testing.T) {
 	for text, want := range map[string]time.Duration{
 		"28d": 28 * day, "72h": 72 * time.Hour, "1d12h": 36 * time.Hour, "90m": 90 * time.Minute, "1d": day,
+		// What docs/usage/upgrading.md says is still taken: a sign at the
+		// very front of a time without days, and the most days.
+		"+5m": 5 * time.Minute, "65535d": 65535 * day, "1d1h": 25 * time.Hour,
 	} {
 		var s span
 		if err := s.Set(text); err != nil || time.Duration(s) != want {
 			t.Errorf("%s = %s, %v", text, time.Duration(s), err)
 		}
 	}
-	for _, text := range []string{"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "0", "0d", "1w"} {
+	// And what it says is refused: a sign after the days, which v0.5.0 took
+	// for -since ("1d+1h" was 25 hours), a sign before them, and more days.
+	for _, text := range []string{"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "0", "0d", "1w", "1d+1h", "+1d", "65536d", "65535d2562047h"} {
 		s := span(5)
 		if err := s.Set(text); err == nil || s != 5 {
 			t.Errorf("%q was taken as %s", text, time.Duration(s))
 		}
+	}
+}
+
+// The options that set a duration of a command, -wait and -lease, read a time
+// as -since does, days included, and by the same parser. -wait takes nothing
+// as well, which is not to queue; -lease does not.
+func TestSpanOfAnOption(t *testing.T) {
+	for text, want := range map[string]time.Duration{
+		"28d": 28 * day, "72h": 72 * time.Hour, "1d12h": 36 * time.Hour, "90m": 90 * time.Minute, "15m": 15 * time.Minute, "1s": time.Second,
+	} {
+		for _, orNone := range []bool{true, false} {
+			got := time.Duration(5)
+			if err := (spanOf{&got, orNone}).Set(text); err != nil || got != want {
+				t.Errorf("%s = %s, %v", text, got, err)
+			}
+		}
+		if parsed, err := parseSpan(text); err != nil || parsed != want {
+			t.Errorf("parseSpan(%s) = %s, %v", text, parsed, err)
+		}
+	}
+	for _, text := range []string{
+		"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "1w", "soon",
+		"1d+1h", "1d-1h", "0d+0s", "0d-0s", "1d+", "1d-", "+1d", "1d +1h", "1h+1m", "1h-1m",
+	} {
+		if parsed, err := parseSpan(text); err == nil || parsed != 0 {
+			t.Errorf("parseSpan(%q) = %s, %v", text, parsed, err)
+		}
+		since := span(5)
+		if err := since.Set(text); err == nil || since != 5 {
+			t.Errorf("a window of %q was taken as %s", text, time.Duration(since))
+		}
+		for _, orNone := range []bool{true, false} {
+			got := time.Duration(5)
+			if err := (spanOf{&got, orNone}).Set(text); err == nil || got != 5 {
+				t.Errorf("%q was taken as %s", text, got)
+			}
+		}
+	}
+	// A sum that a duration cannot hold is refused, and does not wrap around
+	// to a time below zero or to a small one. The largest time is taken.
+	const most = time.Duration(math.MaxInt64)
+	for text, want := range map[string]time.Duration{
+		"2562047h47m16.854775807s":      most,
+		"65535d989207h47m16.854775807s": most,
+		"1d2562023h47m16.854775807s":    most,
+		"65535d":                        65535 * day,
+		"106751d23h47m16.854775807s":    0, // more days than the parser takes
+	} {
+		parsed, err := parseSpan(text)
+		if want == 0 {
+			if err == nil {
+				t.Errorf("parseSpan(%s) = %s", text, parsed)
+			}
+			continue
+		}
+		if err != nil || parsed != want {
+			t.Errorf("parseSpan(%s) = %s, %v", text, parsed, err)
+		}
+		wait, lease, since := time.Duration(5), time.Duration(5), span(5)
+		if err := (spanOf{&wait, true}).Set(text); err != nil || wait != want {
+			t.Errorf("a wait of %q = %s, %v", text, wait, err)
+		}
+		if err := (spanOf{&lease, false}).Set(text); err != nil || lease != want {
+			t.Errorf("a lease of %q = %s, %v", text, lease, err)
+		}
+		if err := since.Set(text); err != nil || time.Duration(since) != want {
+			t.Errorf("a window of %q = %s, %v", text, time.Duration(since), err)
+		}
+	}
+	for _, text := range []string{
+		"1d2562047h", "65535d2540400h", "65535d989207h47m16.854775808s", "1d2562023h47m16.854775808s", "65535d989208h",
+		"2562047h47m16.854775808s", "65535d2562047h47m16.854775807s", "1d9223372036854775807ns", "65536d",
+	} {
+		if parsed, err := parseSpan(text); err == nil || parsed != 0 {
+			t.Errorf("parseSpan(%s) = %s, %v", text, parsed, err)
+		}
+		wait, lease, since := time.Duration(5), time.Duration(5), span(5)
+		if err := (spanOf{&wait, true}).Set(text); err == nil || wait != 5 {
+			t.Errorf("a wait of %q was taken as %s", text, wait)
+		}
+		if err := (spanOf{&lease, false}).Set(text); err == nil || lease != 5 {
+			t.Errorf("a lease of %q was taken as %s", text, lease)
+		}
+		if err := since.Set(text); err == nil || since != 5 {
+			t.Errorf("a window of %q was taken as %s", text, time.Duration(since))
+		}
+	}
+	for _, text := range []string{"0", "0d", "0s", "0d0h"} {
+		wait, lease := time.Duration(5), time.Duration(5)
+		if err := (spanOf{&wait, true}).Set(text); err != nil || wait != 0 {
+			t.Errorf("a wait of %q = %s, %v", text, wait, err)
+		}
+		if err := (spanOf{&lease, false}).Set(text); err == nil || lease != 5 {
+			t.Errorf("a lease of %q was taken as %s", text, lease)
+		}
+	}
+	// What the help shows as the default: none for a wait of nothing.
+	wait, lease := time.Duration(0), 5*time.Minute
+	if got := (spanOf{to: &wait, orNone: true}).String(); got != (spanOf{}).String() {
+		t.Errorf("the default of a wait reads %q", got)
+	}
+	if got := (spanOf{to: &lease}).String(); got != "5m0s" {
+		t.Errorf("the default of a lease reads %q", got)
 	}
 }
 
@@ -179,6 +289,178 @@ func TestExportCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A run counts with what its transaction holds, also where the transaction
+// changed its status last before the window and was only tried again in it:
+// a retry of a transaction that holds the whole state is a run that holds
+// the whole state. The list of the window does not have such a transaction,
+// and the registry does.
+func TestExportCountsARetryWithWhatItsTransactionHolds(t *testing.T) {
+	plainEnvironment(t)
+	now := time.Now()
+	retry, refused, again := coordtest.Attempt(now.Add(-time.Hour), 1), coordtest.Attempt(now.Add(-2*time.Hour), 2), coordtest.Attempt(now.Add(-3*time.Hour), 3)
+	retry.Outcome, refused.Outcome, again.Outcome = coord.AttemptBlocked, coord.AttemptBlocked, coord.AttemptBlocked
+	again.TxID = retry.TxID
+	// The transaction was reserved and applied long before the window, and
+	// holds what it reserved, which is the whole state.
+	at, opt := now.Add(-40*day), registry.DefaultOptions()
+	whole := coordtest.Tx(retry.TxID, "aws_instance.a")
+	whole.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write}}
+	reg, d, err := registry.Reserve(registry.New(), whole, false, at, opt)
+	if err != nil || d.Outcome != registry.Granted {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed} {
+		if reg, err = registry.Advance(reg, whole.ID, 1, to, at, opt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "log.db")
+	c, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, a := range []coord.Attempt{retry, refused, again} {
+		if err := c.RecordAttempt(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := coord.Update(t.Context(), c, func(registry.Registry) (registry.Registry, error) { return reg, nil }); err != nil {
+		t.Fatal(err)
+	}
+	// The window does not have the transaction, and the registry has it.
+	if txs, err := c.Transactions(t.Context(), now.Add(-28*day)); err != nil || len(txs) != 0 {
+		t.Fatalf("transactions of the window: %+v, %v", txs, err)
+	}
+	attempts := []coord.Attempt{retry, refused, again}
+	txs, err := withHolders(t.Context(), c, attempts, nil)
+	if err != nil || len(txs) != 1 || txs[0].ID != retry.TxID || !metrics.HoldsWholeState(txs[0]) {
+		t.Fatalf("%+v, %v", txs, err)
+	}
+	// What the window has is kept as it is, and nothing is added twice.
+	inWindow := []registry.Tx{{ID: retry.TxID, Kind: "change"}}
+	if kept, err := withHolders(t.Context(), c, attempts, inWindow); err != nil || !reflect.DeepEqual(kept, inWindow) {
+		t.Fatalf("%+v, %v", kept, err)
+	}
+	var out bytes.Buffer
+	var said lockedBuffer
+	if code := run(context.Background(), []string{"export", "-coordinator", "sqlite:" + path}, &out, &said); code != exitOK {
+		t.Fatalf("exit code %d\n%s%s", code, out.String(), said.String())
+	}
+	var e metrics.Export
+	if err := json.Unmarshal(out.Bytes(), &e); err != nil {
+		t.Fatal(err)
+	}
+	// Of the three runs, the two of the holder of the whole state. The one
+	// that was refused left no transaction.
+	if got := e.Kinds["change"].WholeState; got.Numerator != 2 || got.Denominator != 3 {
+		t.Errorf("whole_state: %+v", got)
+	}
+	// A transaction from before the window counts for nothing else.
+	if got := e.Rates.DriftRepair; got.Denominator != 0 {
+		t.Errorf("drift repair rate: %+v", got)
+	}
+}
+
+// A run of the window names a transaction that landed before the window,
+// which the registry has not forgotten yet: an apply that was told to
+// continue it, and was refused. The run counts with the footprint that the
+// transaction had, as a run does whose transaction landed in the window:
+// "holds, or held". The log does not say what a transaction held at the time
+// of a run, only what its footprint is now. Such a transaction counts for no
+// rate. The registry is read also where every run of the window names a
+// transaction of the window.
+func TestExportCountsARunOnATransactionThatLandedBeforeTheWindow(t *testing.T) {
+	plainEnvironment(t)
+	now := time.Now()
+	at, opt := now.Add(-35*day), registry.DefaultOptions()
+	onWhole, onPart, refused := coordtest.Attempt(now.Add(-time.Hour), 1), coordtest.Attempt(now.Add(-2*time.Hour), 2), coordtest.Attempt(now.Add(-3*time.Hour), 3)
+	onWhole.Outcome, onPart.Outcome, refused.Outcome = coord.AttemptError, coord.AttemptError, coord.AttemptBlocked
+	whole, part := coordtest.Tx(onWhole.TxID, "aws_instance.a"), coordtest.Tx(onPart.TxID, "aws_instance.b")
+	whole.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write}}
+	reg := registry.New()
+	// One after the other: nothing is reserved beside the whole state.
+	for _, tx := range []registry.Tx{whole, part} {
+		tx.SnapshotSeq = reg.Seq
+		var d registry.Decision
+		var err error
+		if reg, d, err = registry.Reserve(reg, tx, false, at, opt); err != nil || d.Outcome != registry.Granted {
+			t.Fatalf("%+v, %v", d, err)
+		}
+		for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed} {
+			if reg, err = registry.Advance(reg, tx.ID, 1, to, at, opt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if reg, err = registry.Land(reg, tx.ID, 1, "", at, opt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "log.db")
+	c, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	attempts := []coord.Attempt{onWhole, onPart, refused}
+	for _, a := range attempts {
+		if err := c.RecordAttempt(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := coord.Update(t.Context(), c, func(registry.Registry) (registry.Registry, error) { return reg, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if txs, err := c.Transactions(t.Context(), now.Add(-28*day)); err != nil || len(txs) != 0 {
+		t.Fatalf("transactions of the window: %+v, %v", txs, err)
+	}
+	txs, err := withHolders(t.Context(), c, attempts, nil)
+	if err != nil || len(txs) != 2 || txs[0].ID != whole.ID || txs[0].Status != registry.Landed || !metrics.HoldsWholeState(txs[0]) ||
+		txs[1].ID != part.ID || metrics.HoldsWholeState(txs[1]) {
+		t.Fatalf("%+v, %v", txs, err)
+	}
+	// A window whose runs all name a transaction that it has: the registry
+	// is read all the same, once, and nothing is added. The run that was
+	// refused before it reserved has an ID that no transaction got.
+	inWindow := []registry.Tx{{ID: whole.ID, Kind: "change"}, {ID: part.ID, Kind: "change"}, {ID: refused.TxID, Kind: "change"}}
+	reads := &countingLoads{Coordinator: c}
+	if kept, err := withHolders(t.Context(), reads, attempts, inWindow); err != nil || !reflect.DeepEqual(kept, inWindow) || reads.n != 1 {
+		t.Fatalf("%+v, %v, the registry was read %d times", kept, err, reads.n)
+	}
+	if kept, err := withHolders(t.Context(), reads, nil, nil); err != nil || len(kept) != 0 || reads.n != 2 {
+		t.Fatalf("no runs: %+v, %v, the registry was read %d times", kept, err, reads.n)
+	}
+	var out bytes.Buffer
+	var said lockedBuffer
+	if code := run(context.Background(), []string{"export", "-coordinator", "sqlite:" + path}, &out, &said); code != exitOK {
+		t.Fatalf("exit code %d\n%s%s", code, out.String(), said.String())
+	}
+	var e metrics.Export
+	if err := json.Unmarshal(out.Bytes(), &e); err != nil {
+		t.Fatal(err)
+	}
+	// Of the three runs, the one on the transaction that held everything.
+	change := e.Kinds["change"]
+	if got := change.WholeState; got.Numerator != 1 || got.Denominator != 3 {
+		t.Errorf("whole_state: %+v", got)
+	}
+	// What landed before the window landed in no window of this export.
+	if got := e.Rates.DriftRepair; got.Denominator != 0 || change.NotReconciled != 0 {
+		t.Errorf("drift repair rate: %+v, not reconciled %d", got, change.NotReconciled)
+	}
+}
+
+// countingLoads counts how often the registry is read.
+type countingLoads struct {
+	coord.Coordinator
+	n int
+}
+
+func (c *countingLoads) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
+	c.n++
+	return c.Coordinator.Load(ctx)
 }
 
 // An export finds the coordinator as status does, and goes on where a list

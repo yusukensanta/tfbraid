@@ -7,51 +7,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"strconv"
-	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/metrics"
+	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/tx"
 )
-
-// span is a duration that can also be given in days, as in 28d or 1d12h: Go
-// has no unit above the hour.
-type span time.Duration
-
-const day = 24 * time.Hour
-
-func (s *span) String() string {
-	d := time.Duration(*s)
-	if d%day == 0 {
-		return fmt.Sprintf("%dd", d/day)
-	}
-	return d.String()
-}
-
-func (s *span) Set(text string) error {
-	rest, total := text, time.Duration(0)
-	if days, after, ok := strings.Cut(text, "d"); ok {
-		n, err := strconv.ParseUint(days, 10, 16) // up to 179 years
-		if err != nil {
-			return errors.New("want a duration such as 28d or 72h")
-		}
-		rest, total = after, time.Duration(n)*day
-	}
-	if rest != "" {
-		d, err := time.ParseDuration(rest)
-		if err != nil || d < 0 {
-			return errors.New("want a duration such as 28d or 72h")
-		}
-		total += d
-	}
-	if total <= 0 {
-		return errors.New("must be more than nothing")
-	}
-	*s = span(total)
-	return nil
-}
 
 func export(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := bareCommand("export", `export [options]
@@ -101,6 +64,9 @@ times but no name, address, or ID.`, stdout, stderr)
 		if err != nil {
 			return "", fmt.Errorf("read the transactions: %w", err)
 		}
+		if txs, err = withHolders(ctx, store, attempts, txs); err != nil {
+			return "", err
+		}
 		verifications, err := store.Verifications(ctx)
 		if err != nil {
 			return "", fmt.Errorf("read the verifications: %w", err)
@@ -123,4 +89,41 @@ times but no name, address, or ID.`, stdout, stderr)
 		return exitError
 	}
 	return exitOK
+}
+
+// withHolders adds to the transactions of the window those that an attempt
+// of the window worked on and that changed their status last before it: a
+// transaction that holds what it reserved and was only tried again since, as
+// a PARTIAL one whose retry was blocked. The export counts such a retry with
+// what its transaction holds (metrics.HoldsWholeState), and the list of the
+// window does not have it.
+//
+// They are taken from the registry: a transaction that holds anything is
+// there, and one that has ended changed its status when it did, after every
+// attempt that went on with it, so the window has it if it has the attempt.
+// One that ended before the window and that the registry has not forgotten
+// yet is added as well, where a later run named it, as an apply that was
+// told to continue it: it counts with the footprint that it had, like a
+// transaction of the window that has landed. A transaction that landed
+// before the window counts for no rate, so adding one changes nothing else.
+//
+// The registry is read for every export, which is one read more. Asking
+// first whether every attempt names a transaction of the window would save
+// it almost never: a run that was refused before it reserved has an ID that
+// no transaction got, and nearly every window has such a run.
+func withHolders(ctx context.Context, store coord.Coordinator, attempts []coord.Attempt, txs []registry.Tx) ([]registry.Tx, error) {
+	known := map[string]bool{}
+	for _, tx := range txs {
+		known[tx.ID] = true
+	}
+	reg, _, err := store.Load(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the coordinator: %w", err)
+	}
+	for _, a := range attempts {
+		if tx, ok := reg.Find(a.TxID); ok && !known[a.TxID] {
+			known[a.TxID], txs = true, append(txs, tx)
+		}
+	}
+	return txs, nil
 }

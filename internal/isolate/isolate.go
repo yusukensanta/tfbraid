@@ -81,6 +81,20 @@ var given = []string{
 	"AWS_*", "GOOGLE_*", "GCLOUD_*", "CLOUDSDK_*", "ARM_*", "AZURE_*",
 }
 
+// Families returns the prefixes by which an engine is given all variables of
+// a tool or a cloud, as TF_*: for the help of the command, so that it lists
+// what this list has. The single names and those of the language are not
+// among them.
+func Families() []string {
+	var out []string
+	for _, name := range given {
+		if strings.HasSuffix(name, "_*") && name != "LC_*" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // forInit are those among them that only init gets: the tokens of registries,
 // and the file that can hold them.
 var forInit = []string{"TF_TOKEN_*", configVariable}

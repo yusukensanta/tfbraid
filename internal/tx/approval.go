@@ -39,7 +39,7 @@ type bound struct {
 	// trusted, and an apply is not stopped because it moved on.
 	tree string
 	// fetched stands for what init brought into the private workspace of the
-	// head and no commit pins (fetched). Empty if there is nothing.
+	// head and no commit pins (fetchedBy). Empty if there is nothing.
 	fetched string
 	// converted stands for the files of the head that a filter of git made and
 	// whose content no tree fixes (conversions.digest). Empty if there are
@@ -198,7 +198,8 @@ func (opt ApplyOptions) approvesACommit() bool { return opt.Digest != "" && !opt
 // more where it resolves the head for use (exactHead), which is the answer
 // that counts. A head that git cannot resolve is left to the plan, which
 // ends with the error of git.
-func (opt ApplyOptions) RefuseHead(ctx context.Context) (report.Report, bool) {
+func (opt ApplyOptions) RefuseHead(ctx context.Context) (out report.Report, _ bool) {
+	defer finish(&out, opt.Log)
 	if !opt.approvesACommit() {
 		return report.Report{}, false
 	}
@@ -257,8 +258,21 @@ func opaqueNote(addresses []string, unlike bool) report.Finding {
 	return note
 }
 
-// fetched returns a digest of what init brought into the private workspace
-// in root that the commits of the plan do not pin, or "" if there is nothing:
+// fetchedSet is what init fetched: the digest of all of it (fetchedBy), and
+// what was selected, by name, for the log of an apply.
+type fetchedSet struct {
+	digest    string
+	providers [][2]string // address and version
+	modules   []fetchedModule
+}
+
+// fetchedModule is a module that init downloaded, as the manifest of the
+// engine has it. The source can hold a credential.
+type fetchedModule struct{ Key, Source, Version, Dir string }
+
+// fetchedBy returns what init brought into the private workspace in root
+// that the commits of the plan do not pin, by name, and a digest of it, which
+// is "" if there is nothing:
 //
 //   - the selection of providers: the address and the version of each, as
 //     the lock file has them after init. The hashes of the lock file are left
@@ -274,24 +288,6 @@ func opaqueNote(addresses []string, unlike bool) report.Finding {
 //
 // So a provider that is released, or a branch or tag of a module that moves,
 // between an approval and its apply makes the plan another one.
-func fetched(root string) (string, error) {
-	set, err := fetchedBy(root)
-	return set.digest, err
-}
-
-// fetchedSet is what init fetched: the digest of all of it (fetched), and
-// what was selected, by name, for the log of an apply.
-type fetchedSet struct {
-	digest    string
-	providers [][2]string // address and version
-	modules   []fetchedModule
-}
-
-// fetchedModule is a module that init downloaded, as the manifest of the
-// engine has it. The source can hold a credential.
-type fetchedModule struct{ Key, Source, Version, Dir string }
-
-// fetchedBy is fetched with the names of what was fetched.
 func fetchedBy(root string) (set fetchedSet, err error) {
 	dir, err := os.OpenRoot(root)
 	if err != nil {

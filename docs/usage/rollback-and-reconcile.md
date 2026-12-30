@@ -284,7 +284,9 @@ When it does not go through:
 - Another transaction is in the way of something that the repair needs, such
   as a resource that a repaired one depends on: the result is blocked, with
   the same findings as for an apply. Run it again when that transaction has
-  landed.
+  landed. `reconcile -apply` has no `-wait`, as an apply and a rollback have,
+  and will not get one: it does not queue, and the schedule that runs
+  reconcile runs it again.
 - The apply fails part way (`PARTIAL_APPLY`): what was changed is in the
   state, and the transaction has ended. The next run reports what still
   differs, and `-apply` starts a new repair for it.

@@ -81,9 +81,10 @@ func (u *UnreadableBackend) Brief() string {
 	return "where the state is kept cannot be read from a file " + errtext.Named
 }
 
-// Backends returns the backend, cloud, and state_store blocks of the root
-// module root in the directory repo, from the files that the engine reads.
-// It needs no initialized directory.
+// BackendsIn returns the backend, cloud, and state_store blocks of the root
+// module root in the directory repo, which has the files of a commit, from
+// the files that the engine reads there and has in the work tree work. It
+// needs no initialized directory.
 //
 // Two blocks are the same (OtherBackend) if their content is: formatting,
 // comments, the order of the arguments, the file, and the place in it do not
@@ -97,12 +98,6 @@ func (u *UnreadableBackend) Brief() string {
 //
 // A file of the repository that an argument names, such as one with the
 // settings of AWS, is part of the content, too, with both engines.
-func Backends(repo, root string, tofu bool) ([]Backend, error) {
-	return BackendsIn(repo, root, tofu, WorkTree{Repo: repo})
-}
-
-// BackendsIn is Backends for the files of a commit, in the directory repo, that
-// the engine has in the work tree work.
 func BackendsIn(repo, root string, tofu bool, work WorkTree) ([]Backend, error) {
 	dir := filepath.ToSlash(root)
 	abs := filepath.Join(repo, root)

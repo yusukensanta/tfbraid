@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord/resend"
 	"github.com/yusukensanta/tfbraid/internal/coord/tokens"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
@@ -26,18 +26,16 @@ const (
 	// EmulatorVariable names a server on this machine that stands in for GCS,
 	// as it does for the libraries of Google.
 	EmulatorVariable = "STORAGE_EMULATOR_HOST"
-	// perTry is how long one try of a request may take, with the wait for a
-	// token, and patience for how long after the first one another is begun.
-	// So a request ends after 106 seconds at the latest, or before that with
-	// its context. A call of the coordinator can make several: the renewal of
-	// a lease has a deadline of its own (package tx).
-	perTry   = 30 * time.Second
-	patience = time.Minute
+	// perTry is how long one try of a request may take, and patience for how
+	// long after the first one another is begun: those of every client that
+	// sends a request again (package resend).
+	perTry   = resend.PerTry
+	patience = resend.Patience
 )
 
 // waits are what a request waits for before it is sent again, at most. GCS
 // takes about one write a second for one object, and says 429 to more.
-var waits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 16 * time.Second}
+var waits = resend.Waits
 
 // Client sends requests to GCS.
 type Client struct {
@@ -97,14 +95,8 @@ func newClient(base string, tokens *tokens.Cache) *Client {
 	}
 }
 
-func sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
-}
+// sleep is the wait between two tries, which a test replaces.
+var sleep = resend.Sleep
 
 // emulator returns the address of the emulator. Anywhere but on this machine it
 // is refused, and never ignored: a job would find its log in one place and
@@ -145,19 +137,9 @@ type answer struct {
 // that it was its own. Whether a write that got 429 or 503 was stored is not
 // promised either, and is found out the same way.
 func (c *Client) do(ctx context.Context, operation, method, path string, query url.Values, contentType string, body []byte) (answer, error) {
-	began := time.Now()
-	for try := 0; ; try++ {
-		got, again, err := c.once(ctx, operation, method, path, query, contentType, body)
-		if err == nil || !again || try == len(waits) || ctx.Err() != nil || time.Since(began) > patience {
-			return got, err
-		}
-		// Other connections can be as dead as the one that failed.
-		c.http.CloseIdleConnections()
-		// At random, so that processes that got in each other's way do not again.
-		if stopped := c.sleep(ctx, waits[try]/2+rand.N(waits[try]/2)); stopped != nil {
-			return got, fmt.Errorf("%w; and no time is left for another try: %w", err, stopped)
-		}
-	}
+	return resend.Do(ctx, c.http.CloseIdleConnections, c.sleep, func() (answer, bool, error) {
+		return c.once(ctx, operation, method, path, query, contentType, body)
+	})
 }
 
 // once sends a request once and says whether another try can help.

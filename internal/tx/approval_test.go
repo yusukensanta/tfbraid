@@ -571,3 +571,9 @@ func TestDigestWithoutATreeHoldsWhenTheBaseMovesOn(t *testing.T) {
 		}
 	})
 }
+
+// fetched is the digest of what init fetched (fetchedBy).
+func fetched(root string) (string, error) {
+	set, err := fetchedBy(root)
+	return set.digest, err
+}

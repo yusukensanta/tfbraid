@@ -84,7 +84,7 @@ func TestKeysOfAFindingAreShown(t *testing.T) {
 	var keys []string
 	for _, pair := range [][2]string{{"x_generated.a", "x_generated.b"}, {"x_generated.b", "x_generated.a"}} {
 		theirs := registry.Tx{ID: "other", Status: registry.Committed, Claims: claim(pair[1])}
-		got := forecast(refused(t, claim(pair[0]), theirs), nil, shown)
+		got := forecast(refused(t, claim(pair[0]), theirs), nil, shown, nil)
 		doc, err := json.Marshal(got)
 		if err != nil || len(got) != 1 || len(got[0].Keys) != 1 || strings.Contains(string(doc), secret) {
 			t.Fatalf("%s, %v", doc, err)

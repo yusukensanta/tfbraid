@@ -96,3 +96,21 @@ git commit -q -a -m change`)
 		}
 	}
 }
+
+// The help of -isolate-env names every prefix whose variables an engine is
+// given, in the order of the list that decides. It left out GCLOUD_*.
+func TestHelpOfIsolateEnvNamesWhatTheEngineIsGiven(t *testing.T) {
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
+	if code := run(context.Background(), []string{"plan", "-help"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit code %d", code)
+	}
+	if want := "and TF_*, AWS_*, GOOGLE_*, GCLOUD_*, CLOUDSDK_*, ARM_*, and AZURE_*; the log names the others"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("the help of plan does not have %q:\n%s", want, stderr.String())
+	}
+	for _, family := range isolate.Families() {
+		if !strings.Contains(stderr.String(), family) {
+			t.Errorf("the help leaves out %s", family)
+		}
+	}
+}

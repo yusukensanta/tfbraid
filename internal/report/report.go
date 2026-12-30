@@ -497,6 +497,10 @@ func (r Report) Markdown() string {
 			kind = "Difference" // nothing is blocked: it is what the run found
 		case f.Code == "STRICT_MODE" && f.Blocking:
 			kind = "Attention" // nor here: a person has to look at it
+		case f.Code == "IN_DOUBT" && f.Blocking && r.Command == "land" && r.Result == NeedsAttention:
+			// The landing is done. Another transaction of the pull request
+			// is QUARANTINED, and that is what there is to look at.
+			kind = "Attention"
 		case f.Blocking:
 			kind = "Blocked"
 		}

@@ -410,6 +410,14 @@ func TestConnectionsAreClosedBeforeAnotherTry(t *testing.T) {
 	}
 	all.Wait()
 	base.DialContext = nil
+	// The server takes a connection after the client has it: one that no
+	// request used yet may not be counted at this moment.
+	for range 200 {
+		if open.Load() >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if n := open.Load(); n < 2 {
 		t.Fatalf("%d connections: the test proves nothing", n)
 	}

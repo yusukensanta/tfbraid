@@ -6,6 +6,52 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
+that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
+next action `recover` with its command. Before, each ended with an error and exit code
+1, and `land -pr` said that the pull request had no transaction. An `apply -tx` answers
+so as well where the transaction becomes QUARANTINED only while it plans. Where `land
+-pr` lands one transaction of the pull request, or finds that it has landed, and another
+one is
+QUARANTINED, the landing is done and ends `needs_attention`, with exit code 4 and the
+finding `IN_DOUBT` for that one, with `recover`; before, it ended with exit code 0 and
+nothing named it. That is so after `land -unmerged` let a later commit be applied and
+that apply was cut off. A job that lands on the merge fails then, until the transaction
+is recovered and has landed, or was released. And where
+a QUARANTINED transaction is in the way of a plan or an apply, the next action of the
+conflict is `recover` for it, where it was `wait`, and a `wait` for it follows: recover
+leaves the transaction COMMITTED or PARTIAL, and it holds its resources until it has
+landed. For a QUARANTINED transaction of the pull request that asks there is `recover`
+and no `wait`. That holds for every finding that names the transactions in the way: a conflict,
+`EXCLUSIVE_CHANGE` for a plan that could not be made, `STATE_DRIFT` for resources that
+were not found, and `NOT_SETTLED` from reconcile.
+
+Upgrading from v0.5.0 or older, if a root module has a `state_store` block and no
+coordinator is named: no coordinator follows from it any more, and every command but
+plan ends with an error that says to name one. Before, tfbraid took such a module for
+one without a backend and used a log in its `.terraform` directory. No engine that
+tfbraid was tested with takes the block.
+
+Upgrading from v0.5.0 or older: `-wait` and `-lease` take days, as `-since` does
+(`-wait 1d`, `-lease 1d12h`), and refuse a time below zero, such as `-wait -5m`, which
+was taken as no wait before. `-lease 0` is refused as well, with "must be more than
+nothing"; `-wait 0` still is not to queue. Their help names the value `time`, not
+`duration`. For `-since`, which took days before, one form is refused that was taken: a
+sign after the days, as in `-since 1d+1h`, which was 25 hours. The parts of a time
+stand one after the other without a sign, as in `1d1h`. A sign at the very front of a
+time without days is still taken: `-wait +5m` is five minutes. As before, the days of a
+time are 65535 at most, about 179 years, and the whole time is at most what a duration
+holds, about 292 years.
+
+Upgrading from v0.5.0 or older: `tfbraid export` has a new property for each kind,
+`whole_state`, and two new metrics for Prometheus, `tfbraid_attempts_whole_state` and
+`tfbraid_whole_state_ratio`. Nothing that was there changed.
+
+Upgrading from v0.5.0 or older: every finding `UNSUPPORTED` now has the next action
+`ask_human`. Before, those of a configuration, an engine, or a state that tfbraid does
+not support had no next action. A program that took a finding without one for something
+to try again has nothing to change; one that counted the actions has to follow.
+
 Upgrading from v0.5.0 or older, if a commit of the repository has an entry `.terraform`
 in a root module: every command that derives the coordinator from the backend now ends
 with an error in a checkout of that commit, as plan and apply refuse such a commit.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -532,13 +533,13 @@ func TestConflictWithTheWholeStateIsNoConflictOnAType(t *testing.T) {
 		"another reads it":   {[]footprint.Claim{write}, []footprint.Claim{claim("r", string(footprint.All)), kind}},
 		"this change has it": {[]footprint.Claim{all}, []footprint.Claim{write, kind}},
 	} {
-		findings := forecast(refused(t, tt.mine, otherTx("OTHER", tt.theirs...)), writing("random_pet.a"), verify.Shown{})
+		findings := forecast(refused(t, tt.mine, otherTx("OTHER", tt.theirs...)), writing("random_pet.a"), verify.Shown{}, nil)
 		if len(findings) != 1 || findings[0].Code != "EXCLUSIVE_CHANGE" || findings[0].Message != messages[footprint.ExclusiveChange] {
 			t.Errorf("%s: %+v", name, findings)
 		}
 	}
 	// A module that contains the resource is a conflict on the address.
-	findings := forecast(refused(t, []footprint.Claim{claim("w", "addr:module.m.random_pet.a"), kind}, otherTx("OTHER", claim("w", "addr:module.m"), kind)), writing("module.m.random_pet.a"), verify.Shown{})
+	findings := forecast(refused(t, []footprint.Claim{claim("w", "addr:module.m.random_pet.a"), kind}, otherTx("OTHER", claim("w", "addr:module.m"), kind)), writing("module.m.random_pet.a"), verify.Shown{}, nil)
 	if len(findings) != 1 || findings[0].Code != "WRITE_WRITE" {
 		t.Errorf("%+v", findings)
 	}
@@ -571,7 +572,10 @@ func TestConflictOnATypeHasItsOwnFinding(t *testing.T) {
 	}
 	other := otherTx("OTHER", claim("c", string(kind)), claim("c", string(object)))
 	reg := registry.New()
-	other.Status, reg.Txs = registry.Committed, []registry.Tx{other}
+	// Committed before it is stored: one that is APPLYING without a lease
+	// is QUARANTINED for the reservation, and then recover is the way on.
+	other.Status = registry.Committed
+	reg.Txs = []registry.Tx{other}
 	tx := registry.Tx{ID: "MINE", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "a"}, Claims: mine}
 	if _, d, err := registry.Reserve(reg, tx, false, judged, registry.DefaultOptions()); err != nil || d.Outcome != registry.Granted {
 		t.Fatalf("in aggressive mode: %+v, %v", d, err)
@@ -582,7 +586,7 @@ func TestConflictOnATypeHasItsOwnFinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	shown := verify.Shown{} // names no type
-	findings := forecast(d, writing("random_pet.a", "random_pet.b", "aws_subnet.a"), shown)
+	findings := forecast(d, writing("random_pet.a", "random_pet.b", "aws_subnet.a"), shown, nil)
 	if len(findings) != 2 {
 		t.Fatalf("%+v", findings)
 	}
@@ -668,13 +672,27 @@ func TestWhatWasPartialBeforeTheSwitch(t *testing.T) {
 		t.Fatalf("%v, quarantined %q", err, dead)
 	}
 
-	refused := func(when string) {
+	// While one of the transactions in the way is QUARANTINED, the finding
+	// says after the message of the conflict that recover comes first and
+	// frees nothing, and has recover before the wait.
+	refused := func(when, quarantined string) {
 		t.Helper()
-		if rep := f.apply(f.options("e")); rep.Result != report.Blocked || finding(rep, "REAL_RESOURCE").Message != typeMessage || finding(rep, "STRICT_MODE").Code == "" {
+		rep := f.apply(f.options("e"))
+		fd := finding(rep, "REAL_RESOURCE")
+		want := typeMessage
+		if quarantined != "" {
+			want += holdsAfterRecover([]report.TxRef{{Tx: quarantined, Status: "QUARANTINED"}}, nil)
+		}
+		if rep.Result != report.Blocked || fd.Message != want || finding(rep, "STRICT_MODE").Code == "" {
 			t.Errorf("%s, a new change: %+v %+v", when, rep, rep.Findings)
 		}
+		first := report.Action{Action: "recover", Command: []string{"tfbraid", "recover", quarantined}}
+		if last := fd.NextActions[len(fd.NextActions)-1]; (quarantined != "") != reflect.DeepEqual(fd.NextActions[0], first) ||
+			last.Action != "wait" || (quarantined != "") != slices.Contains(last.AfterTx, quarantined) {
+			t.Errorf("%s, a new change: next actions %+v", when, fd.NextActions)
+		}
 	}
-	refused("before the retries")
+	refused("before the retries", dead)
 	for _, name := range names {
 		if err := os.Remove(filepath.Join(flags, name)); err != nil {
 			t.Fatal(err)
@@ -698,7 +716,7 @@ func TestWhatWasPartialBeforeTheSwitch(t *testing.T) {
 	if rep := f.apply(died); rep.Result != report.OK || rep.Transaction.ID != dead || rep.Transaction.Status != "COMMITTED" {
 		t.Errorf("after recover: %+v %+v", rep, rep.Findings)
 	}
-	refused("after them")
+	refused("after them", "")
 }
 
 // A run of reconcile from its beginning: the difference that it puts down to

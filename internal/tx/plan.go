@@ -115,7 +115,8 @@ type baseBranch struct{ name, sha string }
 // Plan computes what a change would write, what its plan depends on, and
 // whether another transaction is in the way. It reserves nothing and changes
 // nothing outside a temporary directory.
-func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
+func Plan(ctx context.Context, opt PlanOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	// The state holds secrets: keep it in a directory of our own and delete it.
 	tmp, err := os.MkdirTemp("", "tfbraid-")
 	if err != nil {
@@ -678,9 +679,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 		if header.Version != 4 {
 			rep.Result = report.Unsupported
-			rep.Findings = []report.Finding{{
-				Code: "UNSUPPORTED", Blocking: true, Message: fmt.Sprintf("State format version %d is not supported.", header.Version),
-			}}
+			rep.Findings = []report.Finding{unsupportedState(fmt.Sprintf("State format version %d is not supported.", header.Version))}
 			return p, nil
 		}
 	}
@@ -1307,11 +1306,15 @@ func unfitRules(unfit []discover.Unfit) []report.Finding {
 // wait for it is no way out, because it ends when the pull request is merged,
 // which is to follow this apply. Both ways out cost something, so a person
 // chooses.
+//
+// A QUARANTINED one of this pull request is recovered and not waited for:
+// what it is after that, COMMITTED or PARTIAL, ends with the merge or with
+// this apply, and the next run says which.
 func (opt PlanOptions) refusedBy(d registry.Decision, writes []report.Write, shown verify.Shown) []report.Finding {
-	findings := forecast(d, writes, shown)
 	if opt.PRRef == "" || d.Outcome == registry.Stale {
-		return findings
+		return forecast(d, writes, shown, nil)
 	}
+	findings := forecast(d, writes, shown, func(ref report.TxRef) bool { return ref.PRRef == opt.PRRef })
 	for i := range findings {
 		f := &findings[i]
 		own := slices.IndexFunc(f.ConflictsWith, func(ref report.TxRef) bool {
@@ -1321,8 +1324,14 @@ func (opt PlanOptions) refusedBy(d registry.Decision, writes []report.Write, sho
 			continue
 		}
 		id := f.ConflictsWith[own].Tx
-		next := []report.Action{{Action: "ask_human"}}
+		// Recover first, as everywhere: it takes no decision, and the person
+		// who is asked decides on what recover found.
+		var first, rest []report.Action
 		for _, a := range f.NextActions {
+			if a.Action == "recover" {
+				first = append(first, a)
+				continue
+			}
 			if a.Action == "wait" {
 				a.AfterTx = filter(a.AfterTx, func(tx string) bool { return tx != id })
 				if len(a.AfterTx) == 0 {
@@ -1330,10 +1339,10 @@ func (opt PlanOptions) refusedBy(d registry.Decision, writes []report.Write, sho
 				}
 			}
 			if len(f.ConflictsWith) > 1 { // else splitting is no way either: the rest waits for the merge
-				next = append(next, a)
+				rest = append(rest, a)
 			}
 		}
-		f.NextActions = next
+		f.NextActions = slices.Concat(first, askHuman(), rest)
 		f.Message += " Transaction " + id + " is of this pull request: it applied an earlier commit of it and holds what it wrote until that is merged, so waiting for it does not help. " +
 			"Fetch the base branch first; where it is not origin/main, name it in its place. " +
 			"If this commit keeps what was applied, run \"tfbraid land -unmerged -base origin/main " + id + "\" and apply this commit right after it. " +
@@ -1354,7 +1363,11 @@ func (opt PlanOptions) refusedBy(d registry.Decision, writes []report.Write, sho
 // conflict on a real object is left out when it says nothing new: both
 // transactions write the address behind it, and the conflict on that address
 // is reported already, with the same way out.
-func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []report.Finding {
+//
+// own says which transactions in the way are of the pull request that asks,
+// or is nil where no pull request asks: a QUARANTINED one of them is
+// recovered and not waited for.
+func forecast(d registry.Decision, writes []report.Write, shown verify.Shown, own func(report.TxRef) bool) []report.Finding {
 	if d.Outcome == registry.Stale && len(d.Blockers) == 0 {
 		return []report.Finding{{
 			Code: "STALE_SNAPSHOT", Blocking: true, NextActions: []report.Action{{Action: "retry"}},
@@ -1417,10 +1430,6 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 	var out []report.Finding
 	for _, code := range codes {
 		f := byCode[code]
-		var txs []string
-		for _, ref := range f.ConflictsWith {
-			txs = append(txs, ref.Tx)
-		}
 		if d.Outcome == registry.Stale {
 			// The other transaction has landed: plan again on the new state.
 			f.Code, f.Message = "STALE_SNAPSHOT", "A transaction that conflicts with this one landed after the state was read."
@@ -1435,7 +1444,15 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 			if n := len(f.Addresses); n > 0 && n < len(writes) && ours {
 				f.NextActions = append(f.NextActions, report.Action{Action: "split", SplitAddresses: f.Addresses})
 			}
-			f.NextActions = append(f.NextActions, report.Action{Action: "wait", AfterTx: txs})
+			// A transaction that is QUARANTINED ends by recover, and never
+			// by waiting; and it holds its footprint after that. One of
+			// the pull request that asks is not waited for then. One of it
+			// that moves is: another apply of the pull request has it.
+			cut := func(ref report.TxRef) bool {
+				return own != nil && own(ref) && ref.Status == string(registry.Quarantined)
+			}
+			f.NextActions = append(f.NextActions, afterHolders(f.ConflictsWith, cut, nil)...)
+			f.Message += holdsAfterRecover(f.ConflictsWith, cut)
 		}
 		out = append(out, *f)
 	}

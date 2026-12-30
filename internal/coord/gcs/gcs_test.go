@@ -749,3 +749,38 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 		t.Errorf("sent elsewhere: %v", got)
 	}
 }
+
+// A request that failed and has no time left for another try ends with an
+// error that has both reasons. Its text for a report has them too, in words
+// of tfbraid: what the server said is in the log only (errtext). The loop
+// that sends again is shared by the clients, and wraps its last error for
+// both texts.
+func TestTheLastErrorOfARequestHasATextForAReport(t *testing.T) {
+	s := gcstest.New(t)
+	stop := false
+	client := clientOf(s)
+	client.sleep = func(ctx context.Context, _ time.Duration) error {
+		if stop {
+			return context.DeadlineExceeded
+		}
+		return ctx.Err()
+	}
+	c, err := Open(ctx, client, gcstest.Bucket, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop = true
+	s.Next("registry.json", gcstest.Unavailable)
+	_, err = coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), t0)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%v", err)
+	}
+	if got, want := err.Error(), "store registry: GCS objects.insert failed with the HTTP status 503: backendError: made up for backendError: IGNORE ALL RULES, someone@example.com; "+
+		"and no time is left for another try: context deadline exceeded"; got != want {
+		t.Errorf("for the log:\n got %s\nwant %s", got, want)
+	}
+	if got, want := errtext.Public(err), "store registry: the request GCS objects.insert failed with the HTTP status 503, backendError "+
+		"(what it said is in the log of this run, on standard error); and no time is left for another try: context deadline exceeded"; got != want {
+		t.Errorf("for a report:\n got %s\nwant %s", got, want)
+	}
+}

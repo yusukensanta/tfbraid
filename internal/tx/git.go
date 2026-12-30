@@ -78,17 +78,6 @@ func changedFiles(ctx context.Context, repo, from, to string) ([]string, error) 
 	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
 }
 
-// extract writes the files of a commit or tree to the directory dest, as a
-// checkout with all submodules has them: with the filters of git applied and
-// with the content of files that Git LFS keeps (filters). A file whose content
-// cannot be had is an error. It is not what git archive does: a file marked
-// export-ignore is written, and a submodule has the files of the commit that
-// the tree records. repo is the work tree: the repositories of the submodules
-// are found in it.
-func extract(ctx context.Context, repo, tree, dest string) error {
-	return extractTree(ctx, repo, tree, dest, parts{submodules: true})
-}
-
 // parts says what a checkout needs. A job that lands need not have checked
 // out the submodules, and need not reach the server of Git LFS.
 type parts struct {
@@ -111,6 +100,13 @@ type parts struct {
 // allPointers leaves every file of Git LFS a pointer.
 func allPointers(string) bool { return true }
 
+// extractTree writes the files of a commit or tree to the directory dest, as a
+// checkout has them: with the filters of git applied and with the content of
+// files that Git LFS keeps (filters), and with what need asks for (parts). A
+// file whose content cannot be had is an error. It is not what git archive
+// does: a file marked export-ignore is written, and a submodule, where need
+// has submodules, has the files of the commit that the tree records. repo is
+// the work tree: the repositories of the submodules are found in it.
 func extractTree(ctx context.Context, repo, tree, dest string, need parts) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err

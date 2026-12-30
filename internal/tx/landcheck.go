@@ -57,6 +57,9 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 	if tx.Kind == "repair" {
 		return false, nil
 	}
+	// What the report has already is of another transaction, and refuses
+	// nothing here (passedOver).
+	before := len(rep.Findings)
 	if tx.Status == registry.Partial {
 		rep.Findings = append(rep.Findings, opt.unfinished(ctx, tx))
 	}
@@ -117,7 +120,7 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 	if note != nil {
 		rep.Findings = append(rep.Findings, *note)
 	}
-	for _, f := range rep.Findings {
+	for _, f := range rep.Findings[before:] {
 		refused = refused || f.Blocking
 	}
 	return refused, nil
