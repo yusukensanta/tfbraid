@@ -2084,8 +2084,10 @@ repository: it checks the bundle against origin and pushes the one commit.
           [ -f "$BUNDLE" ] && [ ! -L "$BUNDLE" ] || refuse "the artifact has no bundle"
           # The token is given to git for this address alone, below. With no
           # address git would give it to every host, so only the address of a
-          # server is taken, as GitHub sets it.
-          [[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || refuse "GITHUB_SERVER_URL is not the address of a server, as https://github.com"
+          # server is taken, as GitHub sets it: a host by its name, an optional
+          # port, and no path. A server behind a path and one that is named by
+          # an IPv6 address are not taken: push by hand then.
+          [[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || refuse "GITHUB_SERVER_URL is not https:// with the name of a host, an optional port, and no path, as https://github.com"
           format=sha1
           [ "${#COMMIT}" = 40 ] || format=sha256
           # A repository of this job, with nothing checked out, and the base
@@ -2155,7 +2157,12 @@ what brings it there. The token is given to git by a helper that reads it
 from the environment of the step, and is in no file. The helper is set for
 the server of the repository alone (`GITHUB_SERVER_URL`, which on GitHub
 Enterprise Server is that server), so git gives the token to no other
-address. `git index-pack --strict` is what checks the objects:
+address. The job takes that address only as `https://`, the name of a host,
+and an optional port, with no path, and fails before it starts git with
+anything else, with an error that says this form. So a server that is
+reached behind a path, as `https://example.com/github`, and one that is named
+by an IPv6 address, as `https://[2001:db8::1]`, are not taken: push the commit
+by hand there, from the bundle of the artifact, as described below. `git index-pack --strict` is what checks the objects:
 `fetch.fsckObjects` does not look into a bundle (git 2.43), and the script
 does not set it.
 

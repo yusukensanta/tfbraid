@@ -94,7 +94,9 @@ could not read the change". And the message for a shallow clone names the fetch 
 Upgrading from v0.5.0 or older, if you copied the job that pushes the commit of a
 rollback from [roll back by hand](github-actions.md#roll-back-by-hand): it has one line more, which
 refuses a `GITHUB_SERVER_URL` that is not the address of a server before git is given
-the token for it. Copy the job again.
+the token for it. Copy the job again. It takes `https://` with the name of a host and an
+optional port, and no path: for a server behind a path, or one named by an IPv6 address,
+the job fails and the commit is pushed by hand.
 
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last

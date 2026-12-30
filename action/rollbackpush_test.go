@@ -478,14 +478,20 @@ func TestRollbackPushRefusesAnAddressThatIsNoServer(t *testing.T) {
 		}
 		return out, err
 	}
-	const refused = "::error title=tfbraid::GITHUB_SERVER_URL is not the address of a server, as https://github.com, and nothing was pushed\n"
+	const refused = "::error title=tfbraid::GITHUB_SERVER_URL is not https:// with the name of a host, an optional port, and no path, as https://github.com, and nothing was pushed\n"
 	for name, server := range map[string][]string{
-		"not set":            nil,
-		"empty":              {"GITHUB_SERVER_URL="},
-		"no scheme":          {"GITHUB_SERVER_URL=github.com"},
-		"http":               {"GITHUB_SERVER_URL=http://github.com"},
-		"a file":             {"GITHUB_SERVER_URL=file://" + s.top},
-		"a path":             {"GITHUB_SERVER_URL=https://github.com/o"},
+		"not set":   nil,
+		"empty":     {"GITHUB_SERVER_URL="},
+		"no scheme": {"GITHUB_SERVER_URL=github.com"},
+		"http":      {"GITHUB_SERVER_URL=http://github.com"},
+		"a file":    {"GITHUB_SERVER_URL=file://" + s.top},
+		"a path":    {"GITHUB_SERVER_URL=https://github.com/o"},
+		// A form that a server of one's own can have, and that the job does
+		// not take: the error says which form it takes, and the page says
+		// to push by hand.
+		"behind a path":      {"GITHUB_SERVER_URL=https://example.com/github"},
+		"an IPv6 address":    {"GITHUB_SERVER_URL=https://[2001:db8::1]"},
+		"IPv6 with a port":   {"GITHUB_SERVER_URL=https://[::1]:8443"},
 		"a slash at the end": {"GITHUB_SERVER_URL=https://github.com/"},
 		"a user":             {"GITHUB_SERVER_URL=https://user@github.com"},
 		"a pattern":          {"GITHUB_SERVER_URL=https://*"},
