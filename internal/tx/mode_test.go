@@ -747,3 +747,70 @@ func TestReserveOverKeepsSharedChanges(t *testing.T) {
 		t.Errorf("%+v, %v", d, err)
 	}
 }
+
+// notAsked is a coordinator that nothing may ask: every call of the interface
+// that is not written out here ends the test, and a Load is counted.
+type notAsked struct {
+	coord.Coordinator
+	loads int
+}
+
+func (c *notAsked) Load(context.Context) (registry.Registry, coord.Version, error) {
+	c.loads++
+	return registry.Registry{}, "", errors.New("the coordinator was asked")
+}
+
+// noPersons are actors that do not switch strict mode off.
+var noPersons = []registry.Actor{{Kind: "agent", Name: "a"}, {Kind: "system", Name: "s"}, {Kind: "bot", Name: "b"}, {Kind: "human"}, {}}
+
+// SwitchBack refuses whoever is no person by itself, before it asks the
+// coordinator: the registry below it, which refuses the same, is not what
+// this test sees. The coordinator here would answer anything with an error
+// of its own.
+func TestSwitchBackRefusesWhoIsNoPersonByItself(t *testing.T) {
+	for _, actor := range noPersons {
+		c := &notAsked{}
+		_, err := SwitchBack(ctx, ModeOptions{Coordinator: c, Actor: actor, Reason: "looked at it"})
+		if !errors.Is(err, registry.ErrNotAPerson) || !strings.HasPrefix(err.Error(), "-actor: ") || c.loads != 0 {
+			t.Errorf("%+v: %v; the coordinator was loaded %d times", actor, err, c.loads)
+		}
+	}
+	// A person gets as far as the coordinator.
+	c := &notAsked{}
+	if _, err := SwitchBack(ctx, ModeOptions{Coordinator: c, Actor: registry.Actor{Kind: "human", Name: "h"}, Reason: "looked at it"}); err == nil || errors.Is(err, registry.ErrNotAPerson) || c.loads != 1 {
+		t.Errorf("a person: %v; the coordinator was loaded %d times", err, c.loads)
+	}
+	// And where the stored mode is aggressive, so that the registry would
+	// be asked to switch nothing and refuse nobody.
+	s := newModeScene(t)
+	for _, actor := range noPersons {
+		if _, err := SwitchBack(ctx, ModeOptions{Coordinator: s.c, Actor: actor, Reason: "looked at it"}); !errors.Is(err, registry.ErrNotAPerson) {
+			t.Errorf("%+v, with nothing to switch: %v", actor, err)
+		}
+	}
+}
+
+// The registry refuses the same below SwitchBack, for whoever updates a
+// coordinator without it: the switch does not reach the store.
+func TestASwitchBackPastSwitchBackIsRefusedByTheRegistry(t *testing.T) {
+	s := newModeScene(t)
+	s.land(100, judged.Add(-3*24*time.Hour))
+	if _, err := s.judge(ReconcileOptions{}, "T0007"); err != nil {
+		t.Fatal(err)
+	}
+	before := s.reg()
+	if mode, err := before.Mode(); err != nil || mode != registry.Strict {
+		t.Fatalf("the stored mode is %q, %v", mode, err)
+	}
+	for _, actor := range noPersons {
+		_, err := coord.Update(ctx, s.c, func(reg registry.Registry) (registry.Registry, error) {
+			return registry.SwitchMode(reg, registry.ModeChange{To: registry.Aggressive, At: judged, Actor: actor, Reason: "looked at it"})
+		})
+		if after := s.reg(); !errors.Is(err, registry.ErrNotAPerson) || !slices.EqualFunc(after.ModeChanges, before.ModeChanges, func(a, b registry.ModeChange) bool { return a.Seq == b.Seq && a.To == b.To }) {
+			t.Errorf("%+v: %v; switches stored: %d, were %d", actor, err, len(after.ModeChanges), len(before.ModeChanges))
+		}
+	}
+	if mode, err := s.reg().Mode(); err != nil || mode != registry.Strict {
+		t.Errorf("the stored mode is %q, %v", mode, err)
+	}
+}

@@ -301,3 +301,27 @@ func TestHolderOfATypeOvertakesWhoWaitsForItInStrictMode(t *testing.T) {
 	// Whoever holds nothing queues behind it.
 	reserve(t, without, newTx("NEW", reg.Seq, adding(kind)), now, Blocked)
 }
+
+// SwitchMode refuses whoever is no person by itself: a caller that asked
+// nothing before, as a program that updates a coordinator without the
+// command, gets ErrNotAPerson, and the registry that it holds is the one that
+// it gave. The same switch by a person is made, so the actor alone decides.
+func TestSwitchModeRefusesWhoIsNoPersonByItself(t *testing.T) {
+	strict := strictly(t, New())
+	change := ModeChange{To: Aggressive, At: t0, Reason: "looked at it"}
+	for _, actor := range []Actor{{Kind: "agent", Name: "a"}, {Kind: "system", Name: "s"}, {Kind: "bot", Name: "b"}, {Kind: "human"}, {}} {
+		change.Actor = actor
+		next, err := SwitchMode(strict, change)
+		if !errors.Is(err, ErrNotAPerson) || !reflect.DeepEqual(next, strict) {
+			t.Errorf("%+v: %v", actor, err)
+		}
+		if mode, err := next.Mode(); err != nil || mode != Strict {
+			t.Errorf("%+v: the mode is %q, %v", actor, mode, err)
+		}
+	}
+	change.Actor = Actor{Kind: "human", Name: "h"}
+	next, err := SwitchMode(strict, change)
+	if mode, _ := next.Mode(); err != nil || mode != Aggressive {
+		t.Errorf("a person: %q, %v", mode, err)
+	}
+}
