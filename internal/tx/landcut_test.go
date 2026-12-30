@@ -66,12 +66,18 @@ func TestLandByPullRequestAfterALaterApplyWasCutOff(t *testing.T) {
 	}
 	before := f.tx(first).LandedSHA
 
-	// The later commit: the same resource again, and two more.
+	// The later commit: the same resource again, and one more, whose
+	// creation is what the engine is killed in. Nothing else is created
+	// before it. An engine that is killed leaves its state as it last wrote
+	// it, and engines differ in when they write it: OpenTofu from 1.11 on
+	// has not written an earlier creation yet, so that one would be in
+	// doubt as well, and the report of the cut would depend on the engine
+	// (TestApplyWhoseEngineWasKilledIsLeftToRecover is about that). An
+	// update that the state lacks is not in doubt: its object is known.
 	f.run(f.repo, "git", "checkout", "-q", "pr")
 	f.commit(map[string]string{
 		"d.tf":    `resource "terraform_data" "d" { input = "d2" }`,
-		"new.tf":  "resource \"terraform_data\" \"ok\" {\n  input = \"ok1\"\n}\n",
-		"slow.tf": slowAfter(begun, gate, "  depends_on = [terraform_data.ok, terraform_data.d]\n"),
+		"slow.tf": slowAfter(begun, gate, "  depends_on = [terraform_data.d]\n"),
 	})
 	f.run(f.repo, "git", "checkout", "-q", "main")
 	f.killingTheEngine(armed, begun)
