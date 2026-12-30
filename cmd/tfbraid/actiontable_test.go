@@ -67,16 +67,23 @@ func TestTheTableOfWhatTheActionLeavesOut(t *testing.T) {
 	}
 
 	flagLine := regexp.MustCompile(`(?m)^  -([a-z-]+)`)
+	without := map[string][]string{} // by option of always, the commands that do not have it
 	for _, command := range []string{"plan", "apply", "land", "status", "reconcile", "export", "recover", "rollback"} {
 		var out bytes.Buffer
 		var help lockedBuffer
 		if code := run(context.Background(), []string{command, "-help"}, &out, &help); code != exitOK {
 			t.Fatalf("%s -help: exit code %d", command, code)
 		}
-		var left []string
+		var left, has []string
 		for _, m := range flagLine.FindAllStringSubmatch(help.String(), -1) {
+			has = append(has, m[1])
 			if !slices.Contains(passed[command], m[1]) && !slices.Contains(always, m[1]) {
 				left = append(left, m[1])
+			}
+		}
+		for _, name := range always {
+			if !slices.Contains(has, name) {
+				without[name] = append(without[name], command)
 			}
 		}
 		if len(left) == 0 && len(passed[command]) == 0 {
@@ -93,6 +100,23 @@ func TestTheTableOfWhatTheActionLeavesOut(t *testing.T) {
 		if !slices.Equal(got, left) {
 			t.Errorf("%s: the table says that the action leaves out %v, and by the help and action/inputs.txt it is %v", command, got, left)
 		}
+	}
+	// The sentence below the table says which of these commands have the two
+	// options that the action sets itself. It is written from the help here,
+	// and the page has to have it in these words.
+	part := func(name string) string {
+		if missing := without[name]; len(missing) > 0 {
+			return " but " + strings.Join(missing, ", ") + " has `-" + name + "`"
+		}
+		return " has `-" + name + "`"
+	}
+	sentence := "Every command that the action runs has `-json` and `-markdown`"
+	if len(without["json"])+len(without["markdown"]) > 0 {
+		sentence = "Every command that the action runs" + part("json") + ", and every one" + part("markdown")
+	}
+	sentence += ", which the action sets itself"
+	if !strings.Contains(strings.Join(strings.Fields(string(page)), " "), sentence) {
+		t.Errorf("docs/usage/github-actions.md does not say below the table what the help of the commands says:\n%s", sentence)
 	}
 	// The commands that the action does not have at all.
 	for _, command := range []string{"mode", "show", "version"} {

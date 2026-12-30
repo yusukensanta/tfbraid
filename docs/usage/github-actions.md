@@ -181,8 +181,9 @@ machine, or in a step that runs the binary itself, and that no input reaches:
 | rollback | `-auto-approve`, `-accept-loss`, `-keep-state`, `-allow-untested-engine` | the action applies a rollback by its digest only. A loss is accepted at a machine: see [roll back by hand](#roll-back-by-hand). The two settings count as for apply |
 | mode, show, version | the whole command | at a machine, or in a job that installs `tfbraid` itself: the action leaves no binary in `PATH` |
 
-Every command also has `-json` and `-markdown`, which the action sets itself:
-its outputs `report` and `comment-file` are those files. The other way round,
+Every command that the action runs has `-json`, and every one but export has
+`-markdown`, which the action sets itself: its outputs `report` and
+`comment-file` are those files. The other way round,
 `comment`, `approval`, and `merge` are commands of the action alone, with no
 command of `tfbraid` behind them. A test holds this table against the options
 of the binary and against `action/inputs.txt`.
@@ -1439,8 +1440,8 @@ less:
 |---|---|
 | the run answers a plan of the pull request, for that commit, and takes the digest from the report of that plan | nothing ties the run to a plan. The commit and the digest are typed; `check` looks at their form, and only the plan of the apply shows whether the digest is right |
 | a user approved the run for the environment, and GitHub has no rejection, no administrator who skipped the wait, and no entry of an app for it | nobody asks GitHub. An environment without reviewers, and an administrator who skips the wait, let the run through |
-| the approver neither started the plan, nor started it again, nor opened the pull request | not looked at. "Prevent self-review" keeps who started the run from approving it, and says nothing of who opened the pull request |
-| the approver never pushed to the branch of the pull request | not looked at: a reviewer who pushed a commit can approve the apply of it |
+| the approver neither started the plan, nor started it again, nor opened the pull request, unless the step has `self-approval: "true"` | not looked at. "Prevent self-review" keeps who started the run from approving it, and says nothing of who opened the pull request |
+| the approver never pushed to the branch of the pull request, unless the step has `self-approval: "true"` | not looked at: a reviewer who pushed a commit can approve the apply of it |
 | the pull request is open, for the base branch, and has the commit as its last, at the time of the approval | `check` looks once, before the wait for the approval, and not again |
 | the run is the first attempt | the job `apply` can be run again, and `check` does not run again with it |
 
