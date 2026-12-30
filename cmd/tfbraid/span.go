@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -11,27 +12,32 @@ import (
 
 const day = 24 * time.Hour
 
+// errSpan is what a text that is no time is refused with.
+var errSpan = errors.New("want a duration such as 28d or 72h")
+
 // parseSpan reads a duration that can also be given in days, as in 28d or
 // 1d12h: Go has no unit above the hour. It is the one parser of every option
-// that takes a time: -since, -wait, and -lease. Nothing below zero is one.
+// that takes a time: -since, -wait, and -lease. Nothing below zero is one,
+// and nothing that is more than a duration can hold, about 292 years: the
+// sum of the days and the rest would wrap around to a time below zero.
 func parseSpan(text string) (time.Duration, error) {
 	rest, total := text, time.Duration(0)
 	if days, after, ok := strings.Cut(text, "d"); ok {
-		n, err := strconv.ParseUint(days, 10, 16) // up to 179 years
+		n, err := strconv.ParseUint(days, 10, 16) // up to 179 years, which a duration holds
 		if err != nil {
-			return 0, errors.New("want a duration such as 28d or 72h")
+			return 0, errSpan
 		}
 		rest, total = after, time.Duration(n)*day
 	}
 	if rest != "" {
 		d, err := time.ParseDuration(rest)
-		if err != nil || d < 0 {
-			return 0, errors.New("want a duration such as 28d or 72h")
+		if err != nil || d < 0 || d > math.MaxInt64-total {
+			return 0, errSpan
 		}
 		total += d
 	}
-	if text == "" {
-		return 0, errors.New("want a duration such as 28d or 72h")
+	if text == "" || total < 0 {
+		return 0, errSpan
 	}
 	return total, nil
 }

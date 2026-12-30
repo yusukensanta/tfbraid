@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,6 +63,55 @@ func TestSpanOfAnOption(t *testing.T) {
 			if err := (spanOf{&got, orNone}).Set(text); err == nil || got != 5 {
 				t.Errorf("%q was taken as %s", text, got)
 			}
+		}
+	}
+	// A sum that a duration cannot hold is refused, and does not wrap around
+	// to a time below zero or to a small one. The largest time is taken.
+	const most = time.Duration(math.MaxInt64)
+	for text, want := range map[string]time.Duration{
+		"2562047h47m16.854775807s":      most,
+		"65535d989207h47m16.854775807s": most,
+		"1d2562023h47m16.854775807s":    most,
+		"65535d":                        65535 * day,
+		"106751d23h47m16.854775807s":    0, // more days than the parser takes
+	} {
+		parsed, err := parseSpan(text)
+		if want == 0 {
+			if err == nil {
+				t.Errorf("parseSpan(%s) = %s", text, parsed)
+			}
+			continue
+		}
+		if err != nil || parsed != want {
+			t.Errorf("parseSpan(%s) = %s, %v", text, parsed, err)
+		}
+		wait, lease, since := time.Duration(5), time.Duration(5), span(5)
+		if err := (spanOf{&wait, true}).Set(text); err != nil || wait != want {
+			t.Errorf("a wait of %q = %s, %v", text, wait, err)
+		}
+		if err := (spanOf{&lease, false}).Set(text); err != nil || lease != want {
+			t.Errorf("a lease of %q = %s, %v", text, lease, err)
+		}
+		if err := since.Set(text); err != nil || time.Duration(since) != want {
+			t.Errorf("a window of %q = %s, %v", text, time.Duration(since), err)
+		}
+	}
+	for _, text := range []string{
+		"1d2562047h", "65535d2540400h", "65535d989207h47m16.854775808s", "1d2562023h47m16.854775808s", "65535d989208h",
+		"2562047h47m16.854775808s", "65535d2562047h47m16.854775807s", "1d9223372036854775807ns", "65536d",
+	} {
+		if parsed, err := parseSpan(text); err == nil || parsed != 0 {
+			t.Errorf("parseSpan(%s) = %s, %v", text, parsed, err)
+		}
+		wait, lease, since := time.Duration(5), time.Duration(5), span(5)
+		if err := (spanOf{&wait, true}).Set(text); err == nil || wait != 5 {
+			t.Errorf("a wait of %q was taken as %s", text, wait)
+		}
+		if err := (spanOf{&lease, false}).Set(text); err == nil || lease != 5 {
+			t.Errorf("a lease of %q was taken as %s", text, lease)
+		}
+		if err := since.Set(text); err == nil || since != 5 {
+			t.Errorf("a window of %q was taken as %s", text, time.Duration(since))
 		}
 	}
 	for _, text := range []string{"0", "0d", "0s", "0d0h"} {
