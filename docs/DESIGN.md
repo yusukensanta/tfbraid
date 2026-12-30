@@ -6834,9 +6834,18 @@ while the backend block stays the same. So:
   reason is the same: a pull request does not choose its own checks. Where that commit
   would be what is checked out, in a job of GitHub Actions for a pull request, it is the
   base of the pull request: the job has the change checked out, and its HEAD says nothing
-  about it. That is one base for the command: the file, the backend that a coordinator
-  is derived from, and these settings are all read from it, so a change chooses neither
-  the coordinator nor the mode of a command that was given no base. A clone without that
+  about it. That is one commit for the settings of the command: the file, the backend
+  that a coordinator is derived from, and these settings are all read from it, so a
+  change chooses neither the coordinator nor the mode of a command that was given no
+  base. It is not always the commit that the command works on. Only the name `HEAD` is
+  replaced, by default or as `-base HEAD`; `@`, `HEAD~0`, and an ID are what the command
+  was told and are read as they are. And only the settings move: a plan or an apply with
+  `-base HEAD` plans against `HEAD`, and reconcile and rollback without `-base` compare and
+  apply `HEAD`, each with the settings of the base of the pull request. The policy stays
+  with the plan and is read from the commit that is planned against, which the
+  transaction records as its base commit: recover reads the rules from that record, and
+  finds the ones that the apply had. A job gives these commands `-base` and the base
+  branch, and then all of it is one commit. A clone without that
   branch is an error that says to fetch it, and no command falls back to what is checked
   out (decided on 29 December 2026). The workspace of a coordinator that follows from the
   backend is the one thing that is read from the checkout: `TF_WORKSPACE`, else

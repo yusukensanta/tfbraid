@@ -768,6 +768,22 @@ printf 'apply_on: merge\n' > .tfbraid/config.yaml && git commit -q -a -m merging
 				t.Errorf("%v -base pr: the coordinator of that commit was opened: %t; of the base of the pull request: %t", args, exists(f.b), exists(f.a))
 			}
 		}
+		// Only the name HEAD is replaced. Another name of the same commit is
+		// what the command was told, and that commit is read.
+		for _, base := range []string{"@", "HEAD~0", "pr^{commit}"} {
+			f := inJob(t)
+			got := tfbraid(t, exitError, "reconcile", "-dry-run", "-dir", f.repo, "-base", base)
+			if !strings.Contains(got, "sqlite:"+f.b) || strings.Contains(got, f.a) {
+				t.Errorf("reconcile -dry-run -base %s does not name the coordinator of that commit: %s", base, got)
+			}
+		}
+		// HEAD that is given is HEAD that is the default: a plan and an apply
+		// with it have the settings of the base of the pull request.
+		for _, args := range [][]string{{"plan"}, {"apply", "-auto-approve"}, {"reconcile", "-dry-run"}} {
+			f := inJob(t)
+			tfbraid(t, exitError, slices.Insert(slices.Clone(args), 1, "-dir", f.repo, "-base", "HEAD")...)
+			check(t, f, "tofu", args[0] != "reconcile", false)
+		}
 		// A coordinator that an option or the environment names is the one,
 		// whatever a file says.
 		for _, args := range [][]string{{"status"}, {"land", tx}} {

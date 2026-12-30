@@ -77,9 +77,24 @@ the mode, and every other setting are those of the base branch, as for plan and
 apply. The job has to have fetched that branch, which the GitHub Action does before
 each of these commands. Without it the command ends with an
 error that says so, and does not read the file of the change. `tfbraid show` reads
-`.tfbraid/policy.yaml`, by which it writes keys, from the same commit as the file. A `-base` that names
-another commit is read as it is, and `-coordinator` and `TFBRAID_COORDINATOR` win
-over the file as anywhere.
+`.tfbraid/policy.yaml`, by which it writes keys, from the same commit as the file.
+`-coordinator` and `TFBRAID_COORDINATOR` win over the file as anywhere.
+
+Only the name `HEAD` is replaced so, given or not. Every other value of `-base` is what
+the command was told, and the file is read from that commit: a branch, the ID of a
+commit, and also `@` or `HEAD~0`, which name the commit that is checked out.
+
+Only the settings move. What the command compares or applies is still its base:
+
+- `plan -base HEAD` and `apply -base HEAD` in such a job plan against `HEAD` and take the
+  file from the base of the pull request.
+- Reconcile and rollback without `-base` compare and apply `HEAD`, the change, with the
+  settings of the base of the pull request. Give them `-base` and the base branch, such
+  as `origin/main`, or run them in a checkout of the base branch.
+- The rules of `.tfbraid/policy.yaml` belong to the plan: plan, apply, rollback, and
+  reconcile read them from the commit that they plan against, and recover from the base
+  commit that the transaction recorded. With `-base` and the base branch, that commit
+  and the commit of the file are the same.
 
 One thing of a derived coordinator is read from the checkout, in every job: the
 workspace that is selected, which is `TF_WORKSPACE` or else the file

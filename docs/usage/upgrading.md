@@ -34,6 +34,10 @@ that fetch fails and the clone has no such branch. A job that runs `tfbraid` its
 has to fetch the branch first (`fetch-depth: 0` on `actions/checkout`, or a fetch of
 that branch): without it each of these commands ends with an error, where before only
 a repository with settings of AWS in it did. See [Settings in the repository](settings.md#settings-in-the-repository).
+The same goes for `plan -base HEAD` and `apply -base HEAD` in such a job: they plan
+against `HEAD` as before, and now take `.tfbraid/config.yaml` from the base of the pull
+request. Only the name `HEAD` is read so: `-base @`, `-base HEAD~0`, and the ID of a
+commit are read as that commit.
 `tfbraid show` reads `.tfbraid/policy.yaml` from that commit as well: in such a job, the
 types whose IDs it writes in keys are those that the policy of the base branch names.
 

@@ -258,9 +258,16 @@ func switcher(value string) (registry.Actor, error) {
 // untested are the options -engine and -allow-untested-engine of a command
 // that has them.
 //
-// A command has one base: the commit that the file is read from is the one
-// that the backend is read from for a coordinator that nothing names, and the
-// one that the settings of AWS are compared with (baseOfSettings).
+// A command has one commit for its settings: the one that the file is read
+// from is the one that the backend is read from for a coordinator that
+// nothing names, and the one that the settings of AWS are compared with
+// (baseOfSettings). It is the base of the command but for one case. In a job
+// for a pull request, a base that is HEAD, by default or as "-base HEAD",
+// gives the settings of the base of the pull request, and stays HEAD for
+// everything else: what a plan or an apply with "-base HEAD" plans against,
+// and what reconcile and rollback without -base compare and apply. There the
+// two are different commits. The policy of a plan belongs to the plan, and
+// is read from the commit that is planned against (tx.policyAt).
 func (c *command) configure(ctx context.Context, dir, rev string, engine *string, untested *bool) error {
 	rev, err := baseOfSettings(ctx, dir, rev)
 	if err != nil {
@@ -371,7 +378,9 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 // change chooses neither the coordinator nor the mode of a command that was
 // given no base (status, show, export, mode, and land, recover, rollback and
 // reconcile without -base), as it chooses none of plan and apply (13.10).
-// Another base than HEAD is what the command was told, and stays.
+// Another base than HEAD is what the command was told, and stays: only the
+// literal name is replaced. "@", "HEAD~0", and the ID of the commit that is
+// checked out name the same commit and are read as that commit.
 //
 // A clone that lacks the branch gets an error, and no command reads the
 // settings of the change in its place: the job fetches the base branch.
