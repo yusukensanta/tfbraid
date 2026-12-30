@@ -225,7 +225,7 @@ func TestCommentGivesOnlyOutputsOfTheExpectedForm(t *testing.T) {
 }
 
 // A comment has a limit. What does not fit is cut at a line, and the script
-// says so.
+// says so, and where the whole report is. The summary has all that was read.
 func TestCommentCutsWhatDoesNotFit(t *testing.T) {
 	line := strings.Repeat("x", 99) + "\n"
 	a := newComment(t, planReport(approvedCommit), strings.Repeat(line, 1000))
@@ -233,9 +233,12 @@ func TestCommentCutsWhatDoesNotFit(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	body := a.read("body")
-	if len(body) > 65000 || !strings.HasPrefix(body, markerOfPlan+"**tfbraid plan for commit") ||
-		!strings.HasSuffix(body, line+"\n(The workflow cut the report here: a comment cannot hold all of it. The whole text is the file of the job.)\n") {
+	if len(body) > 65000 || len(body) < 60000 || !strings.HasPrefix(body, markerOfPlan+"**tfbraid plan for commit") ||
+		!strings.HasSuffix(body, line+"\n"+cutNote("")+")\n") {
 		t.Errorf("a comment of %d bytes that ends in %q", len(body), body[max(0, len(body)-200):])
+	}
+	if summary := a.read("summary"); strings.Count(summary, line) != 1000 || strings.Contains(summary, "The report is cut here") {
+		t.Errorf("a summary of %d bytes with %d of the 1000 lines", len(summary), strings.Count(summary, line))
 	}
 }
 
@@ -452,11 +455,14 @@ func TestCommentReadsNoMoreThanItsBounds(t *testing.T) {
 	if out, code := b.run(); code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if body := b.read("body"); len(body) > 2000 || !strings.Contains(body, "(The workflow cut the report here") {
+	body := b.read("body")
+	own, _, cut := strings.Cut(body, "\n"+cutNote("")+")\n")
+	if len(body) > 2000 || !cut || !strings.HasSuffix(own, "\n\n---\n\n") {
 		t.Errorf("a comment of %d bytes", len(body))
 	}
-	if read := strings.TrimSpace(b.read("awk-read")); read != "262144" {
-		t.Errorf("awk was given %s bytes of a file of 3 MiB", read)
+	// What the script wrote itself, the bound of the file, and the end of its line.
+	if read := strings.TrimSpace(b.read("awk-read")); read != fmt.Sprint(len(own)+262144+1) {
+		t.Errorf("awk was given %s bytes of a file of 3 MiB, beside the %d of the script", read, len(own))
 	}
 }
 

@@ -944,7 +944,7 @@ func TestMergeBringsItsCommentUpToDate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(m.fake, "comment-fails"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, code := m.run(); code != 0 || m.read("output") != "merged=true\nmerge-commit="+mergeCommit+"\n" || !strings.Contains(out, "could not write the comment") {
+	if out, code := m.run(); code != 0 || m.read("output") != "merged=true\nmerge-commit="+mergeCommit+"\n" || !strings.Contains(out, "tfbraid: warning: could not update the comment") {
 		t.Errorf("exit %d, outputs %q\n%s", code, m.read("output"), out)
 	}
 }

@@ -1,6 +1,10 @@
-# How the scripts of the action ask GitHub. It is read by them (source) and not
-# run. They set token, and define jq so that it reads no file of the home
-# directory.
+# How the scripts of the action ask GitHub, and how they write a comment. It
+# is read by them (source) and not run. They set token, and define jq so that
+# it reads no file of the home directory.
+
+# matches and sha256.
+# shellcheck source=action/shared.sh
+. "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
 # In seconds: how long one call may take; a list that is asked for with all of
 # its pages, or a download; and the files of a pull request together.
@@ -47,6 +51,119 @@ ask() {
   cat "$out"
   rm -f "$out"
   return "$code"
+}
+
+# What a comment may have. GitHub takes 65536 characters and says no more
+# about how it counts. So the count here is the one that gives the most: bytes,
+# of which a character has one or more, and two for the end of each line, in
+# case a line break is stored as two characters.
+most_comment=64000
+# How much of the end of a report is kept where its middle is cut, in bytes.
+most_end=8192
+
+# fitted: standard input, as much of it as a comment holds. What fits is given
+# as it is. Otherwise whole lines from the beginning are kept, which have the
+# marker, the result, and what the workflow says itself with the line to copy;
+# then a line says that the report is cut and where all of it is; then comes
+# the end of a report of tfbraid, from the line that names the transaction and
+# the plan digest, which has the command of the apply. The cut is never inside
+# a line. A block of code that it opens is closed before the note, and so is
+# a <details>, or the note would be a part of them.
+fitted() {
+  local where="the summary of the run"
+  if matches "${GITHUB_SERVER_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' && matches "${GITHUB_REPOSITORY:-}" '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' &&
+    matches "${GITHUB_RUN_ID:-}" '^[1-9][0-9]*$'; then
+    where="$where, $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID,"
+  fi
+  LC_ALL=C NOTE="(The report is cut here: a comment cannot hold all of it. The whole report is in $where and in the file of the output comment-file of the job that ran tfbraid." \
+    awk -v max="$most_comment" -v most_end="$most_end" '
+    # follow LINE: whether a block of code or a <details> is open after it.
+    function follow(s,    t, c, n) {
+      t = s
+      for (n = 0; n < 3 && substr(t, 1, 1) == " "; n++) t = substr(t, 2)
+      c = substr(t, 1, 1)
+      n = 0
+      if (c == "`" || c == "~") while (substr(t, n + 1, 1) == c) n++
+      if (fence != "") {
+        if (c == substr(fence, 1, 1) && n >= length(fence) && substr(t, n + 1) ~ /^[ \t\r]*$/) fence = ""
+        return
+      }
+      if (n >= 3) { fence = substr(t, 1, n); return }
+      details += gsub(/<details/, "", t) - gsub(/<\/details>/, "", t)
+    }
+    { line[NR] = $0; size[NR] = length($0) + 2; total += size[NR] }
+    END {
+      if (total <= max) { for (i = 1; i <= NR; i++) print line[i]; exit }
+      end = NR + 1
+      for (i = NR; i >= 1; i--) if (line[i] ~ /^Transaction `[^`]*` is `[^`]*`\. Plan digest: `/) { end = i; break }
+      kept = 0
+      for (i = end; i <= NR; i++) kept += size[i]
+      if (kept > most_end) { end = NR + 1; kept = 0 }
+      note = ENVIRON["NOTE"]
+      if (end <= NR) note = note " Its end follows.)"; else note = note ")"
+      # The note, the lines around it, and what closes a block.
+      room = max - kept - length(note) - 1024
+      for (i = 1; i < end && size[i] <= room; i++) { room -= size[i]; print line[i]; follow(line[i]) }
+      if (fence != "") print fence
+      for (i = 0; i < details && i < 40; i++) print "</details>"
+      print ""
+      print note
+      if (end <= NR) print ""
+      for (i = end; i <= NR; i++) print line[i]
+    }'
+}
+
+# post_comment NUMBER ABOUT DIRECTORY AUTHOR new|old: standard input as the
+# comment of the command ABOUT for the root module DIRECTORY on the pull
+# request NUMBER. It is the one place that writes a comment, for run.sh,
+# comment.sh, and merge.sh, so that each finds what another wrote, none sends
+# more than GitHub takes, and no call can hang.
+#
+# There is one comment for each command and directory, which begins with a
+# marker and is replaced by every run. Only a comment that AUTHOR wrote, who
+# the token writes as, is replaced, the last such one. The marker is no secret:
+# anyone who can comment on the pull request can begin a comment with it, and
+# that comment is never touched. With old, nothing is written if there is none.
+# Where GitHub does not say which comments there are, a new one is written.
+#
+# It fails where the comment was not written, with the reason in not_posted, in
+# words of this script. The caller says whether that fails the step.
+post_comment() {
+  local number=$1 dir=$3 author=$4 key marker comments id text body how code=0
+  not_posted=""
+  text=$(cat)
+  key=$(printf '%s' "$dir" | sha256 | cut -c1-12) || key=""
+  if [ -z "$key" ]; then
+    not_posted="could not write the comment: this machine has neither sha256sum nor shasum, which name it"
+    return 1
+  fi
+  marker="<!-- tfbraid:$2:$key -->"
+  comments="repos/$GITHUB_REPOSITORY/issues/$number/comments"
+  # jq gets the author and the marker as values, not as text of its program.
+  id=$(limit=$all_pages ask "$comments?per_page=100" --paginate |
+    jq -r --arg author "$author" --arg marker "$marker" '
+      .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' 2>/dev/null |
+    tail -n 1) || id=""
+  # An ID is a number, and becomes a part of a path below.
+  matches "$id" '^[0-9]+$' || id=""
+  [ -n "$id" ] || [ "$5" = new ] || return 0
+  if ! body=$(printf '%s\n%s\n' "$marker" "$text" | fitted) || [[ $body != "$marker"* ]]; then
+    not_posted="could not write the comment: its text could not be made ready"
+    return 1
+  fi
+  if [ -n "$id" ]; then
+    how="could not update the comment"
+    printf '%s\n' "$body" | call -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent || code=$?
+  else
+    how="could not write the comment"
+    printf '%s\n' "$body" | call -X POST "$comments" -F "body=@-" --silent || code=$?
+  fi
+  case $code in
+    0) return 0 ;;
+    124) not_posted="$how: GitHub did not answer in time, and the call was ended" ;;
+    *) not_posted="$how (permission pull-requests: write?)" ;;
+  esac
+  return 1
 }
 
 # how_many PULL HEAD: how many files the pull request changes, if its last

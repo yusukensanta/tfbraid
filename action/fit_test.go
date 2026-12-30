@@ -1,0 +1,270 @@
+//go:build !windows
+
+package action
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/yusukensanta/tfbraid/internal/report"
+)
+
+// GitHub takes a comment of 65536 characters and refuses a longer one, and
+// then the comment of the run before stays, with the plan and the digest of
+// another commit. So no script sends more: what does not fit is cut, by the
+// one function that writes a comment.
+
+const (
+	// What GitHub takes, in characters, and what the scripts send, in bytes.
+	mostOfGitHub, mostSent = 65536, 64000
+	planTx                 = "01KD4M2Y1F5G8H0J3K6M9P2R4S"
+)
+
+// cutNote is the line in place of what was cut, up to its end: with where,
+// the page of the run, or without it.
+func cutNote(where string) string {
+	if where != "" {
+		where = ", " + where + ","
+	}
+	return "(The report is cut here: a comment cannot hold all of it. The whole report is in the summary of the run" + where +
+		" and in the file of the output comment-file of the job that ran tfbraid."
+}
+
+// longPlan is the comment of a plan as tfbraid writes it, by the code that
+// writes it, with a finding that names so many addresses.
+func longPlan(addresses int, address string) string {
+	r := report.New("plan", time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC))
+	r.Result, r.HeadSHA = report.Blocked, approvedCommit
+	r.Transaction = &report.Transaction{ID: planTx, Kind: "change", Status: "PLANNED", PRRef: "o/r#7", PlanDigest: approvedDigest}
+	r.ApplyCommand = []string{"tfbraid", "apply", "-head", approvedCommit, "-digest", approvedDigest, "-pr", "o/r#7"}
+	f := report.Finding{Code: "RESOURCE_BUSY", Blocking: true, Message: "Another transaction holds these resources."}
+	for i := range addresses {
+		f.Addresses = append(f.Addresses, fmt.Sprintf(address, i))
+	}
+	r.Findings = []report.Finding{f}
+	return r.Markdown()
+}
+
+// The end of a report of tfbraid: the transaction with its digest, the
+// commit, and the command of the apply.
+const endOfPlan = "\nTransaction `" + planTx + "` is `PLANNED`. Plan digest: `" + approvedDigest + "`\n" +
+	"\nCommit of the change: `" + approvedCommit + "`\n" +
+	"\nAn approval is of this plan and this commit together. With the other options of the plan, such as `-base` and `-pr`, this applies them and nothing else:\n\n" +
+	"```\ntfbraid apply -head " + approvedCommit + " -digest " + approvedDigest + " -pr 'o/r#7'\n```\n"
+
+// writes has the stand-in of tfbraid write this text as its comment.
+func (a *action) writes(markdown string) {
+	a.t.Helper()
+	script := strings.Replace(a.standIn(), `echo "### tfbraid" >"$2"`, `cat "$FAKE/markdown" >"$2"`, 1)
+	for name, content := range map[string]string{"tfbraid": script, "markdown": markdown} {
+		if err := os.WriteFile(filepath.Join(a.fake, name), []byte(content), 0o700); err != nil {
+			a.t.Fatal(err)
+		}
+	}
+	if !strings.Contains(script, `cat "$FAKE/markdown"`) {
+		a.t.Fatal("the stand-in of tfbraid writes its comment in another way")
+	}
+}
+
+// mustFit says what every comment has to be, cut or not: no longer than
+// GitHub takes, however it counts, and made of whole lines of what the script
+// was given, in their order, beside the lines that the cut adds.
+func mustFit(t *testing.T, body, whole string) {
+	t.Helper()
+	if !utf8.ValidString(body) || utf8.RuneCountInString(body) > mostOfGitHub || len(body)+strings.Count(body, "\n") > mostSent {
+		t.Errorf("a comment of %d bytes, %d characters, and %d lines: GitHub takes %d characters", len(body), utf8.RuneCountInString(body), strings.Count(body, "\n"), mostOfGitHub)
+	}
+	rest := strings.SplitAfter(whole, "\n")
+	for _, line := range strings.SplitAfter(body, "\n") {
+		for len(rest) > 0 && rest[0] != line {
+			rest = rest[1:]
+		}
+		if len(rest) == 0 {
+			if line != "" && line != "\n" && !strings.HasPrefix(line, "(The report is cut here: ") && line != "```\n" && line != "~~~~\n" && line != "</details>\n" {
+				t.Errorf("a line that the report does not have, or not in this place: %q", line)
+			}
+			rest = strings.SplitAfter(whole, "\n")
+			continue
+		}
+		rest = rest[1:]
+	}
+}
+
+// A job that ran tfbraid and writes the comment itself: a report with very
+// many addresses is posted, in place of the comment of the run before, with
+// its beginning, a line for what is left out, and its end, which has the
+// digest and the command of the apply. The summary has all of it.
+func TestRunCutsACommentThatGitHubWouldRefuse(t *testing.T) {
+	whole := longPlan(4000, "aws_s3_bucket.logs[\"tenant-%04d\"]")
+	if len(whole) < 2*mostOfGitHub || !strings.HasSuffix(whole, endOfPlan) {
+		t.Fatalf("a report of %d bytes that ends in %q: the test needs a long one, with the end that tfbraid writes", len(whole), whole[max(0, len(whole)-700):])
+	}
+	a := newAction(t, "plan")
+	a.env["INPUT_WORKING_DIRECTORY"], a.env["GITHUB_SERVER_URL"], a.env["GITHUB_RUN_ID"] = ".", "https://github.com", "4242"
+	a.writes(whole)
+	a.comments([3]string{"4711", bot, markerOfPlan + "of the run before, with another digest"})
+	if out, code := a.run(); code != 0 || strings.Contains(out, "warning") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if calls := a.read("gh"); !strings.Contains(calls, " -X PATCH repos/o/r/issues/comments/4711 ") || strings.Contains(calls, " -X POST ") {
+		t.Errorf("the comment of the run before was not replaced:\n%s", calls)
+	}
+	body := a.read("body")
+	mustFit(t, body, markerOfPlan+whole)
+	note := "\n\n" + cutNote("https://github.com/o/r/actions/runs/4242") + " Its end follows.)\n"
+	if !strings.HasPrefix(body, markerOfPlan+"<!-- tfbraid -->\n### tfbraid plan: blocked\n\n\n**Blocked: RESOURCE_BUSY.** Another transaction holds these resources.\n- `aws_s3_bucket.logs[\"tenant-0000\"]`\n") ||
+		strings.Count(body, note) != 1 || !strings.HasSuffix(body, "\"]`"+note+endOfPlan) {
+		t.Errorf("the comment begins with %q and ends in %q", body[:min(len(body), 300)], body[max(0, len(body)-1100):])
+	}
+	if len(body) < 60000 {
+		t.Errorf("a comment of %d bytes: more of the report fits", len(body))
+	}
+	if summary := a.read("summary"); summary != whole {
+		t.Errorf("a summary of %d bytes, want the whole report of %d", len(summary), len(whole))
+	}
+	if file, err := os.ReadFile(filepath.Join(a.fake, "tfbraid-plan-comment.md")); err != nil || string(file) != whole {
+		t.Errorf("the file of the output comment-file has %d bytes, want the whole report: %v", len(file), err)
+	}
+}
+
+// Command comment: what the workflow says itself comes first and is never
+// cut, with the marker and the line that an approver copies, and the report
+// below it is cut as that of a job that ran tfbraid.
+func TestCommentCutsBelowItsOwnWords(t *testing.T) {
+	whole := longPlan(4000, "aws_s3_bucket.logs[\"tenant-%04d\"]")
+	a := newComment(t, planReport(approvedCommit), whole)
+	a.env["INPUT_APPROVAL_COMMENT"] = "true"
+	a.comments([3]string{"4711", bot, markerOfPlan + "of the run before, with another digest"})
+	if out, code := a.run(); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if calls := a.read("gh"); !strings.Contains(calls, " -X PATCH repos/o/r/issues/comments/4711 ") || strings.Contains(calls, " -X POST ") {
+		t.Errorf("the comment of the run before was not replaced:\n%s", calls)
+	}
+	body := a.read("body")
+	own, below, found := strings.Cut(body, "\n\n---\n\n")
+	if !found || !strings.HasPrefix(own, markerOfPlan+"**tfbraid plan for commit `"+approvedCommit+"`.**") ||
+		!strings.HasSuffix(own, "\n\n```text\n"+approvalLine+"\n```") || strings.Count(body, "\n"+approvalLine+"\n") != 1 {
+		t.Fatalf("the words of the workflow:\n%s", own)
+	}
+	mustFit(t, body, own+"\n\n---\n\n"+whole)
+	note := "\n\n" + cutNote("") + " Its end follows.)\n"
+	if !strings.HasPrefix(below, "<!-- tfbraid -->\n### tfbraid plan: blocked\n") || strings.Count(below, note) != 1 || !strings.HasSuffix(below, "\"]`"+note+endOfPlan) {
+		t.Errorf("below the line, the comment begins with %q and ends in %q", below[:min(len(below), 200)], below[max(0, len(below)-1100):])
+	}
+	if summary := a.read("summary"); summary != strings.TrimPrefix(own, markerOfPlan)+"\n\n---\n\n"+whole {
+		t.Errorf("a summary of %d bytes, want the words of the workflow and the whole report of %d", len(summary), len(whole))
+	}
+}
+
+// The count is one that is never less than that of GitHub, whatever a
+// character is there: a report in letters of several bytes fits as well.
+func TestCommentIsCountedInBytes(t *testing.T) {
+	whole := longPlan(3000, "aws_s3_bucket.ログ[\"テナント-%04d\"]")
+	if utf8.RuneCountInString(whole) < mostOfGitHub {
+		t.Fatalf("a report of %d characters: the test needs a longer one", utf8.RuneCountInString(whole))
+	}
+	a := newAction(t, "plan")
+	a.env["INPUT_WORKING_DIRECTORY"] = "."
+	a.writes(whole)
+	if out, code := a.run(); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	body := a.read("body")
+	mustFit(t, body, markerOfPlan+whole)
+	if !strings.HasSuffix(body, endOfPlan) || !strings.Contains(body, "- `aws_s3_bucket.ログ[\"テナント-0000\"]`\n") {
+		t.Errorf("the comment ends in %q", body[max(0, len(body)-300):])
+	}
+}
+
+// A cut inside a block of code or a <details> would make the note, and the
+// end of the report, a part of it: what is open is closed first. A block ends
+// only with as many marks as it began with.
+func TestCommentClosesWhatTheCutLeavesOpen(t *testing.T) {
+	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
+	for name, c := range map[string]struct{ opens, closes string }{
+		"a block of code":            {"```hcl\n", "```\n"},
+		"a block with a longer mark": {"~~~~\n```\n~~~\n", "~~~~\n"},
+		"a block that is indented":   {"   ```\n", "```\n"},
+		"details":                    {"<details><summary>all</summary>\n\n", "</details>\n"},
+		"details in details":         {"<details>\n<details>\n", "</details>\n</details>\n"},
+		"a block that was closed":    {"```\nx\n```\n", ""},
+		"details that were closed":   {"<details>\nx\n</details>\n", ""},
+		"marks inside of a line":     {"x ``` x\n", ""},
+		"four spaces, which is text": {"\n    ```\n\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			whole := "### tfbraid plan: ok\n" + c.opens + lines + endOfPlan
+			a := newAction(t, "plan")
+			a.env["INPUT_WORKING_DIRECTORY"] = "."
+			a.writes(whole)
+			if out, code := a.run(); code != 0 {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			body := a.read("body")
+			mustFit(t, body, markerOfPlan+whole)
+			if want := "x\n" + c.closes + "\n" + cutNote("") + " Its end follows.)\n" + endOfPlan; !strings.HasSuffix(body, want) {
+				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 200)])
+			}
+		})
+	}
+}
+
+// Without the end that tfbraid writes, or with one that is itself too long,
+// the comment is its beginning and the note. A report of one endless line is
+// the note alone, under the marker.
+func TestCommentWithoutAnEndToKeep(t *testing.T) {
+	line := strings.Repeat("x", 99) + "\n"
+	for name, c := range map[string]struct{ whole, before string }{
+		"no end":           {"### tfbraid plan: ok\n" + strings.Repeat(line, 1000), line},
+		"an end too long":  {"### tfbraid plan: ok\n" + strings.Repeat(line, 500) + endOfPlan + strings.Repeat(line, 500), line},
+		"one endless line": {strings.Repeat("x", 100000) + "\n", markerOfPlan},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, "plan")
+			a.env["INPUT_WORKING_DIRECTORY"] = "."
+			a.writes(c.whole)
+			if out, code := a.run(); code != 0 {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			body := a.read("body")
+			mustFit(t, body, markerOfPlan+c.whole)
+			if !strings.HasPrefix(body, markerOfPlan) || !strings.HasSuffix(body, c.before+"\n"+cutNote("")+")\n") {
+				t.Errorf("the comment ends in %q", body[max(0, len(body)-300):])
+			}
+		})
+	}
+}
+
+// What fits is sent as it is, to the byte.
+func TestCommentThatFitsIsNotChanged(t *testing.T) {
+	// With the marker, the largest text that fits: each line counts for two more.
+	line := strings.Repeat("x", 98) + "\n"
+	fits := strings.Repeat(line, (mostSent-len(markerOfPlan)-1)/(len(line)+1))
+	for name, c := range map[string]struct {
+		whole string
+		cut   bool
+	}{
+		"the most": {fits, false}, "one line more": {fits + line, true},
+		"with a carriage return, a tab, and no line": {"a\r\n\tb\n\n\n```\nopen\n" + endOfPlan, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, "plan")
+			a.env["INPUT_WORKING_DIRECTORY"] = "."
+			a.writes(c.whole)
+			if out, code := a.run(); code != 0 {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			body := a.read("body")
+			mustFit(t, body, markerOfPlan+c.whole)
+			if cut := body != markerOfPlan+c.whole; cut != c.cut || cut != strings.Contains(body, "The report is cut here") {
+				t.Errorf("cut: %t, want %t; a comment of %d bytes for a text of %d", cut, c.cut, len(body), len(c.whole))
+			}
+		})
+	}
+}

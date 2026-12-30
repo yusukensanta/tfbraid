@@ -244,6 +244,20 @@ In [one job with a token](#one-job-with-a-token), where the job that ran tfbraid
 writes the comment itself, the same end is a warning in the log, and the step
 ends as tfbraid did.
 
+**A report that is longer than a comment can be** is cut, by this command and
+by a job that writes its comment itself alike. GitHub takes 65536 characters,
+and refuses a longer comment, so that the one of the run before would stay. The
+action sends 64000 bytes at most, counting two more for each line, which is no
+more than that however GitHub counts. It keeps whole lines from the beginning,
+which have the marker, the result, and with this command the paragraph of the
+workflow with the line to copy. Then one line says that the report is cut there,
+and that all of it is in the summary of the run, with the link to it where the
+runner names the run, and in the file of the output `comment-file`. Then comes the
+end of the report as tfbraid writes it, from the line with the transaction and the
+plan digest, which has the commit and the command of the apply. A block of code
+or a `<details>` that the cut leaves open is closed first. The summary of the job
+is not cut.
+
 It replaces only a comment that its own token wrote (`comment-author`). The
 marker that a comment of tfbraid begins with is no secret, and a comment of
 someone else that begins with it is left alone: otherwise the paragraph of

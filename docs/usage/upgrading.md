@@ -182,6 +182,15 @@ comment fails, and a job that ran tfbraid warns and ends as tfbraid did. What `g
 when a call fails is no longer in the log of command comment or of a job that ran
 tfbraid: the line of the action says what could not be done.
 
+Upgrading from v0.5.0 or older, if a report can be longer than a comment, as one that
+names thousands of addresses: the comment now has the beginning of the report, a line
+that says where it is cut and where the whole report is, and its end with the plan
+digest. Before, a job that wrote its comment itself sent all of it, GitHub refused it,
+and the comment of the run before stayed; command comment cut the end off, with the
+digest that tfbraid wrote there. The log line of a comment that could not be written
+now ends with where the report is, and a merge says "could not update the comment"
+where it could not replace one.
+
 Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
 older version reserved is met by what this version plans, but it lacks the claims
 that are new. So a conflict that only this version knows, such as that of the

@@ -101,7 +101,7 @@ func TestCommentIsNotWrittenWithoutAName(t *testing.T) {
 					t.Errorf("exit %d, outputs %q\n%s", code, a.read("output"), out)
 				}
 			case "comment.sh":
-				if code != 1 || !strings.Contains(out, "::error title=tfbraid::could not name the comment: ") {
+				if code != 1 || !strings.Contains(out, "::error title=tfbraid::could not write the comment: ") {
 					t.Errorf("exit %d\n%s", code, out)
 				}
 			case "merge.sh":
