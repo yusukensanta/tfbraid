@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -208,6 +209,44 @@ git checkout -q main`)
 		var refused unsupported
 		if !errors.As(err, &refused) || made.step != want.step || !strings.Contains(err.Error(), want.err) || made.backend != nil {
 			t.Errorf("%s: step %d, %v; want step %d, %q", tree, made.step, err, want.step, want.err)
+		}
+	}
+}
+
+// private is privateApart for an engine that runs in the job.
+func private(ctx context.Context, binary, root, workspace string, state []byte, from selections) (dir *engine.Dir, strange []string, err error) {
+	return privateApart(ctx, nil, binary, root, workspace, state, from)
+}
+
+// A checkout becomes a private workspace in one place, start, which runs init
+// and then reads the configuration with the checks that stand before
+// something of a module runs. A command that did the two steps itself could
+// leave the second one out.
+func TestACheckoutIsStartedOnce(t *testing.T) {
+	wantCalls(t, map[string][]string{
+		"privateApart": {"checkout.go"},
+		"load":         {"checkout.go", "settings.go"}, // applications.load, which is stage and start
+		// An engine that runs apart from the job is opened in privateApart alone.
+		"OpenIsolated": {"plan.go"},
+	})
+}
+
+// How an engine is kept apart in a checkout is said in start alone.
+func TestEnginesAreSetApartOnce(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "engine.Isolated{") != (file == "checkout.go") {
+			t.Errorf("%s: a checkout is given to an engine that is run apart in checkout.go, and there alone", file)
 		}
 	}
 }

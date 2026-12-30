@@ -8,6 +8,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -19,13 +20,16 @@ import (
 // further ones of earlier configurations. The steps and their order are
 // written once, here, so that a check which one of them gets, all of them have.
 //
-// One reader looks at a checkout between stage and load: an earlier
+// One reader looks at a checkout between stage and start: an earlier
 // configuration whose modules are all in the repository is compared without an
 // init (lookBack.checkout), and nothing is planned or run in it.
 type staging struct {
 	opt           PlanOptions // the log, and what is left of Git LFS
 	repo, rootDir string
 	tofu          bool
+	// apart runs the engines of the checkouts apart from the job, if it is not
+	// nil.
+	apart *isolate.Settings
 	// from is where the inputs are, by their path in the root module.
 	from   string
 	inputs []string
@@ -36,7 +40,7 @@ type staging struct {
 	pointersFirst bool
 }
 
-// stagingStep is a step of stage or of load. Recover says in other words what
+// stagingStep is a step of stage or of start. Recover says in other words what
 // is left to do, by the step that ended with an error.
 type stagingStep int
 
@@ -48,6 +52,7 @@ const (
 	stepPointers                     // readsPointer
 	stepConverted                    // conversions.configuration
 	stepBackend                      // backendOf
+	stepInit                         // privateApart
 )
 
 // staged is a checkout that stage made.
@@ -95,6 +100,31 @@ func (s staging) stage(ctx context.Context, tree, checkout, what string) (made s
 	made.step = stepBackend
 	made.backend, err = backendOf(s.repo, checkout, s.rootDir, s.tofu)
 	return made, err
+}
+
+// started is a checkout that start made a private workspace.
+type started struct {
+	dir     *engine.Dir
+	strange []string // providers that only the state needs (selections.provide)
+	config  discover.Config
+	step    stagingStep // the one that ended with an error, if there is one
+}
+
+// start makes a checkout of stage a private workspace that begins with the
+// given state (privateApart), and reads its configuration when init has
+// brought the modules (load). The engine has run nothing but init then. With
+// an error of load, the private workspace is made: the step says which it was.
+func (s staging) start(ctx context.Context, binary, checkout string, converted conversions, workspace string, state []byte, from selections) (out started, err error) {
+	var alone *engine.Isolated
+	if s.apart != nil {
+		alone = &engine.Isolated{Settings: s.apart, Tree: checkout}
+	}
+	out.step = stepInit
+	if out.dir, out.strange, err = privateApart(ctx, alone, binary, filepath.Join(checkout, s.rootDir), workspace, state, from); err != nil {
+		return out, err
+	}
+	out.config, out.step, err = s.load(checkout, converted)
+	return out, err
 }
 
 // load reads the configuration of a checkout after init, which has brought the

@@ -234,14 +234,14 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	if err != nil {
 		return rep, err
 	}
-	priv, strange, err := private(ctx, opt.Engine, root, workspace, snapshot, selections{side: "base", others: []selection{used}, logf: logf})
-	if err != nil {
+	begun, err := making.start(ctx, opt.Engine, checkout, made.converted, workspace, snapshot, selections{side: "base", others: []selection{used}, logf: logf})
+	if begun.step == stepInit && err != nil {
 		return rep, err
 	}
-	cfg, _, err := making.load(checkout, made.converted)
 	if refused, err := refuse(&rep, err, logf); refused || err != nil {
 		return rep, err
 	}
+	priv, strange, cfg := begun.dir, begun.strange, begun.config
 	logf("planning the base branch with refresh")
 	full, err := planAndShow(ctx, priv, filepath.Join(tmp, "full.plan"), engine.PlanOptions{Refresh: true})
 	if err != nil {

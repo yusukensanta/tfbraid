@@ -596,7 +596,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	each := func(step func(context.Context, *side) error) (bool, error) { return run(len(sides), step) }
 	inTurn := func(step func(context.Context, *side) error) (bool, error) { return run(1, step) }
 	tofu := shared.Kind == engine.OpenTofu
-	making := staging{opt: opt, repo: repo, rootDir: rootDir, tofu: tofu, from: staged, inputs: inputs}
+	making := staging{opt: opt, repo: repo, rootDir: rootDir, tofu: tofu, apart: apart, from: staged, inputs: inputs}
 	refused, err := each(func(ctx context.Context, s *side) error {
 		s.checkout = filepath.Join(tmp, s.name)
 		made, err := making.stage(ctx, s.tree, s.checkout, s.name)
@@ -695,26 +695,22 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if s.missing {
 			return nil
 		}
-		root := filepath.Join(s.checkout, rootDir)
-		var alone *engine.Isolated
-		if apart != nil {
-			alone = &engine.Isolated{Settings: apart, Tree: s.checkout}
-		}
-		dir, strange, err := privateApart(ctx, alone, opt.Engine, root, workspace, state,
+		begun, err := making.start(ctx, opt.Engine, s.checkout, s.converted, workspace, state,
 			selections{side: s.name, others: []selection{locks[s.name], used}, logf: logf})
-		if err != nil {
+		if *s.dir, s.strange, *s.config = begun.dir, begun.strange, begun.config; begun.step == stepInit && err != nil {
 			return err
 		}
-		*s.dir, s.strange = dir, strange
 		if s.name == "head" {
 			// What init has just fetched is what the plans and the apply
-			// run with: nothing is fetched again in this workspace.
-			if p.fetchedBy, err = fetchedBy(root); err != nil {
+			// run with: nothing is fetched again in this workspace. Asked
+			// also where the configuration is refused after init, and
+			// before that counts: load reads, and writes nothing.
+			fetched, err := fetchedBy(filepath.Join(s.checkout, rootDir))
+			if err != nil {
 				return err
 			}
-			p.bound.fetched = p.fetchedBy.digest
+			p.fetchedBy, p.bound.fetched = fetched, fetched.digest
 		}
-		*s.config, _, err = making.load(s.checkout, s.converted)
 		return err
 	})
 	if !refused && err == nil {
@@ -1123,9 +1119,11 @@ func readState(root, file string) ([]byte, error) {
 	return regular.ReadBelow(root, filepath.ToSlash(name))
 }
 
-// private makes root a private workspace: the configuration as it is, but with
-// a local backend that starts from the given state (DESIGN.md 13.7). Inputs
-// outside git must be in root already: init and the plans read them.
+// privateApart makes root a private workspace: the configuration as it is, but
+// with a local backend that starts from the given state (DESIGN.md 13.7).
+// Inputs outside git must be in root already: init and the plans read them.
+// The engine is run apart from the job, if apart is not nil. staging.start is
+// the one that calls it.
 //
 // root is the root module of a checkout that stagedRoot and supported have
 // passed. What is written here is written as new files below root, never
@@ -1135,12 +1133,6 @@ func readState(root, file string) ([]byte, error) {
 // The state is put there after that, and can need providers that init did not
 // install, since nothing in the configuration uses them. They are installed
 // then, in the versions that from has, and returned (selections.provide).
-func private(ctx context.Context, binary, root, workspace string, state []byte, from selections) (dir *engine.Dir, strange []string, err error) {
-	return privateApart(ctx, nil, binary, root, workspace, state, from)
-}
-
-// privateApart is private for engines that are run apart from the job, if
-// apart is not nil.
 func privateApart(ctx context.Context, apart *engine.Isolated, binary, root, workspace string, state []byte, from selections) (dir *engine.Dir, strange []string, err error) {
 	files, err := os.OpenRoot(root)
 	if err != nil {

@@ -1069,15 +1069,15 @@ func Recover(ctx context.Context, opt RecoverOptions) (out report.Report, _ erro
 		}
 		rebuild = nil
 	}
-	head, _, err := private(ctx, opt.Engine, root, workspace, snapshot, selections{side: "head", others: []selection{{"the lock file of base", baseLock}, used}, logf: logf})
-	if err != nil {
+	begun, err := making.start(ctx, opt.Engine, checkout, made.converted, workspace, snapshot, selections{side: "head", others: []selection{{"the lock file of base", baseLock}, used}, logf: logf})
+	if begun.step == stepInit && err != nil {
 		return rep, err
 	}
+	head, cfg, step := begun.dir, begun.config, begun.step
 	soFar := "No resource was read again, and the state was not written"
 	if kept != nil {
 		soFar = "No resource was read again. The state that the apply kept is committed, and its file stays"
 	}
-	cfg, step, err := making.load(checkout, made.converted)
 	if err != nil {
 		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
 		if step == stepConverted {
