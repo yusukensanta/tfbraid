@@ -266,8 +266,14 @@ what closes it counts as the lines do. The end is left out, and the line says so
 where the action cannot tell that it would be shown outside of a block: where the
 text before the cut has such a mark in a list item, in a block quote, or beside
 text in backticks, and where the end does not stand by itself, as one that begins
-inside a block of code. A report as tfbraid writes it has none of these. The
-summary of the job is not cut.
+inside a block of code. It is also left out where it is inside a block in the
+whole report: below a block of code, a `<details>`, or a comment of HTML that is
+never closed, or between the marks of one. What was shown as code before the
+cut, or not shown, is never shown as the end of the report after it. And it is
+left out below what the action does not follow at all: a block of HTML such as
+`<pre>`, `<script>`, `<style>`, or `<textarea>`, a list item that is empty, and
+a comment or a block of code right below a line that begins with a tag. A
+report as tfbraid writes it has none of these. The summary of the job is not cut.
 
 It replaces only a comment that its own token wrote (`comment-author`). The
 marker that a comment of tfbraid begins with is no secret, and a comment of
@@ -339,6 +345,14 @@ run: do not give it `continue-on-error`, and no later step an `if` with
 120 where it is a list of several pages or the plan of an approval by a comment,
 is ended and counts as no answer. It installs nothing.
 
+A step that the runner stops, where the run is cancelled or its time is over,
+ends its question to GitHub, gives the output `refusal` with `error`, and ends
+with exit code 143 or 130. Whatever ends the step, it has the outputs of an
+approval and exit code 0, or `refusal` alone and another code, and never both
+or a part of them: once it writes the outputs of an approval, it is not stopped
+any more. The tests of this send the signals themselves, on Linux. It has not
+run on macOS, whose bash is 3.2, or in a run that a runner of GitHub cancelled.
+
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly
 `tfbraid apply <commit> <digest>`, by somebody on the list
@@ -394,7 +408,7 @@ with a comment, to write the line as a new comment.
 | `event` | the run is on an event that the command does not work on, or the comment is on an issue, or it was not new | correct the workflow: `workflow_run`, or `issue_comment` with `types: [created]` |
 | `input` | an input is missing, has another form, is not for this way of approving, or does not fit the event of the run | correct the workflow, as the error says |
 | `runner` | the runner lacks what the command needs: `unzip`, the ID of the run or of the repository, or a `wc` that says how long an answer of GitHub is | use a runner of GitHub, or install what the error names |
-| `error` | the script ended without an answer | it is a fault to report; nothing was approved |
+| `error` | the script ended without an answer, or the runner stopped the step | where the run was cancelled or took too long, approve again; otherwise it is a fault to report. Nothing was approved |
 
 **`command: merge`** merges the pull request whose change was applied, at that
 very commit or not at all, by the rules of the branch. It installs nothing,

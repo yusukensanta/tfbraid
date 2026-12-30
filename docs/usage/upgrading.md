@@ -187,7 +187,9 @@ names thousands of addresses: the comment now has the beginning of the report, a
 that says where it is cut and where the whole report is, and its end with the plan
 digest. Before, a job that wrote its comment itself sent all of it, GitHub refused it,
 and the comment of the run before stayed; command comment cut the end off, with the
-digest that tfbraid wrote there. The log line of a comment that could not be written
+digest that tfbraid wrote there. The end is left out, and the line says so, where the
+action cannot tell that it would be shown outside of a block, which is never so for a
+report as tfbraid writes it. The log line of a comment that could not be written
 now ends with where the report is, and a merge says "could not update the comment"
 where it could not replace one. The count is on the safe side: the action counts bytes,
 and two more for each line, and cuts at 64000, where GitHub takes 65536 characters. So a

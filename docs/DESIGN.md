@@ -7688,6 +7688,20 @@ agent that decides what to do next. A call to GitHub of the scripts that
 comment, approve, and merge is ended where it gets no answer: after 30 seconds,
 after 120 for a list with all of its pages or a download, and the pages of the
 files of a pull request, which are asked for one by one, after 60 together.
+A step of the action that runs a script is that script itself (`exec`), so a
+signal of the runner to the step reaches it. An approval that the runner stops
+(TERM, INT) ends its call to GitHub, gives the output `refusal` with `error`,
+and ends with 143 or 130. A step of an approval has `approver` and `commit` and
+ends with 0, or it has `refusal` alone and ends with another code, and never
+both or a part: from the moment it writes what it found, and while it ends, the
+script ignores the signals. A report that is cut for a comment keeps its end
+only where the script can follow the whole text to it and the end is outside of
+every block there. An end that is inside a block of code, a `<details>`, or a
+comment of HTML in the whole report is left out, and so is one below something
+that the script does not follow: a block of HTML such as `<pre>`, or a block of
+code in a list item. A report of tfbraid has none of these. The stops are
+tested on Linux with signals that the tests send: nothing of this ran on macOS,
+whose bash is 3.2, or in a run that a runner of GitHub cancelled.
 `command: comment` with
 `approval-comment` shows that line. With a token for `plan`, `apply`, or `land` the job
 that ran tfbraid posts the comment itself, as before; tfbraid does not
