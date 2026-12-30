@@ -9,12 +9,15 @@ by version.
 Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
 next action `recover` with its command. Before, each ended with an error and exit code
-1, and `land -pr` said that the pull request had no transaction. And where a QUARANTINED
-transaction is in the way of a plan or an apply, the next action of the conflict is
-`recover` for it, where it was `wait`, and a `wait` for it follows: recover leaves the
-transaction COMMITTED or PARTIAL, and it holds its resources until it has landed. That holds for every finding that names the
-transactions in the way: a conflict, `EXCLUSIVE_CHANGE` for a plan that could not be
-made, `STATE_DRIFT` for resources that were not found, and `NOT_SETTLED` from reconcile.
+1, and `land -pr` said that the pull request had no transaction. Where `land -pr` lands
+one transaction of the pull request and another one is QUARANTINED, the report has the
+note `IN_DOUBT` for that one, which does not block; before, nothing named it. And where
+a QUARANTINED transaction is in the way of a plan or an apply, the next action of the
+conflict is `recover` for it, where it was `wait`, and a `wait` for it follows: recover
+leaves the transaction COMMITTED or PARTIAL, and it holds its resources until it has
+landed. That holds for every finding that names the transactions in the way: a conflict,
+`EXCLUSIVE_CHANGE` for a plan that could not be made, `STATE_DRIFT` for resources that
+were not found, and `NOT_SETTLED` from reconcile.
 
 Upgrading from v0.5.0 or older, if a root module has a `state_store` block and no
 coordinator is named: no coordinator follows from it any more, and every command but

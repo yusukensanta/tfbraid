@@ -1487,6 +1487,17 @@ not find, and `NOT_SETTLED` from reconcile. A QUARANTINED transaction of the
 pull request that asks is recovered and not waited for, since it ends with
 the merge.
 
+A landing by pull request (`land -pr`) that finds a transaction which can land
+and another one of the pull request that is QUARANTINED lands the first, and
+names the other in a note: `IN_DOUBT`, not blocking, with `recover` and its
+command. The two are transactions of their own, and not attempts of one: a
+retry keeps the ID of its transaction, and the registry gave each a
+reservation, so neither holds what the other holds. The landing releases the
+footprint of its own transaction only, and the commit that it records says
+nothing of the other, which keeps its footprint until recover. So refusing the
+landing would protect nothing, and would keep resources reserved that are
+done. A landing by ID has no such note.
+
 **Forgetting.** Every command reads the registry as a whole, and every
 reservation, change of status, and landing writes it as a whole. So it must not
 keep what has ended. The compare-and-swap that grants a reservation, which every

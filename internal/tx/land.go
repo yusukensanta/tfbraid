@@ -138,10 +138,20 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		tx = now
 	}
 	rep := txReport("land", opt.plan().now(), tx)
-	switch tx.Status {
-	case registry.Quarantined:
+	if tx.Status == registry.Quarantined {
 		quarantined(&rep, tx, "So nothing says whether its apply is finished, and nothing was landed.")
 		return rep, nil
+	}
+	// Landed by its pull request, the transaction was chosen for the caller.
+	// One of the same pull request whose apply was cut off was passed over:
+	// it is another transaction, which holds what it reserved whatever lands
+	// here, so it does not stop this landing. But nobody asked for it by
+	// name, and a landing that says nothing of it would leave it to be
+	// found by whoever it blocks next.
+	if opt.TxID == "" {
+		rep.Findings = append(rep.Findings, passedOver(expired, tx)...)
+	}
+	switch tx.Status {
 	case registry.Landed:
 		// A second run of the same job, or a record to put right.
 		refused, err := opt.correct(ctx, &rep, reg, tx)
@@ -215,6 +225,36 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	}
 	rep.Transaction.Status = string(registry.Landed)
 	return rep, nil
+}
+
+// passedOver returns the notes of a landing by pull request for the other
+// transactions of that pull request that are QUARANTINED, the newest first.
+// They do not block: such a transaction is not a later attempt of the one
+// that lands, since a retry keeps the ID of its transaction, and the
+// registry gave both a reservation, so neither holds what the other holds.
+// The landing releases the footprint of its own transaction only, and the
+// commit that it records says nothing of the other, which stays QUARANTINED
+// with its footprint until recover (DESIGN.md 13.2, "Leases", and 13.7).
+func passedOver(reg registry.Registry, landing registry.Tx) []report.Finding {
+	var cut []registry.Tx
+	for _, tx := range reg.Txs {
+		if tx.PRRef == landing.PRRef && tx.PRRef != "" && tx.ID != landing.ID && tx.Status == registry.Quarantined {
+			cut = append(cut, tx)
+		}
+	}
+	slices.SortStableFunc(cut, func(a, b registry.Tx) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	var out []report.Finding
+	for _, tx := range cut {
+		out = append(out, report.Finding{
+			Code:          "IN_DOUBT",
+			ConflictsWith: []report.TxRef{{Tx: tx.ID, Status: string(registry.Quarantined), PRRef: tx.PRRef}},
+			NextActions:   []report.Action{{Action: "recover", Command: recoverCommand(tx.ID)}},
+			Message: fmt.Sprintf("Transaction %s of the same pull request is QUARANTINED: its apply was cut off, and nobody knows yet what it changed. "+
+				"This landing is of transaction %s and does not touch it: it keeps what it holds, and is in the way of every change of those resources. "+
+				"\"tfbraid recover %s\" finds out what it did and brings the state up to date; then land it as well.", tx.ID, landing.ID, tx.ID),
+		})
+	}
+	return out
 }
 
 // recordLanding adds to the journal of tx who lands it (coord.EventLandRun),

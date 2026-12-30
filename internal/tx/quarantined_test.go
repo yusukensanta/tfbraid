@@ -258,3 +258,75 @@ func TestEveryFindingNamesRecoverForAQuarantinedHolder(t *testing.T) {
 		t.Errorf("a moving one of the same pull request: %+v, %v", fs, err)
 	}
 }
+
+// A landing by pull request lands the transaction that can land, and says
+// which other transaction of the pull request is QUARANTINED: that one is
+// not a later attempt of the first but a transaction of its own, which keeps
+// what it holds. So the note does not block, and names recover for it. A
+// landing by ID says nothing of a transaction that it was not asked for.
+func TestLandOfAPullRequestNamesItsQuarantinedTransaction(t *testing.T) {
+	limits := registry.DefaultOptions()
+	late := func() time.Time { return time.Now().Add(limits.Lease + time.Minute) }
+	for name, stored := range map[string]bool{"stored as QUARANTINED": true, "its lease has run out": false} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newLandScene(t), logOf(t)
+			s.script(mergeScripts["merge commit"])
+			applied(t, c, s.tx("A"))
+			_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+				cut := s.tx("CUT")
+				cut.Kind, cut.Actor, cut.SnapshotSeq = "change", registry.Actor{Kind: "agent", Name: "test"}, reg.Seq
+				cut.Claims = []footprint.Claim{claim("w", "addr:terraform_data.cut")}
+				reg, d, err := registry.Reserve(reg, cut, false, time.Now(), limits)
+				if err != nil || d.Outcome != registry.Granted {
+					t.Fatalf("%+v, %v", d, err)
+				}
+				if reg, err = registry.Advance(reg, "CUT", 1, registry.Applying, time.Now(), limits); err != nil || !stored {
+					return reg, err
+				}
+				return registry.Expire(reg, late()), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := func() {
+				t.Helper()
+				cut, ok := registry.Expire(loaded(t, c), late()).Find("CUT")
+				if !ok || cut.Status != registry.Quarantined || !cut.Status.Holds() || len(cut.Claims) != 1 {
+					t.Errorf("the QUARANTINED transaction: %+v", cut)
+				}
+			}
+			opt := LandOptions{Coordinator: c, Dir: s.repo, PRRef: "o/r#7", SkipOutputs: true, Now: late}
+			// Twice: the landing, and a second run of its job.
+			for range 2 {
+				rep, err := Land(ctx, opt)
+				if err != nil || rep.Result != report.OK || rep.ExitCode() != 0 || rep.Transaction.ID != "A" || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 1 {
+					t.Fatalf("%+v, %v", rep, err)
+				}
+				fd := rep.Findings[0]
+				if fd.Code != "IN_DOUBT" || fd.Blocking ||
+					!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", "CUT"}}}) ||
+					!reflect.DeepEqual(fd.ConflictsWith, []report.TxRef{{Tx: "CUT", Status: "QUARANTINED", PRRef: "o/r#7"}}) ||
+					!strings.Contains(fd.Message, "Transaction CUT of the same pull request is QUARANTINED") ||
+					!strings.Contains(fd.Message, "This landing is of transaction A") || !strings.Contains(fd.Message, `"tfbraid recover CUT"`) {
+					t.Errorf("%+v", fd)
+				}
+				held()
+			}
+			byID := opt
+			byID.PRRef, byID.TxID = "", "A"
+			if rep, err := Land(ctx, byID); err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
+				t.Errorf("by ID: %+v, %v", rep, err)
+			}
+			held()
+		})
+	}
+	// Without one, a landing by pull request has no note.
+	s, c := newLandScene(t), logOf(t)
+	s.script(mergeScripts["merge commit"])
+	applied(t, c, s.tx("A"))
+	applied(t, c, registry.Tx{ID: "OTHER", PRRef: "o/r#8", BaseSHA: s.base, HeadSHA: s.head})
+	if rep, err := Land(ctx, LandOptions{Coordinator: c, Dir: s.repo, PRRef: "o/r#7", SkipOutputs: true}); err != nil ||
+		rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+		t.Errorf("%+v, %v", rep, err)
+	}
+}
