@@ -214,49 +214,34 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	}
 	// Before the state is read, as for a plan: the work tree has the backend
 	// of the commit that is compared.
-	backend, err := backendOf(repo, checkout, rootDir, tofu)
-	if refused, err := refuse(&rep, err, logf); refused || err != nil {
-		return rep, err
-	}
-	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(backend, "the commit to compare"); errors.As(err, new(otherBackendError)) {
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(made.backend, "the commit to compare"); errors.As(err, new(otherBackendError)) {
 		return rep, fmt.Errorf("%w%s", err, inputHint)
 	} else if err != nil {
 		return rep, err
 	}
-	snapshot, err := pullState(ctx, shared)
+	was, noState, err := readShared(ctx, shared, reg)
 	if err != nil {
-		return rep, fmt.Errorf("read the state (is the directory initialized?): %w", err)
-	}
-	var header struct {
-		Version int
-		Serial  int64
-		Lineage string
-	}
-	if len(snapshot) > 0 {
-		if err := json.Unmarshal(snapshot, &header); err != nil {
-			return rep, fmt.Errorf("decode the state: %w", err)
-		}
-		if header.Version != 4 {
-			return notSupported(rep, fmt.Sprintf("State format version %d is not supported.", header.Version)), nil
-		}
-	}
-	if err := checkLineage(reg, header.Lineage); err != nil {
 		return rep, err
 	}
-	summary.Serial = header.Serial
+	if noState != nil {
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{*noState}
+		return rep, nil
+	}
+	snapshot := was.data
+	summary.Serial = was.serial
 
 	used, err := sharedSelection(opt.Dir)
 	if err != nil {
 		return rep, err
 	}
-	priv, strange, err := private(ctx, opt.Engine, root, workspace, snapshot, selections{side: "base", others: []selection{used}, logf: logf})
-	if err != nil {
+	begun, err := making.start(ctx, opt.Engine, checkout, made.converted, workspace, snapshot, selections{side: "base", others: []selection{used}, logf: logf})
+	if begun.step == stepInit && err != nil {
 		return rep, err
 	}
-	cfg, _, err := making.load(checkout, made.converted)
 	if refused, err := refuse(&rep, err, logf); refused || err != nil {
 		return rep, err
 	}
+	priv, strange, cfg := begun.dir, begun.strange, begun.config
 	logf("planning the base branch with refresh")
 	full, err := planAndShow(ctx, priv, filepath.Join(tmp, "full.plan"), engine.PlanOptions{Refresh: true})
 	if err != nil {
@@ -335,7 +320,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 		shared: shared, private: priv, stateFile: statePath(root, workspace), tmp: tmp, snapshot: snapshot, origins: origins(full),
 		tx: registry.Tx{
 			ID: newID(plan.now()), Kind: "repair", Actor: reconcileActor, BaseSHA: rep.BaseSHA, HeadSHA: rep.BaseSHA,
-			Lineage: header.Lineage, BaseSerial: header.Serial, SnapshotSeq: seq, Engine: shared.String(),
+			Lineage: was.lineage, BaseSerial: was.serial, SnapshotSeq: seq, Engine: shared.String(),
 		},
 	}
 	// Of what drifted, the entries that stay as they are: the provider can have
@@ -542,7 +527,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	}
 	rep.Reconciliation = summary
 	v := coord.Verification{
-		Seq: seq, Serial: header.Serial, CommitSHA: rep.BaseSHA, At: rep.GeneratedAt,
+		Seq: seq, Serial: was.serial, CommitSHA: rep.BaseSHA, At: rep.GeneratedAt,
 		Checked: summary.Checked, Drifted: summary.Drifted, Repaired: summary.Repaired,
 		ConfigDifferences: summary.ConfigDifferences, Skipped: summary.Skipped,
 	}
@@ -570,12 +555,6 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	}
 	err = opt.judge(ctx, &rep, plan.now(), verified, v)
 	return rep, err
-}
-
-func notSupported(rep report.Report, message string) report.Report {
-	rep.Result = report.Unsupported
-	rep.Findings = []report.Finding{unsupportedState(message)}
-	return rep
 }
 
 // unsupportedState is the finding of a state that tfbraid cannot read. An
@@ -681,12 +660,7 @@ func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresse
 	id := rep.Transaction.ID
 	switch rep.Transaction.Status {
 	case "PLANNED":
-		if len(rep.Writes) == 0 {
-			// The differences are gone since they were found: nothing is
-			// planned, and there is nothing to approve.
-			rep.Result, rep.Transaction = report.OK, nil
-			rep.Findings = slices.DeleteFunc(rep.Findings, func(f report.Finding) bool { return f.Code == "PLAN_CHANGED" })
-		}
+		nothingToApprove(&rep)
 	case string(registry.Committed), string(registry.Partial):
 		// The outputs are settled by the run, with all that it compared.
 		landed, err := Land(ctx, LandOptions{Dir: opt.Dir, Engine: opt.Engine, Coordinator: opt.Coordinator, TxID: id, SkipOutputs: true, Actor: opt.Actor, Now: opt.Now, Log: opt.Log})
@@ -1174,11 +1148,13 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	}
 	w.reserved = true
 
-	held, err := holderOf(apply, reserved, w.tx.ID)
+	// Held and committed as by an apply (ApplyOptions.hold, commit). What
+	// lies between is a refresh, which has no plan, no journal, and no
+	// record of writes: it changes no resource.
+	held, stop, err := apply.hold(reserved, w.tx.ID)
 	if err != nil {
 		return refused, err
 	}
-	stop := held.keepAlive()
 	defer stop()
 	for _, a := range opt.AcceptLoss {
 		// Who took the word of the base branch for it is on record before the

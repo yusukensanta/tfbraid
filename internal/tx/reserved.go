@@ -49,11 +49,10 @@ type reservedApply struct {
 // rep says how far it came.
 func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved registry.Registry, tx registry.Tx) (ours []byte, written []string, err error) {
 	opt, key, p, tmp, c := a.opt, a.key, a.p, a.tmp, a.opt.Coordinator
-	held, err := holderOf(opt, reserved, tx.ID)
+	held, stop, err := opt.hold(reserved, tx.ID)
 	if err != nil {
 		return nil, nil, err
 	}
-	stop := held.keepAlive()
 	defer stop()
 	status := func() { rep.Transaction.Status = string(held.status) }
 	status()

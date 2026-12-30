@@ -181,7 +181,7 @@ func (from applications) load(ctx context.Context, tree, checkout string) (disco
 
 // staging is how the checkouts are made.
 func (from applications) staging() staging {
-	return staging{opt: from.plan, repo: from.repo, rootDir: from.rootDir, tofu: from.tofu, from: from.dir, inputs: from.inputs}
+	return staging{opt: from.plan, repo: from.repo, rootDir: from.rootDir, tofu: from.tofu, apart: from.apart, from: from.dir, inputs: from.inputs}
 }
 
 // stage makes the checkout, with every check that comes before init.
@@ -195,20 +195,11 @@ func (from applications) stage(ctx context.Context, tree, checkout string) (conv
 
 // start initializes a checkout of stage.
 func (from applications) start(ctx context.Context, files conversions, checkout string) (discover.Side, *engine.Dir, error) {
-	none, root := discover.Side{}, filepath.Join(checkout, from.rootDir)
-	var alone *engine.Isolated
-	if from.apart != nil {
-		alone = &engine.Isolated{Settings: from.apart, Tree: checkout}
-	}
-	dir, _, err := privateApart(ctx, alone, from.binary, root, cmpOr(from.workspace, "default"), from.snapshot, selections{side: "an earlier configuration", others: from.others, logf: from.plan.logf})
+	begun, err := from.staging().start(ctx, from.binary, checkout, files, cmpOr(from.workspace, "default"), from.snapshot, selections{side: "an earlier configuration", others: from.others, logf: from.plan.logf})
 	if err != nil {
-		return none, nil, err
+		return discover.Side{}, nil, err
 	}
-	cfg, _, err := from.staging().load(checkout, files)
-	if err != nil {
-		return none, nil, err
-	}
-	return discover.Side{Config: cfg, Checkout: checkout, Root: from.rootDir, Workspace: from.workspace}, dir, nil
+	return discover.Side{Config: begun.config, Checkout: checkout, Root: from.rootDir, Workspace: from.workspace}, begun.dir, nil
 }
 
 // withOtherSettings returns those of the addresses at which a plan did not read

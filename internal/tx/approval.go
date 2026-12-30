@@ -154,20 +154,43 @@ func (opt ApplyOptions) mayApply(rep *report.Report, m *measured, p *prepared, t
 	return false
 }
 
+// nothingToApprove takes the question of mayApply back for a repair whose
+// plan writes nothing: the differences are gone since reconcile found them,
+// so nothing is planned, and there is nothing to approve. rep is the report
+// of an apply that ended with its transaction PLANNED. Reconcile asks this
+// after the apply, and not mayApply before it, which asks the same of every
+// kind: the question stands here beside it, so that what the one adds to a
+// report the other takes out.
+func nothingToApprove(rep *report.Report) {
+	if len(rep.Writes) > 0 {
+		return
+	}
+	rep.Result, rep.Transaction = report.OK, nil
+	rep.Findings = slices.DeleteFunc(rep.Findings, func(f report.Finding) bool { return f.Code == "PLAN_CHANGED" })
+}
+
 // askAgain says what the plan of a kind of transaction waits for. given says
 // that there was a digest, of another plan.
+//
+// Every text says that nothing was reserved or applied, since whoever reads
+// it decides by that what to do next. What differs has a reason. A rollback
+// and a repair are run without a digest to get their plan, which is no
+// refusal, so they say that apart. A change has no such run. Only a change
+// binds its commit, so only its text lists what the digest covers. And a
+// repair says "of it": the run of reconcile that planned it has brought the
+// state up to date by then.
 func askAgain(kind string, given bool) string {
 	switch {
 	case kind == "rollback" && !given:
 		return "The rollback is planned, and nothing is reserved or applied. Review what it would write, " +
 			"then run it again with -digest and the digest of this plan."
 	case kind == "rollback":
-		return "The plan of the rollback is not the one that was approved. Review it and approve its digest."
+		return "The plan of the rollback is not the one that was approved. Nothing was reserved or applied. Review it and approve its digest."
 	case kind == "repair" && !given:
 		return "The repair is planned, and nothing of it is reserved or applied. Review what it would write, " +
 			"then run reconcile again with -apply, -digest, and the digest of this plan."
 	case kind == "repair":
-		return "The plan of the repair is not the one that was approved. Review it and approve its digest."
+		return "The plan of the repair is not the one that was approved. Nothing of it was reserved or applied. Review it and approve its digest."
 	}
 	return "The plan is not the one that was approved: what it writes, what it moves to another address, the content of its commit, " +
 		"what the filters of git made of its files, what init fetched for it, or the losses that -accept-loss names are not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +

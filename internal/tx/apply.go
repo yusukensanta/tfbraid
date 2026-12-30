@@ -749,6 +749,18 @@ func holderOf(opt ApplyOptions, reserved registry.Registry, id string) (*holder,
 	return &holder{opt: opt, id: id, epoch: tx.Epoch, status: tx.Status}, nil
 }
 
+// hold is how a process holds a reservation that it was granted, for an
+// apply, a rollback, and the refresh of reconcile alike: as the holder of
+// holderOf, whose lease is renewed until stop is called. What the holder then
+// does to the transaction, it does by advance and giveUp, and what it wrote
+// goes to the shared state by commit.
+func (opt ApplyOptions) hold(reserved registry.Registry, id string) (held *holder, stop func(), err error) {
+	if held, err = holderOf(opt, reserved, id); err != nil {
+		return nil, nil, err
+	}
+	return held, held.keepAlive(), nil
+}
+
 // keepAlive renews the lease until the returned function is called.
 func (h *holder) keepAlive() (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
