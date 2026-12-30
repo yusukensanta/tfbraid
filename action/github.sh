@@ -256,9 +256,9 @@ fitted() {
       }
       # A block of HTML that goes on to a mark of its own, whatever is in it.
       low = tolower(t)
-      if (low ~ /^<(pre|script|style|textarea|\?|![a-z]|!\[cdata\[)/) { unsure = 1; return }
+      if (low ~ /^<(pre|script|style|textarea|\?|![[:alpha:]]|!\[cdata\[)/) { unsure = 1; return }
       inside = html
-      if (low ~ /^<[\/a-z]/) html = 1
+      if (low ~ /^<(\/|[[:alpha:]])/) html = 1
       if (!tagged(t)) return
       if (marked || indent >= 4 || index(t, "`") || (inside && index(low, "<!--"))) { unsure = 1; return }
       tags(t, 1)
