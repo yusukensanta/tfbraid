@@ -390,7 +390,9 @@ does that runs tfbraid, goes on when the program has ended, and one that is
 between two programs ends at once and fails the step, without the comment or
 the outputs that it had not yet written. What tfbraid itself gets from a
 cancel is what it got before the steps were their scripts: the signal is for
-the process of the step.
+the process of the step. One step does more: `command: merge` in a run on
+`issue_comment`, while it asks about the approval again, see
+[approve the merge with the comment](#approve-the-merge-with-the-comment).
 
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly
@@ -1186,6 +1188,7 @@ that comment. The word is also the output `refusal`:
 | `unfinished` | GitHub did not say how it ended, or said that it merged and the pull request does not show it | look again in some minutes. If it is merged, run the failed job again |
 | `unreadable` | an answer of GitHub is missing or not known; or it did not give the whole list of the files, as with 3000 or more | look at the files, and merge by hand |
 | `event` | the run is on an event that the command does not take (below). GitHub is asked nothing, so there is no comment on the pull request: the log and the summary of the run say it | let the workflow merge in a run that the command takes, and merge this pull request by hand |
+| `error` | after an approval by a comment: the runner stopped the step while it asked about the approval again. Nothing was asked to be merged, and there is no comment | look at the pull request, and merge by hand if it is to be merged |
 | `apply-only` | after an approval by a comment: the comment approves the apply alone | merge by hand |
 | `method` | after an approval by a comment: the comment approves a merge with another method than the job has | merge by hand, with the method that was approved; and give the workflow of the plan and this one the same `merge-method` |
 | `approval` | after an approval by a comment: asked again by this job, the approval does not stand. The comment was edited or deleted, its author is not on the list any more, a plan of the commit was started again, or another check of `command: approval` refuses: the error before it in the log says which, and the sentence names its word. Or the commit, the digest, or the pull request that the job was given is not that of the comment | see the table of `command: approval` for the word. If the pull request is to be merged all the same, a person merges it |
@@ -1662,6 +1665,14 @@ its method is the `merge-method` of the step; its commit is `head`; its digest i
 pull request of `pr`. After that it does what every merge does: the first attempt of
 the run only, no files that decide about later runs, no merge queue, and a request to
 GitHub that names the commit and passes no rule.
+
+**If the runner stops the job `merge`** while it asks about the approval, where the
+run is cancelled or its time is over (TERM, INT), the step ends that check and its
+question to GitHub, removes its file, and has `merged` `false` and `refusal` `error`,
+with exit code 143 or 130. It has asked for no merge then, and writes no comment.
+Outside of that check the step is stopped as the other steps are: it ends at once,
+without the outputs that it had not yet written. The tests of this send the signals
+themselves, on Linux.
 
 **The method is in four places**, and they have to agree: the step `comment` of the
 plan's comment, both steps `approval`, and the step `merge`. If you change it, a line

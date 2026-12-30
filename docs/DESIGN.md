@@ -7725,7 +7725,10 @@ that is stopped cannot tell whether it is the script or a copy of it that the
 script has just started (a bash before version 4, with an `sh` that does not
 name its parent): a copy that wrote `refusal` would put it beside the outputs
 of an approval. Such a step fails by the signal and has no output, of an
-approval or of a refusal. A report that is cut for a comment keeps its end
+approval or of a refusal. `command: merge` in a run on `issue_comment` runs
+that script as a process of its own and waits for it; stopped in that time, it
+ends the check by its ID, removes the file of its answer, gives `merged` `false`
+and `refusal` `error`, ends with 143 or 130, and has asked for no merge. A report that is cut for a comment keeps its end
 only where every line down to it, and the end itself, is of a kind that the
 script follows wholly, the end is outside of every block there, and the line
 above it is empty, since a list item, a block quote, or a table goes on into

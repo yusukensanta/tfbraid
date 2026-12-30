@@ -148,6 +148,15 @@ func (g *commentGate) writtenBy(who object) {
 
 func (g *commentGate) ask() (string, int) {
 	g.t.Helper()
+	g.writeAnswers()
+	g.newStep()
+	return g.run()
+}
+
+// writeAnswers writes what GitHub says and the event of the run, as the test
+// has them now.
+func (g *commentGate) writeAnswers() {
+	g.t.Helper()
 	list, ok := g.list.(string)
 	if !ok {
 		raw, err := json.Marshal(g.list)
@@ -171,8 +180,6 @@ func (g *commentGate) ask() (string, int) {
 		}
 	}
 	g.writePushes()
-	g.newStep()
-	return g.run()
 }
 
 // answers writes an answer as it is, in place of the one of the gate.

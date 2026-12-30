@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -613,5 +615,135 @@ func TestMergeAfterAReviewTakesNothingOfAComment(t *testing.T) {
 		if calls := m.read("gh"); strings.Contains(calls, "/comments/") || strings.Contains(calls, "approvers") {
 			t.Errorf("on %s the job asked about a comment:\n%s", event, calls)
 		}
+	}
+}
+
+// stoppedWhileItChecked is what the job says when the runner stops it while
+// the check of the approval runs.
+const stoppedWhileItChecked = "::error title=tfbraid::" + stillApplied + " (error): this job was told to end while it asked GitHub whether the comment approves the merge, and it asked for no merge. " + isReserved + " Look at the pull request: if it is to be merged, a person merges it.\n"
+
+// mustBeStopped: the step has the outputs of a refusal and the code of the
+// signal, asked for no merge and wrote no comment, and left no file.
+func (c *commentMerge) mustBeStopped(out string, code, want int) {
+	c.t.Helper()
+	if code != want || !strings.HasSuffix(out, stoppedWhileItChecked) || strings.Count(out, "\n") > 2 {
+		c.t.Errorf("exit %d, want %d\n%s", code, want, out)
+	}
+	if output := c.read("output"); output != "merged=false\nrefusal=error\n" {
+		c.t.Errorf("outputs: %q", output)
+	}
+	if c.m.requests() != 0 || c.read("request") != "" || c.read("body") != "" {
+		c.t.Errorf("%d requests to merge, and the comment %q", c.m.requests(), c.read("body"))
+	}
+	c.mustLeaveNothing()
+}
+
+// A runner that ends a step sends it a signal, where a run is cancelled or its
+// time is over. While the job waits for the check of the approval, which is a
+// process of its own, it ends that check, and the check ends its call to
+// GitHub: nothing goes on behind the step. The step has the outputs of a
+// refusal, with the word error and the code of the signal, leaves no file, and
+// asks for no merge.
+func TestMergeThatIsStoppedWhileItChecksTheApprovalEndsTheCheck(t *testing.T) {
+	for name, sig := range map[string]struct {
+		sig  syscall.Signal
+		code int
+	}{"TERM": {syscall.SIGTERM, 143}, "INT": {syscall.SIGINT, 130}} {
+		for at, part := range map[string]string{"at the list": asksList, "at the comment": asksComment, "at the plan": asksZip, "at who pushed": asksPushes} {
+			for _, deaf := range []bool{false, true} {
+				t.Run(name+" "+at+map[bool]string{false: "", true: ", and gh does not listen"}[deaf], func(t *testing.T) {
+					t.Parallel()
+					c := newCommentMerge(t, mergeLine("squash"), "squash")
+					// The sleep of the machine: the call that hangs is one.
+					if err := os.Remove(filepath.Join(c.fake, "bin", "sleep")); err != nil {
+						t.Fatal(err)
+					}
+					c.hangsAt(part)
+					if deaf {
+						c.write("deaf", "")
+					}
+					c.writeAnswers()
+					out, code := c.mustEndSoon(func() (string, int) { return c.stepStoppedBy("merge", sig.sig) })
+					c.mustBeStopped(out, code, sig.code)
+					// The check said that it was stopped, and the job after it.
+					if out != endedWithoutAnswer+stoppedWhileItChecked {
+						t.Errorf("the log:\n%s", out)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The check runs beside the job, and what it says is in the log of the step
+// all the same: its lines, and what a shell or a program says on its errors.
+func TestMergeShowsWhatTheCheckSays(t *testing.T) {
+	c := newCommentMerge(t, mergeLine("squash"), "squash")
+	dir := filepath.Join(c.fake, "action")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"merge.sh", "shared.sh", "github.sh"} {
+		text, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), text, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := "#!/usr/bin/env bash\necho 'a line of the check'\necho 'an error of the check' >&2\nif { : >&8; } 2>/dev/null; then echo 'has the number 8'; fi\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "approval.sh"), []byte(check), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c.script = filepath.Join(dir, "merge.sh")
+	out, code := c.ask()
+	if code != 1 || !strings.HasPrefix(out, "a line of the check\nan error of the check\n::error title=tfbraid::"+stillApplied+" (approval): ") || c.m.requests() != 0 {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// The signal can come when the job has just started the check and has not
+// noted which process it is, and when the check has ended and its answer is
+// not read yet. The check is ended all the same, an answer that approves is
+// not taken, and nothing is merged.
+func TestMergeThatIsStoppedAroundTheCheckMergesNothing(t *testing.T) {
+	for sig, want := range map[string]int{"TERM": 143, "INT": 130} {
+		t.Run(sig+", as the check is started", func(t *testing.T) {
+			t.Parallel()
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			if err := os.Remove(filepath.Join(c.fake, "bin", "sleep")); err != nil {
+				t.Fatal(err)
+			}
+			// Every call of the check hangs: one that is left would be seen.
+			c.hangsAt(asksList)
+			c.writeAnswers()
+			out, code := c.stoppedIn("merge.sh", "checking=$!", 1, sig, "STOP_NOTES=1")
+			c.mustBeStopped(out, code, want)
+			pid, err := strconv.Atoi(strings.TrimSpace(c.read("started-pids")))
+			if err != nil || pid <= 1 {
+				t.Fatalf("the script noted no process: %q, %v", c.read("started-pids"), err)
+			}
+			if err := syscall.Kill(pid, 0); err == nil {
+				t.Errorf("the check, process %d, still runs", pid)
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+			for _, hung := range strings.Fields(c.read("hung-pids")) {
+				if n, err := strconv.Atoi(hung); err == nil && syscall.Kill(n, 0) == nil {
+					t.Errorf("a call of the check still runs, as process %d", n)
+					_ = syscall.Kill(n, syscall.SIGKILL)
+				}
+			}
+		})
+		t.Run(sig+", when the check has approved", func(t *testing.T) {
+			t.Parallel()
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			c.writeAnswers()
+			out, code := c.stoppedAt("said=()", 1, sig)
+			c.mustBeStopped(out, code, want)
+			if out != approvedLine+stoppedWhileItChecked {
+				t.Errorf("the log:\n%s", out)
+			}
+		})
 	}
 }

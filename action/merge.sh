@@ -208,6 +208,37 @@ if [ "$path" = none ]; then
   refuse event "this run is on an event that command merge does not take. It merges in a run on \`workflow_run\` or \`workflow_dispatch\`, after the review of an environment, and in a run on \`issue_comment\`, after an approval by a comment: the event says which approval the apply had, and on another one nothing says it" "Let the workflow merge in one of these runs, as the examples in docs/usage/github-actions.md of tfbraid do. $by_hand."
 fi
 
+# stopped CODE: the runner told the script to end while the check of the
+# approval runs (below). The check is a process of its own and would go on, so
+# it is told to end, by its ID: it ends its call to GitHub and removes its
+# files, as command approval does when it is stopped. It gets five seconds,
+# and is ended then. The file for its answer is removed, the step has the
+# outputs of a refusal, and the code is that of the signal. Nothing is merged:
+# the script ends here. There is no comment, since that is a call to GitHub
+# that the runner would not wait for. A process that the script had just
+# started, before its ID was noted, is ended as well.
+checking=""
+found=""
+stopped() {
+  trap '' TERM INT
+  # A process that the script has just started is a copy of it for a moment.
+  # Told to end in that moment, it ends, and says and removes nothing.
+  [ "${BASHPID:-$$}" = "$$" ] || exit "$1"
+  local job until=$((SECONDS + 5))
+  for job in $checking $(jobs -p); do
+    kill "$job" 2>/dev/null || true
+  done
+  for job in $checking $(jobs -p); do
+    while kill -0 "$job" 2>/dev/null && [ "$SECONDS" -lt "$until" ]; do pause; done
+    kill -9 "$job" 2>/dev/null || true
+    wait "$job" 2>/dev/null || true
+  done
+  [ -z "$found" ] || rm -f "$found" 2>/dev/null || true
+  echo "::error title=tfbraid::$lead (error): this job was told to end while it asked GitHub whether the comment approves the merge, and it asked for no merge. $holds Look at the pull request: if it is to be merged, a person merges it."
+  { printf 'merged=false\nrefusal=error\n' >>"${GITHUB_OUTPUT:-/nonexistent/output}"; } 2>/dev/null || true
+  exit "$1"
+}
+
 # 1. The pull request as it is. Merged already is what this job is for: a
 # person was faster, or an earlier attempt merged and ended before it said so.
 now=$(look)
@@ -239,15 +270,35 @@ if [ "$path" = comment ]; then
     refuse approval "the comment that started this run is not on the pull request that pr names, or the event of this run cannot be read" "Give pr the pull request of the comment, as the example of the workflow does. If the pull request is to be merged all the same, a person merges it."
   found=$(mktemp "${RUNNER_TEMP:-/nonexistent}/tfbraid-merge-approval.XXXXXX" 2>/dev/null) ||
     refuse approval "this job has no place for the answer of the check of the approval (RUNNER_TEMP)" "See that RUNNER_TEMP names a directory that the job can write to. If the pull request is to be merged all the same, a person merges it."
-  code=0
-  (
+  # The check runs beside this script, which waits for it: so a signal of the
+  # runner, where the run is cancelled or its time is over, is taken here at
+  # once (stopped). Without it the script would end, the check would go on
+  # until its call to GitHub ends, and the step would have no output.
+  #
+  # check: the process that calls this becomes the check. It is for a process
+  # of its own, as below, and never for the script itself.
+  check() {
     unset INPUT_HEAD INPUT_DIGEST INPUT_ACTOR INPUT_PR INPUT_ENVIRONMENT
     export INPUT_GITHUB_TOKEN="$token" INPUT_MERGE_METHOD="$method" GITHUB_OUTPUT="$found"
     exec "${BASH:-bash}" "$(dirname "${BASH_SOURCE[0]}")/approval.sh"
-  ) || code=$?
+  }
+  code=0
+  trap 'stopped 143' TERM
+  trap 'stopped 130' INT
+  # Started with nowhere to say anything, as every process that a script goes
+  # on beside (call of github.sh has why), and the check itself then has the
+  # errors of the step again, under the number 8.
+  if { : >&2; } 2>/dev/null; then exec 8>&2; else exec 8>/dev/null; fi
+  { check 2>&8 8>&- & } 2>/dev/null
+  checking=$!
+  exec 8>&-
+  wait "$checking" 2>/dev/null || code=$?
+  checking=""
   said=()
   while IFS= read -r line; do said+=("$line"); done <"$found" || true
   rm -f "$found"
+  found=""
+  trap - TERM INT
   see="The error before this one in the log of the job says what the check found, and the table of command approval in docs/usage/github-actions.md of tfbraid has the word. If the pull request is to be merged all the same, a person merges it. The landing follows on the push to the base branch, if the repository has the workflow for it; otherwise start one"
   if [ "$code" != 0 ]; then
     word=""

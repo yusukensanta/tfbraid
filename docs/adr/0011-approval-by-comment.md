@@ -414,6 +414,14 @@ as it was written. In a run on `issue_comment`, `command: merge`:
 4. goes on as after a review: no files that decide about later runs, no merge queue, a
    request that names the commit and passes no rule.
 
+The check is a process beside the script, which waits for it. A signal of the runner in
+that time (TERM, INT) is taken by the script at once: it tells the check to end, which
+ends its call to GitHub as `command: approval` does, ends it after five seconds if it
+has not, removes the file of the answer, and ends with the outputs `merged` `false` and
+`refusal` `error` and the code of the signal. It asks for no merge and writes no
+comment. Without this the script ended at once, the check went on until its call
+ended, and the step had no output.
+
 It refuses with a word of its own, and merges nothing: `apply-only` after the line of
 the apply alone; `method` after a line with another method; `approval` where the check
 refuses (the sentence names its word, and its error stands before in the log), where

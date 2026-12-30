@@ -648,7 +648,13 @@ func (a *action) asTheRunner(id string) *exec.Cmd {
 // before it, while the script still ends.
 func (a *action) stoppedBy(sig syscall.Signal, more ...syscall.Signal) (string, int) {
 	a.t.Helper()
-	cmd := a.asTheRunner("approval")
+	return a.stepStoppedBy("approval", sig, more...)
+}
+
+// stepStoppedBy is stoppedBy for the step of action.yml with the ID.
+func (a *action) stepStoppedBy(id string, sig syscall.Signal, more ...syscall.Signal) (string, int) {
+	a.t.Helper()
+	cmd := a.asTheRunner(id)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	// Should the program that hangs keep the output, the test does not wait for it.

@@ -329,7 +329,8 @@ outputs:
       For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
       behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base;
       event, in a run on an event that merge does not take;
-      and after an approval by a comment also approval, apply-only, or method.
+      and after an approval by a comment also approval, apply-only, or method, and error where
+      the runner stopped the step while it asked about the approval.
       For approval, why nothing is approved, in one word: input, event, again, runner, timeout,
       unavailable, unreadable, closed, fork, base, moved, who, job, self, pushes-long,
       pushes-incomplete, not-approved, rejected, skipped, undecided, form, app, approvers,

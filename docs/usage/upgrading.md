@@ -236,7 +236,9 @@ themselves, where before the shell took it and the script ran on to its end. A s
 that waits for a program at that moment, as the step does that runs tfbraid, still goes
 on when the program has ended, and one that is between two programs ends at once and
 fails the step, with what it had not yet written, a comment or an output, not written;
-what tfbraid itself gets from a cancel has not changed.
+what tfbraid itself gets from a cancel has not changed. `merge.sh` in a run on
+`issue_comment`, while it asks about the approval of the comment, ends that check
+then, and the step has the outputs `merged` `false` and `refusal` `error`.
 
 Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
 older version reserved is met by what this version plans, but it lacks the claims
