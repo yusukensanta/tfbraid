@@ -1623,6 +1623,11 @@ action ([a job that died](troubleshooting.md#a-job-that-died)). This workflow
 runs it from GitHub, for one transaction, so that nobody needs a machine with
 rights on the cloud for it.
 
+After an apply that ended with `STATE_NOT_COMMITTED`, start it when the lease of the
+transaction has run out, at the time that the finding names. Before that, recover
+changes nothing and the step fails with the error that there is nothing to recover yet
+([when the backend refuses the state](troubleshooting.md#when-the-backend-refuses-the-state)).
+
 **Who may start it.** The action runs recover only in a run started by hand
 or through the API (`workflow_dispatch`). Anyone who may write to the
 repository can start such a run, and so can a program with a token, from any

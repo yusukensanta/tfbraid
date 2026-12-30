@@ -291,7 +291,8 @@ When it does not go through:
 - The changes are applied and the backend refuses the state
   (`STATE_NOT_COMMITTED`): the repair is not landed and holds what it wrote. Its
   state is kept where `-keep-state <directory>` or `keep_state` of
-  `.tfbraid/config.yaml` says, as for an apply, and nowhere otherwise. Then
+  `.tfbraid/config.yaml` says, as for an apply, and nowhere otherwise. Then,
+  once the lease of the repair has run out, at the time that the finding names,
   `tfbraid recover <tx> -state <file>` with the file that the finding names, or
   `tfbraid recover <tx>` without one, and `tfbraid land <tx>`: see
   [when the backend refuses the state](troubleshooting.md#when-the-backend-refuses-the-state).

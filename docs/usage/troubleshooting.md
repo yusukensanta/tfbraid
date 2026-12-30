@@ -1162,7 +1162,13 @@ see [a base branch that is behind](#a-base-branch-that-is-behind).
 
 An apply that ends with `STATE_NOT_COMMITTED` changed the resources, and the
 backend did not take the state. The transaction keeps its reservation, and the
-finding says from when on recover can take it. There are two ways back, and
+finding says from when on recover can take it: when its lease has run out, which
+is 5 minutes after the apply ended, or the `-lease` of the apply. Until then
+`tfbraid recover <tx>` changes nothing and ends with an error that says that the
+transaction is APPLIED, that there is nothing to recover yet, and at what time
+its lease runs out. Wait until that time, and run recover again. This goes for every
+apply that ends so: of a change, of a rollback, of a repair by reconcile, and one
+whose plan wrote nothing. There are two ways back, and
 you choose between them before the apply, not after it.
 
 **Without a kept state**, which is the default. The apply keeps no copy of its

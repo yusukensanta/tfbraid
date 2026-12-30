@@ -20,7 +20,11 @@ Upgrading from v0.5.0 or older: an apply whose plan writes nothing, and whose en
 leaves a state that cannot be read, now ends with `STATE_NOT_COMMITTED` and exit code 4,
 as a rollback did, and its transaction stays APPLIED and keeps its footprint until
 `tfbraid recover`. Before, such an apply ended well with a warning in its log. An apply
-that writes nothing and whose state can be read ends as before.
+that writes nothing and whose state can be read ends as before. As after every
+`STATE_NOT_COMMITTED`, recover takes the transaction once its lease has run out, at the
+time that the finding names (5 minutes after the apply, or its `-lease`). Before that,
+`tfbraid recover <tx>` ends with an error that says that there is nothing to recover
+yet: wait, and run it again. The words of that error and of the finding now say so.
 
 Upgrading from v0.5.0 or older, if a job for a pull request (`pull_request` or
 `pull_request_target`) runs status, show, export, or mode, or runs land, recover,

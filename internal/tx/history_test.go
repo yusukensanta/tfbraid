@@ -526,3 +526,49 @@ func TestReconcileNamesAForgottenCause(t *testing.T) {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
+
+// After an apply whose state the backend did not take, the transaction is
+// APPLIED until its lease has run out. Until then recover changes nothing and
+// says to wait, with the time; from then on it takes the transaction.
+func TestRecoverSaysToWaitForTheLease(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Second)
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	limits := registry.DefaultOptions()
+	tx := registry.Tx{ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "test"}, Claims: []footprint.Claim{claim("w", "addr:t.d")}}
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		tx.SnapshotSeq = reg.Seq
+		next, _, err := registry.Reserve(reg, tx, false, at, limits)
+		for _, to := range []registry.Status{registry.Applying, registry.Applied} {
+			if err == nil {
+				next, err = registry.Advance(next, tx.ID, 1, to, at, limits)
+			}
+		}
+		return next, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	until := at.Add(limits.Lease).Format(time.RFC3339)
+	for _, opt := range []RecoverOptions{{}, {Show: true}, {Release: true}} {
+		opt.Coordinator, opt.TxID, opt.Dir = c, tx.ID, t.TempDir()
+		opt.Now = func() time.Time { return at.Add(limits.Lease - time.Second) }
+		_, err := Recover(ctx, opt)
+		for _, want := range []string{"transaction HELD is APPLIED: there is nothing to recover yet", "when its lease runs out, at " + until, "Wait until then, and run recover again"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("recover %+v before the lease is over: %v, want %q", opt, err, want)
+			}
+		}
+	}
+	reg, _, err := c.Load(ctx)
+	if found, _ := reg.Find(tx.ID); err != nil || found.Status != registry.Applied {
+		t.Fatalf("the transaction is %s, %v", found.Status, err)
+	}
+	// When the time has passed, the same command takes it.
+	rep, err := Recover(ctx, RecoverOptions{Coordinator: c, TxID: tx.ID, Dir: t.TempDir(), Show: true, Now: func() time.Time { return at.Add(limits.Lease + time.Second) }})
+	if err != nil || rep.Transaction == nil || rep.Transaction.Status != "QUARANTINED" {
+		t.Errorf("recover -show after the lease is over: %+v, %v", rep, err)
+	}
+}
