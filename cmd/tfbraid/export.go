@@ -7,10 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/metrics"
+	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/tx"
 )
 
@@ -62,6 +65,9 @@ times but no name, address, or ID.`, stdout, stderr)
 		if err != nil {
 			return "", fmt.Errorf("read the transactions: %w", err)
 		}
+		if txs, err = withHolders(ctx, store, attempts, txs); err != nil {
+			return "", err
+		}
 		verifications, err := store.Verifications(ctx)
 		if err != nil {
 			return "", fmt.Errorf("read the verifications: %w", err)
@@ -84,4 +90,36 @@ times but no name, address, or ID.`, stdout, stderr)
 		return exitError
 	}
 	return exitOK
+}
+
+// withHolders adds to the transactions of the window those that an attempt
+// of the window worked on and that changed their status last before it: a
+// transaction that holds what it reserved and was only tried again since, as
+// a PARTIAL one whose retry was blocked. The export counts such a retry with
+// what its transaction holds (metrics.HoldsWholeState), and the list of the
+// window does not have it.
+//
+// They are taken from the registry: a transaction that holds anything is
+// there, and one that has ended changed its status when it did, after every
+// attempt that went on with it, so the window has it if it has the attempt.
+// A transaction that landed before the window counts for no rate, so adding
+// one changes nothing else.
+func withHolders(ctx context.Context, store coord.Coordinator, attempts []coord.Attempt, txs []registry.Tx) ([]registry.Tx, error) {
+	known := map[string]bool{}
+	for _, tx := range txs {
+		known[tx.ID] = true
+	}
+	if !slices.ContainsFunc(attempts, func(a coord.Attempt) bool { return !known[a.TxID] }) {
+		return txs, nil
+	}
+	reg, _, err := store.Load(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the coordinator: %w", err)
+	}
+	for _, a := range attempts {
+		if tx, ok := reg.Find(a.TxID); ok && !known[a.TxID] {
+			known[a.TxID], txs = true, append(txs, tx)
+		}
+	}
+	return txs, nil
 }

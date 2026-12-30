@@ -166,7 +166,10 @@ func HoldsWholeState(tx registry.Tx) bool {
 // transaction that landed in the window counts as the cause of a difference
 // whenever that was found. So txs must have every transaction that landed in
 // the window, whenever it began, and verifications should be all of the log.
-// The attempts that hold the whole state are those whose transaction txs has.
+// The attempts that hold the whole state are those whose transaction txs has:
+// so txs should also have each transaction that an attempt of the window
+// worked on, whenever its status changed last, as the export command adds
+// them.
 // The differences from outside are those of the verifications of the window.
 func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, verifications []coord.Verification) Export {
 	window := Window{From: from.UTC(), To: to.UTC(), Seconds: to.Sub(from).Seconds()}

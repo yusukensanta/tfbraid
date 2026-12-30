@@ -19,6 +19,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/metrics"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
@@ -282,6 +283,78 @@ func TestExportCommand(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A run counts with what its transaction holds, also where the transaction
+// changed its status last before the window and was only tried again in it:
+// a retry of a transaction that holds the whole state is a run that holds
+// the whole state. The list of the window does not have such a transaction,
+// and the registry does.
+func TestExportCountsARetryWithWhatItsTransactionHolds(t *testing.T) {
+	now := time.Now()
+	retry, refused, again := coordtest.Attempt(now.Add(-time.Hour), 1), coordtest.Attempt(now.Add(-2*time.Hour), 2), coordtest.Attempt(now.Add(-3*time.Hour), 3)
+	retry.Outcome, refused.Outcome, again.Outcome = coord.AttemptBlocked, coord.AttemptBlocked, coord.AttemptBlocked
+	again.TxID = retry.TxID
+	// The transaction was reserved and applied long before the window, and
+	// holds what it reserved, which is the whole state.
+	at, opt := now.Add(-40*day), registry.DefaultOptions()
+	whole := coordtest.Tx(retry.TxID, "aws_instance.a")
+	whole.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write}}
+	reg, d, err := registry.Reserve(registry.New(), whole, false, at, opt)
+	if err != nil || d.Outcome != registry.Granted {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed} {
+		if reg, err = registry.Advance(reg, whole.ID, 1, to, at, opt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "log.db")
+	c, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, a := range []coord.Attempt{retry, refused, again} {
+		if err := c.RecordAttempt(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := coord.Update(t.Context(), c, func(registry.Registry) (registry.Registry, error) { return reg, nil }); err != nil {
+		t.Fatal(err)
+	}
+	// The window does not have the transaction, and the registry has it.
+	if txs, err := c.Transactions(t.Context(), now.Add(-28*day)); err != nil || len(txs) != 0 {
+		t.Fatalf("transactions of the window: %+v, %v", txs, err)
+	}
+	attempts := []coord.Attempt{retry, refused, again}
+	txs, err := withHolders(t.Context(), c, attempts, nil)
+	if err != nil || len(txs) != 1 || txs[0].ID != retry.TxID || !metrics.HoldsWholeState(txs[0]) {
+		t.Fatalf("%+v, %v", txs, err)
+	}
+	// What the window has is kept as it is, and nothing is added twice.
+	inWindow := []registry.Tx{{ID: retry.TxID, Kind: "change"}}
+	if kept, err := withHolders(t.Context(), c, attempts, inWindow); err != nil || !reflect.DeepEqual(kept, inWindow) {
+		t.Fatalf("%+v, %v", kept, err)
+	}
+	var out bytes.Buffer
+	var said lockedBuffer
+	if code := run(context.Background(), []string{"export", "-coordinator", "sqlite:" + path}, &out, &said); code != exitOK {
+		t.Fatalf("exit code %d\n%s%s", code, out.String(), said.String())
+	}
+	var e metrics.Export
+	if err := json.Unmarshal(out.Bytes(), &e); err != nil {
+		t.Fatal(err)
+	}
+	// Of the three runs, the two of the holder of the whole state. The one
+	// that was refused left no transaction.
+	if got := e.Kinds["change"].WholeState; got.Numerator != 2 || got.Denominator != 3 {
+		t.Errorf("whole_state: %+v", got)
+	}
+	// A transaction from before the window counts for nothing else.
+	if got := e.Rates.DriftRepair; got.Denominator != 0 {
+		t.Errorf("drift repair rate: %+v", got)
 	}
 }
 

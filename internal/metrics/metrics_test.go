@@ -547,3 +547,24 @@ func TestParserIsStrict(t *testing.T) {
 		}
 	}
 }
+
+// A transaction holds the whole state if it writes the key of everything.
+// One that only reads it, as a change that reads every resource, lets
+// others read beside it and is not counted; nor is one that writes less.
+func TestHoldsWholeStateIsAWrite(t *testing.T) {
+	for name, tt := range map[string]struct {
+		claims []footprint.Claim
+		want   bool
+	}{
+		"a write of everything":                 {[]footprint.Claim{{Key: footprint.All, Mode: footprint.Write}}, true},
+		"a write of everything among others":    {[]footprint.Claim{{Key: footprint.Addr("t.a"), Mode: footprint.Read}, {Key: footprint.All, Mode: footprint.Write}}, true},
+		"a read of everything":                  {[]footprint.Claim{{Key: footprint.All, Mode: footprint.Read}}, false},
+		"a change that commutes, of everything": {[]footprint.Claim{{Key: footprint.All, Mode: footprint.Change}}, false},
+		"a write of a resource":                 {[]footprint.Claim{{Key: footprint.Addr("t.a"), Mode: footprint.Write}, {Key: footprint.All, Mode: footprint.Read}}, false},
+		"nothing":                               {nil, false},
+	} {
+		if got := HoldsWholeState(registry.Tx{Claims: tt.claims}); got != tt.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}

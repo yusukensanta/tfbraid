@@ -57,7 +57,8 @@ What to know when you read the numbers:
   run that was refused before it reserved anything leaves no transaction, so
   it counts as holding nothing, whatever it asked for: the share is of the
   runs that got their reservation and held everything, over all runs. A
-  retry counts with what its transaction holds from the attempts before.
+  retry counts with what its transaction holds from the attempts before,
+  also where the transaction changed its status last before the window.
 - The drift repair rate can be lower than with v0.2.8 and older, which also
   counted a transaction whose pull request was merged, when another one was
   merged on top of it and never applied.
