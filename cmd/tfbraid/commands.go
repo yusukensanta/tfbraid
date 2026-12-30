@@ -143,8 +143,12 @@ func (c *command) isolate() func() (*isolate.Settings, error) {
 	on := c.flags.Bool("isolate", false, "run the engine, and the code of the change that it starts, apart from the job: without its processes, files, and variables. "+
 		"Linux only; an error where it cannot be done. For a plan only: an apply that misses a file would stop half way. It does not protect what the engine itself is given, which are the state and the credentials of the cloud, "+
 		"nor the network, and it does not make a plan true: code of the change can still falsify what this command reports about it")
+	// The prefixes are read from the list that decides, so that the help
+	// leaves none out.
+	families := isolate.Families()
 	c.flags.Func("isolate-env", "with -isolate: also give the engine the variable of this `name`, may be given more than once. "+
-		"It has PATH, HOME, those of proxies and certificates, and TF_*, AWS_*, GOOGLE_*, CLOUDSDK_*, ARM_*, and AZURE_*; the log names the others", func(name string) error {
+		"It has PATH, HOME, those of language, proxies, and certificates, and "+strings.Join(families[:len(families)-1], ", ")+", and "+families[len(families)-1]+
+		"; the log names the others", func(name string) error {
 		if name == "" || strings.ContainsAny(name, "=*") {
 			return errors.New("not the name of a variable")
 		}

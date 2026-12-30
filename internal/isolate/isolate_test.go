@@ -83,3 +83,17 @@ func TestCheckFiles(t *testing.T) {
 		}
 	}
 }
+
+// The families are the prefixes of the list, and each gives a variable that
+// begins with it.
+func TestFamilies(t *testing.T) {
+	got := Families()
+	if want := []string{"TF_*", "AWS_*", "GOOGLE_*", "GCLOUD_*", "CLOUDSDK_*", "ARM_*", "AZURE_*"}; !slices.Equal(got, want) {
+		t.Errorf("Families = %v, want %v", got, want)
+	}
+	for _, family := range got {
+		if name := strings.TrimSuffix(family, "*") + "X"; !matches(given, name) {
+			t.Errorf("%s is not given", name)
+		}
+	}
+}
