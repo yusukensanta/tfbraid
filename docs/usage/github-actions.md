@@ -355,6 +355,11 @@ commits to another branch before, from which this one was made or which was merg
 into it, or which had another name then (GitHub closes a pull request whose branch is
 renamed, and a new one has to be opened). And a push by an app, or by a workflow with
 the token of its job, is counted to the app, and nobody can tell who made it push.
+So somebody for whom a workflow pushes is not counted as one who pushed, and
+may approve what is their own change in effect: where a workflow pushes to
+branches of pull requests, see who can make it do so. A later version is to
+refuse an approval where the token of a job pushed
+([#271](https://github.com/yusukensanta/tfbraid/issues/271)).
 Whoever has to be
 held back is not made a reviewer, or is not given write access. And **a token
 that acts for a reviewer can approve as that reviewer**: GitHub records the
