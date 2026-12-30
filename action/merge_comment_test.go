@@ -733,6 +733,15 @@ func TestMergeAfterACommentNeedsThePlaceOfTheAnswer(t *testing.T) {
 		"a RUNNER_TEMP that is not there": func(c *commentMerge) {
 			c.env["RUNNER_TEMP"] = filepath.Join(c.fake, "nowhere")
 		},
+		"a RUNNER_TEMP that cannot be written to": func(c *commentMerge) {
+			if os.Geteuid() == 0 {
+				c.t.Skip("root can write to every directory")
+			}
+			c.env["RUNNER_TEMP"] = filepath.Join(c.fake, "closed")
+			if err := os.Mkdir(c.env["RUNNER_TEMP"], 0o500); err != nil {
+				c.t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
@@ -745,22 +754,40 @@ func TestMergeAfterACommentNeedsThePlaceOfTheAnswer(t *testing.T) {
 		})
 	}
 	// After a review the job has no check, and every question of its own needs
-	// the place: without it nothing is asked, and nothing is merged.
-	for name, temp := range map[string]*string{"no RUNNER_TEMP": nil, "an empty RUNNER_TEMP": new(string)} {
-		t.Run(name+", after a review", func(t *testing.T) {
-			m := newMerge(t)
-			delete(m.env, "RUNNER_TEMP")
-			if temp != nil {
-				m.env["RUNNER_TEMP"] = *temp
+	// the place: without it nothing is asked, and nothing is merged. The
+	// refusal names the place, and not an answer of GitHub.
+	for name, temp := range map[string]func(*merge){
+		"no RUNNER_TEMP":                  func(m *merge) { delete(m.env, "RUNNER_TEMP") },
+		"an empty RUNNER_TEMP":            func(m *merge) { m.env["RUNNER_TEMP"] = "" },
+		"a RUNNER_TEMP that is a file":    func(m *merge) { m.env["RUNNER_TEMP"] = m.env["GITHUB_OUTPUT"] },
+		"a RUNNER_TEMP that is not there": func(m *merge) { m.env["RUNNER_TEMP"] = filepath.Join(m.fake, "nowhere") },
+		"a RUNNER_TEMP that cannot be written to": func(m *merge) {
+			if os.Geteuid() == 0 {
+				m.t.Skip("root can write to every directory")
 			}
-			out, code := m.run()
-			if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::"+stillApplied+" (unreadable): ") || strings.Count(out, "\n") != 1 {
-				t.Errorf("exit %d\n%s", code, out)
+			m.env["RUNNER_TEMP"] = filepath.Join(m.fake, "closed")
+			if err := os.Mkdir(m.env["RUNNER_TEMP"], 0o500); err != nil {
+				m.t.Fatal(err)
 			}
-			if m.read("output") != "merged=false\nrefusal=unreadable\n" || m.requests() != 0 || strings.Contains(m.read("gh"), "repos/o/r/pulls/7\n") {
-				t.Errorf("outputs %q, calls:\n%s", m.read("output"), m.read("gh"))
-			}
-		})
+		},
+	} {
+		for _, event := range []string{"workflow_run", "workflow_dispatch"} {
+			t.Run(name+", after a review, on "+event, func(t *testing.T) {
+				m := newMerge(t)
+				m.env["GITHUB_EVENT_NAME"] = event
+				temp(m)
+				out, code := m.run()
+				if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::"+stillApplied+" (unreadable): this job has no place for what GitHub answers (RUNNER_TEMP), ") || strings.Count(out, "\n") != 1 || strings.Contains(out, "GitHub did not say") {
+					t.Errorf("exit %d\n%s", code, out)
+				}
+				if m.read("output") != "merged=false\nrefusal=unreadable\n" || m.requests() != 0 || strings.Contains(m.read("gh"), "repos/o/r/pulls/7\n") {
+					t.Errorf("outputs %q, calls:\n%s", m.read("output"), m.read("gh"))
+				}
+				if body := m.read("body"); !strings.Contains(body, "\n\nWhy (`unreadable`): this job has no place for what GitHub answers (RUNNER_TEMP), ") {
+					t.Errorf("the comment:\n%s", body)
+				}
+			})
+		}
 	}
 	// The check as a script that says yes, and does something to the file of
 	// its answer, or leaves one that cannot be removed.

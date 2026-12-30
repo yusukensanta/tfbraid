@@ -214,6 +214,10 @@ workflow. Move the job that merges into the run that applies after an approval, 
 [merge and land in the same run](github-actions.md#merge-and-land-in-the-same-run) and
 [approve the merge with the comment](github-actions.md#approve-the-merge-with-the-comment)
 have it; until then a person merges, and the workflow to land follows on the push.
+`command: merge` needs `RUNNER_TEMP` to name a directory that the job can write to, on
+every event, as it did before: it keeps what GitHub answers there, and a runner of
+GitHub always sets it. Without one the step merges nothing, and its refusal now names
+`RUNNER_TEMP`.
 
 Upgrading from v0.5.0 or older, with the commands comment and approval of the action, or a
 `github-token` for a job that runs tfbraid: a call to GitHub that gets no answer is now

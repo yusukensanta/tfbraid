@@ -239,11 +239,15 @@ stopped() {
   exit "$1"
 }
 
-# After a comment, the check needs a place for its answer, and so does every
-# question of this script (ask of github.sh). Without one the refusal is said
-# here, and not as an answer of GitHub that is missing.
-if [ "$path" = comment ] && [ ! -d "${RUNNER_TEMP:-}" ]; then
-  refuse approval "this job has no place for the answer of the check of the approval (RUNNER_TEMP)" "See that RUNNER_TEMP names a directory that the job can write to. If the pull request is to be merged all the same, a person merges it."
+# Every question of this script needs a place for its answer (ask of
+# github.sh), and after a comment the check needs one as well. Without a
+# directory that can be written to, the refusal is said here, and not as an
+# answer of GitHub that is missing: none was asked for. The word is the one
+# that each kind of run had for it.
+if [ ! -d "${RUNNER_TEMP:-}" ] || [ ! -w "${RUNNER_TEMP:-}" ]; then
+  [ "$path" != comment ] ||
+    refuse approval "this job has no place for the answer of the check of the approval (RUNNER_TEMP)" "See that RUNNER_TEMP names a directory that the job can write to. If the pull request is to be merged all the same, a person merges it."
+  refuse unreadable "this job has no place for what GitHub answers (RUNNER_TEMP), so it did not ask what the pull request is now" "See that RUNNER_TEMP names a directory that the job can write to. $by_hand."
 fi
 
 # 1. The pull request as it is. Merged already is what this job is for: a
