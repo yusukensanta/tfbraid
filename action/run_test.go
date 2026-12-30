@@ -189,7 +189,7 @@ func (a *action) runIn(dir string) (out string, code int) {
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	if dir == "" && a.clone != "" && a.script == "run.sh" && a.env["INPUT_WORKING_DIRECTORY"] == "." {
+	if dir == "" && a.clone != "" && filepath.Base(a.script) == "run.sh" && a.env["INPUT_WORKING_DIRECTORY"] == "." {
 		dir = a.clone
 	}
 	cmd := exec.Command("bash", script)
