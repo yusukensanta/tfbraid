@@ -1038,3 +1038,64 @@ func TestMergeThatIsStoppedAroundTheCheckMergesNothing(t *testing.T) {
 		})
 	}
 }
+
+// What the job has just started is a copy of the job for a moment, with what
+// the job does when it is told to end. A copy that is told to end in that
+// moment says and writes nothing, and ends no check: the job goes on, and a
+// refusal of the copy would be beside the outputs of the merge. That is so
+// under a bash that does not tell the copy that it is one, where sh is asked,
+// and where sh does not say it either. The copy is made here: it does what a
+// signal has the job do, while the check runs.
+func TestCopyOfAMergeThatIsStoppedWritesNothing(t *testing.T) {
+	const copy = `( stopped 143 ) || true; echo "$?" >"$FAKE/copy-code"`
+	real := "exec " + realSh(t) + ` "$@"`
+	for name, tc := range map[string]struct {
+		// old: bash does not say which process it is, and sh is asked.
+		old bool
+		sh  string
+	}{
+		"": {false, real}, ", under a bash that does not say which process it is": {true, real},
+		", where sh fails": {true, "exit 1"}, ", where sh says no number": {true, "echo no"}, ", where sh says nothing": {true, "exit 0"},
+	} {
+		t.Run("a copy"+name, func(t *testing.T) {
+			t.Parallel()
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			if err := os.WriteFile(filepath.Join(c.fake, "bin", "sh"), []byte("#!/usr/bin/env bash\necho asked >>\"$FAKE/sh-asked\"\n"+tc.sh+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c.putsBefore("merge.sh", `wait "$checking"`, 1, copy)
+			if tc.old {
+				c.saysNotWhichProcess()
+			}
+			c.mustMerge("squash")
+			if (c.read("sh-asked") != "") != tc.old || c.read("copy-code") != "0\n" {
+				t.Errorf("sh was asked %q and the copy ran %q: the test shows nothing", c.read("sh-asked"), c.read("copy-code"))
+			}
+		})
+	}
+	// The job itself is stopped as ever where bash does not say which process
+	// it is and sh does.
+	for sig, want := range map[string]int{"TERM": 143, "INT": 130} {
+		t.Run(sig+", the job, under a bash that does not say which process it is", func(t *testing.T) {
+			t.Parallel()
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			c.writeAnswers()
+			out, code := c.stoppedAt("said=()", 1, sig, oldBash)
+			c.mustBeStopped(out, code, want)
+			if out != approvedLine+stoppedWhileItChecked {
+				t.Errorf("the log:\n%s", out)
+			}
+		})
+	}
+}
+
+// realSh is the sh of the machine, for a stand-in that notes that it was
+// asked and then runs it.
+func realSh(t *testing.T) string {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh is not installed")
+	}
+	return sh
+}

@@ -219,11 +219,29 @@ fi
 # started, before its ID was noted, is ended as well.
 checking=""
 found=""
+# own: whether this is the process of the script itself, as in approval.sh,
+# which has the reasons. bash says which process it is from version 4 on. An
+# older one (macOS has 3.2) does not, and there a program that this process
+# starts is asked for its parent. Where that cannot be had, the code is 2.
+own() {
+  local parent
+  if [ -z "${BASHPID:-}" ]; then
+    parent=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || return 2
+    case $parent in
+      "" | *[![:digit:]]*) return 2 ;;
+    esac
+  fi
+  # With the code said: a return without one, in what a trap runs, gives the
+  # code from before the trap.
+  if [ "${BASHPID:-$parent}" = "$$" ]; then return 0; else return 1; fi
+}
 stopped() {
   trap '' TERM INT
   # A process that the script has just started is a copy of it for a moment.
-  # Told to end in that moment, it ends, and says and removes nothing.
-  [ "${BASHPID:-$$}" = "$$" ] || exit "$1"
+  # Told to end in that moment, it ends, and says and removes nothing: the
+  # script goes on, and a refusal of the copy would be beside what the script
+  # writes. So does a process that cannot tell whether it is the script.
+  own || exit "$1"
   local job until=$((SECONDS + 5))
   for job in $checking $(jobs -p); do
     kill "$job" 2>/dev/null || true

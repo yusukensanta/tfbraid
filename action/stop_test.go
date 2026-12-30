@@ -104,20 +104,28 @@ func (a *action) stoppedIn(file, begins string, nth int, sig string, more ...str
 const oldBash = "STOP_OLD_BASH=1"
 
 // saysNotWhichProcess takes BASHPID from the copy of approval.sh that
-// putsBefore made: the script reads a variable that no bash sets, as it finds
-// none under bash 3.2, which macOS has.
+// putsBefore made, and from the copy of the script of the test where that is
+// another one that asks which process it is (merge.sh): the script reads a
+// variable that no bash sets, as it finds none under bash 3.2, which macOS
+// has.
 func (a *action) saysNotWhichProcess() {
 	a.t.Helper()
-	path := filepath.Join(filepath.Dir(a.script), "approval.sh")
-	text, err := os.ReadFile(path)
-	if err != nil {
-		a.t.Fatal(err)
+	files := []string{"approval.sh"}
+	if name := filepath.Base(a.script); name == "merge.sh" {
+		files = append(files, name)
 	}
-	if !bytes.Contains(text, []byte("BASHPID")) {
-		a.t.Fatal("approval.sh does not read BASHPID any more: the test shows nothing")
-	}
-	if err := os.WriteFile(path, bytes.ReplaceAll(text, []byte("BASHPID"), []byte("BASHPID_OF_NO_BASH")), 0o700); err != nil {
-		a.t.Fatal(err)
+	for _, name := range files {
+		path := filepath.Join(filepath.Dir(a.script), name)
+		text, err := os.ReadFile(path)
+		if err != nil {
+			a.t.Fatal(err)
+		}
+		if !bytes.Contains(text, []byte("BASHPID")) {
+			a.t.Fatalf("%s does not read BASHPID any more: the test shows nothing", name)
+		}
+		if err := os.WriteFile(path, bytes.ReplaceAll(text, []byte("BASHPID"), []byte("BASHPID_OF_NO_BASH")), 0o700); err != nil {
+			a.t.Fatal(err)
+		}
 	}
 }
 
