@@ -117,3 +117,13 @@ if [ "$known" = true ] && matches "$cmd" '^[a-z]+$'; then
     echo "tfbraid: warning: the command $cmd does not use the input $name"
   done
 fi
+
+# The table has one line for an input and knows no condition. One case has
+# one: reconcile records who asked only for what apply-base applies, and
+# without it run.sh passes no actor on, so the input does nothing there. It is
+# said as the others are, and the step goes on. The test of apply-base is the
+# one of run.sh.
+if [ "$cmd" = reconcile ] && [ "${INPUT_APPLY_BASE:-false}" != true ] && given "${INPUT_ACTOR:-}"; then
+  echo "::warning title=tfbraid::the command reconcile does not use the input actor without apply-base, and nothing was done with it: take it out of the step, or set apply-base to \"true\""
+  echo "tfbraid: warning: the command reconcile does not use the input actor without apply-base"
+fi

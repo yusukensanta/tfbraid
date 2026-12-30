@@ -148,6 +148,14 @@ fails. The inputs of `isolate` and `accept-loss` are refused already, with any
 command that they are not for. For reconcile the refusal of `accept-loss` says
 where it is done instead: by hand, at a machine.
 
+One input is used by a command only with another one: `actor` with reconcile
+counts for what `apply-base` applies. Without `apply-base` nothing records who
+asked, and the action warns in the same two places:
+
+```
+tfbraid: warning: the command reconcile does not use the input actor without apply-base
+```
+
 Outputs: `result`, `exit-code`, `digest` (for an approval by a comment, the one that
 was approved), `commit` (for plan and apply, the
 commit that was planned: with `digest`, what an approval names; for approval,
