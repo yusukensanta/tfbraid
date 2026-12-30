@@ -845,14 +845,20 @@ jobs:
       digest: ${{ steps.comment.outputs.digest }}
       approvable: ${{ steps.comment.outputs.approvable }}
     steps:
-      # The pull request, where GitHub names it, and only if its last commit
-      # is the one that was planned. A draft is commented and not offered.
+      # The pull request, where GitHub names it, for a run of a branch of
+      # this repository, and only if its last commit is the one that was
+      # planned. A draft is commented and not offered.
       - id: pr
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
           HEAD: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
+          if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+            echo "the run is not of a branch of this repository: nothing is posted"
+            exit 0
+          fi
           if ! [[ $NUMBER =~ ^[0-9]+$ ]]; then
             echo "the run names no pull request of this repository: nothing is posted"
             exit 0

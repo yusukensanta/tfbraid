@@ -150,6 +150,11 @@ the token for it. Copy the job again. It takes `https://` with the name of a hos
 optional port, and no path: for a server behind a path, or one named by an IPv6 address,
 the job fails and the commit is pushed by hand.
 
+Upgrading from v0.5.0 or older, if you copied the workflow of
+[comment and apply](github-actions.md#comment-and-apply): the step `pr` of its job
+`comment` has one variable and one check more. It posts nothing unless the run that it
+answers is of a branch of this repository. Copy the step again.
+
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
 thing before the release, so a transaction that has landed is the only one that has it
