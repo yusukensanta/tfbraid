@@ -126,7 +126,12 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	rep := txReport("land", opt.plan().now(), tx)
 	switch tx.Status {
 	case registry.Landed:
-		return rep, opt.correct(ctx, reg, tx) // a second run of the same job
+		// A second run of the same job, or a record to put right.
+		refused, err := opt.correct(ctx, &rep, reg, tx)
+		if refused {
+			rep.Result = report.Blocked
+		}
+		return rep, err
 	case registry.Committed, registry.Partial:
 	default:
 		return rep, fmt.Errorf("transaction %s is %s: only a committed or partial transaction can land", tx.ID, tx.Status)
@@ -280,18 +285,27 @@ func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) (string
 // A run in the same checkout as before changes nothing, so a job can be run
 // again. A run that can read no commit changes nothing either. A transaction
 // that the registry has forgotten has no record of its own to correct.
-func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx registry.Tx) error {
+//
+// The transaction has ended, so by default nothing is refused: a person who
+// names a commit with Base gets it recorded. With Checked, the record moves
+// only to a commit that a first landing with Checked would record: one that
+// the clone can tell has the change, and that follows the base commit of the
+// apply (check, doubtOfBase). Else the record stays, and the run is blocked
+// with a finding in rep: a job that names an old or a wrong commit must not
+// open the base branch to plans from before the change (13.1). A repair is
+// not asked, as in a first landing.
+func (opt LandOptions) correct(ctx context.Context, rep *report.Report, reg registry.Registry, tx registry.Tx) (refused bool, err error) {
 	logf := opt.plan().logf
 	if _, listed := reg.Find(tx.ID); !listed {
 		if f := reg.ForgottenBase; f.TxID == tx.ID {
 			logf("transaction %s landed, and the registry has forgotten it: the commit that it recorded, %s, stands for all landings up to it "+
 				"and is not corrected by landing again. If no base commit can contain it, a person removes it with \"tfbraid recover -forget-base\"", tx.ID, f.SHA)
 		}
-		return nil
+		return false, nil
 	}
 	commit, err := opt.landedCommit(ctx, tx)
 	if err != nil || commit == "" || commit == tx.LandedSHA {
-		return err
+		return false, err
 	}
 	if opt.Base == "" && tx.LandedSHA != "" {
 		// Without Base, the record only moves forward, or away from a commit
@@ -301,12 +315,12 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 		// the change would pass again (13.1).
 		rel, err := relate(ctx, opt.Dir, commit, tx.LandedSHA)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if rel == behind {
 			logf("transaction %s keeps commit %s as the one of the base branch that has its change: this checkout is at %s, which is older, "+
 				"or its clone does not have that commit. To record another commit all the same, name it with -base", tx.ID, tx.LandedSHA, commit)
-			return nil
+			return false, nil
 		}
 	}
 	if opt.Base == "" && !opt.Unmerged {
@@ -315,12 +329,23 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 		// there, or none.
 		answer, _, err := opt.mergeOf(ctx, tx, commit)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if answer == mergeAbsent || answer == mergeOlder {
 			logf("transaction %s has landed, and its record stays as it is: this checkout is at %s, which does not have its change. "+
 				"To record that commit all the same, name it with -base", tx.ID, commit)
-			return nil
+			return false, nil
+		}
+	}
+	if opt.Checked && tx.Kind != "repair" {
+		why, err := opt.unchecked(ctx, tx, commit)
+		if err != nil {
+			return false, err
+		}
+		if why != "" {
+			logf("transaction %s has landed, and its record stays as it is: -checked does not record commit %s in its place", tx.ID, commit)
+			rep.Findings = append(rep.Findings, opt.notMoved(ctx, tx, commit, why))
+			return true, nil
 		}
 	}
 	was, changed := tx.LandedSHA, false
@@ -335,14 +360,46 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 		return registry.LandedAt(reg, tx.ID, tx.Epoch, commit)
 	})
 	if err != nil || !changed {
-		return err
+		return false, err
 	}
 	if was == "" {
 		logf("transaction %s had landed without a recorded commit of the base branch: it is now recorded with commit %s", tx.ID, commit)
 	} else {
 		logf("transaction %s had landed with commit %s recorded as that of the base branch: it is now recorded with commit %s", tx.ID, was, commit)
 	}
-	return nil
+	return false, nil
+}
+
+// unchecked says why a landing with Checked would not record commit for tx,
+// in a sentence, or nothing if it would: what check asks of a first landing,
+// for a transaction that has landed already.
+func (opt LandOptions) unchecked(ctx context.Context, tx registry.Tx, commit string) (string, error) {
+	answer, why, err := opt.mergeOf(ctx, tx, commit)
+	if err != nil {
+		return "", fmt.Errorf("look for the change of transaction %s in the base branch: %w", tx.ID, err)
+	}
+	switch answer {
+	case mergeUnknown:
+		return "whether that commit has the change could not be checked: " + why, nil
+	case mergeOlder:
+		return "that commit is older than commit " + shortSHA(tx.BaseSHA) + ", the base that the transaction was applied on.", nil
+	case mergeAbsent:
+		return "that commit does not have the change of the transaction.", nil
+	}
+	doubt, why, err := opt.doubtOfBase(ctx, tx, commit)
+	if err != nil {
+		return "", fmt.Errorf("look whether the commit to record follows the base of transaction %s: %w", tx.ID, err)
+	}
+	switch doubt {
+	case doubtUnknown:
+		return "whether that commit is of the base branch since the apply could not be checked: " + why, nil
+	case doubtApart:
+		return "that commit does not contain commit " + shortSHA(tx.BaseSHA) + ", the commit of the base branch that the transaction was applied on, " +
+			"as the commit of a branch that left the base branch before that.", nil
+	case doubtUndone:
+		return "that commit has the change of transaction " + tx.Reverts + ", which this rollback undid and which the base branch did not have when the rollback ran.", nil
+	}
+	return "", nil
 }
 
 // apart reports whether the checkout has other files than the commit that the

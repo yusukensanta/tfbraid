@@ -1,0 +1,144 @@
+concurrency: tfbraid-rollback-${{ inputs.tx }}
+jobs:
+    apply:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-apply
+        if: ${{ needs.plan.outputs.digest != '' }}
+        needs: plan
+        outputs:
+            revert-commit: ${{ steps.bundle.outputs.commit }}
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+            - run: terraform init
+            - id: rollback
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: origin/main
+                command: rollback
+                digest: ${{ needs.plan.outputs.digest }}
+                tx: ${{ inputs.tx }}
+                wait: 15m
+            - if: ${{ !cancelled() && steps.rollback.outputs.report != '' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                name: tfbraid-rollback
+                path: |
+                    ${{ steps.rollback.outputs.report }}
+                    ${{ steps.rollback.outputs.comment-file }}
+                retention-days: 30
+            - env:
+                COMMIT: ${{ steps.rollback.outputs.revert-commit }}
+              id: bundle
+              if: ${{ steps.rollback.outputs.result == 'ok' && steps.rollback.outputs.revert-commit != '' }}
+              run: |
+                set -euo pipefail
+                [[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+                # The base is the one of the step rollback: base: origin/main.
+                git update-ref refs/tfbraid/revert "$COMMIT"
+                git bundle create "$RUNNER_TEMP/revert.bundle" refs/remotes/origin/main..refs/tfbraid/revert
+                echo "commit=$COMMIT" >>"$GITHUB_OUTPUT"
+            - if: ${{ steps.bundle.outputs.commit != '' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                if-no-files-found: error
+                name: tfbraid-revert
+                path: ${{ runner.temp }}/revert.bundle
+                retention-days: 1
+    plan:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-apply
+        outputs:
+            digest: ${{ steps.plan.outputs.digest }}
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+            - run: terraform init
+            - id: plan
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: origin/main
+                command: rollback
+                tx: ${{ inputs.tx }}
+            - if: ${{ !cancelled() && steps.plan.outputs.report != '' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                name: tfbraid-rollback-plan
+                path: |
+                    ${{ steps.plan.outputs.report }}
+                    ${{ steps.plan.outputs.comment-file }}
+                retention-days: 30
+    push:
+        if: ${{ needs.apply.outputs.revert-commit != '' }}
+        needs: apply
+        permissions:
+            contents: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                name: tfbraid-revert
+                path: ${{ runner.temp }}/tfbraid-revert
+            - env:
+                BASE: main
+                BUNDLE: ${{ runner.temp }}/tfbraid-revert/revert.bundle
+                COMMIT: ${{ needs.apply.outputs.revert-commit }}
+                GH_TOKEN: ${{ github.token }}
+                GIT_TERMINAL_PROMPT: "0"
+                TX: ${{ inputs.tx }}
+              run: |
+                set -euo pipefail
+                refuse() {
+                  echo "::error title=tfbraid::$1, and nothing was pushed"
+                  exit 1
+                }
+                [[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "the job apply gave no whole ID of a commit"
+                [[ $TX =~ ^[0-9A-Za-z]{1,40}$ ]] || refuse "tx is not the ID of a transaction"
+                [ -f "$BUNDLE" ] && [ ! -L "$BUNDLE" ] || refuse "the artifact has no bundle"
+                format=sha1
+                [ "${#COMMIT}" = 40 ] || format=sha256
+                # A repository of this job, with nothing checked out, and the base
+                # branch as origin has it now.
+                repo=$(mktemp -d)
+                git init -q --bare --object-format="$format" "$repo"
+                cd "$repo"
+                git config fetch.fsckObjects true
+                git config credential.helper '!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f'
+                git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+                git fetch -q --no-tags origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" || refuse "the base branch could not be fetched"
+                base=$(git rev-parse --verify -q "refs/remotes/origin/$BASE^{commit}") || refuse "the base branch could not be fetched"
+                # The bundle has one ref, at the commit that the job apply named,
+                # and needs nothing that the base branch lacks.
+                git bundle verify -q "$BUNDLE" || refuse "the bundle is none of this repository"
+                [ "$(git bundle list-heads "$BUNDLE")" = "$COMMIT refs/tfbraid/revert" ] || refuse "the bundle does not have the commit of the rollback, and that alone"
+                git fetch -q --no-tags "$BUNDLE" refs/tfbraid/revert:refs/tfbraid/revert || refuse "the bundle could not be read"
+                [ "$(git rev-parse --verify -q 'refs/tfbraid/revert^{commit}')" = "$COMMIT" ] || refuse "the bundle has another commit"
+                # One commit on top of the base branch, with one parent.
+                [ "$(git rev-list --count "$COMMIT" "^$base")" = 1 ] || refuse "the commit is not one commit on top of the base branch"
+                [ "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2 ] || refuse "the commit does not have one parent"
+                git merge-base --is-ancestor "$COMMIT^1" "$base" || refuse "the parent of the commit is not on the base branch"
+                # Every object that is pushed, as git checks what it receives.
+                printf '%s\n^%s\n' "$COMMIT" "$base" | git pack-objects --revs --stdout -q | git index-pack --strict --stdin >/dev/null ||
+                  refuse "git finds an object of the commit malformed"
+                git push -q origin "$COMMIT:refs/heads/tfbraid-rollback-$TX"
+name: tfbraid rollback
+"on":
+    workflow_dispatch:
+        inputs:
+            tx:
+                description: ID of the transaction to undo, as tfbraid status and the report of its apply show it
+                required: true
+permissions: {}
+run-name: roll back transaction ${{ inputs.tx }}

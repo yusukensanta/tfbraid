@@ -242,6 +242,21 @@ the apply. What to do depends on why:
   nothing can bring it, look whether the base branch has the change, and
   land at a machine with `-unmerged` and without `-checked`
   ([example](../spec/examples/land-not-checked.json)).
+- The message says that the commit "does not contain commit ..., the commit
+  of the base branch that transaction ... was applied on": the landing ran
+  with `-checked`, and `-base` names a commit that is not of the base branch
+  since the apply, such as a branch that left it earlier. Name the base
+  branch, after a fetch.
+- The message says that the change of the other transaction "was merged
+  since": it is a rollback of a change that was not merged, landed with
+  `-checked`, and the base branch got that change after the rollback. Revert
+  it on the base branch and land then; or, if the change is wanted after
+  all, land at a machine without `-checked` and run `tfbraid reconcile`.
+- The message begins "Transaction ... has landed" and says that the record
+  stays as it is: a second landing with `-checked` named another commit
+  than the one that is recorded, and that commit is none that a first
+  landing with `-checked` would record. Nothing changed. A person who knows
+  the commit records it with `-base` and without `-checked`.
 
 `-unmerged` and `-unfinished` are the word of a person about one transaction.
 They land it as it is, and the report has the finding as a note. Do not put

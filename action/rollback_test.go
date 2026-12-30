@@ -5,7 +5,6 @@ package action
 import (
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -921,86 +920,5 @@ func TestRollbackExample(t *testing.T) {
 	}
 	if n := strings.Count(text, "inputs.tx"); n != 4 {
 		t.Errorf("the example reads the input tx %d times, want in the name, in the group, and in the two steps", n)
-	}
-}
-
-// The step that pushes the commit of a rollback is an option of the page, and
-// no part of the example, which may only read the repository. It runs only
-// where the step rollback gave a commit, takes the commit and the transaction
-// as variables and never as text of the script, and pushes that commit to the
-// branch that the report of the rollback names for it, without force. A
-// landing with tx needs the commit in its clone, and the branch brings it.
-func TestRollbackPushStep(t *testing.T) {
-	page := readPage(t, examplesPage)
-	_, section, found := strings.Cut(page, "\n**Option: push the commit of the rollback.**")
-	section, _, _ = strings.Cut(section, "\n## ")
-	_, block, opened := strings.Cut(section, "\n```yaml\n")
-	block, _, closed := strings.Cut(block, "\n```\n")
-	if !found || !opened || !closed {
-		t.Fatalf("%s has no step that pushes the commit of a rollback", examplesPage)
-	}
-	var steps []workflowStep
-	if err := yaml.Unmarshal([]byte(block), &steps); err != nil || len(steps) != 1 {
-		t.Fatalf("the step: %v\n%s", err, block)
-	}
-	step := steps[0]
-	if step.If != "${{ steps.rollback.outputs.revert-commit != '' }}" || step.Uses != "" || step.With != nil || step.ContinueOnError != nil || step.ID != "" {
-		t.Errorf("the step: %+v", step)
-	}
-	if !maps.Equal(step.Env, map[string]string{"COMMIT": "${{ steps.rollback.outputs.revert-commit }}", "TX": "${{ inputs.tx }}"}) {
-		t.Errorf("the step is given %v", step.Env)
-	}
-	if step.Run != `git push origin "$COMMIT:refs/heads/tfbraid-rollback-$TX"` || strings.Contains(step.Run, "${{") || strings.Contains(block, "force") {
-		t.Errorf("the step runs %q", step.Run)
-	}
-	// The step of the example that it follows has that ID, and the example
-	// itself has neither the step nor what it needs.
-	example := exampleText(t, "tfbraid rollback")
-	if handExample(t, "tfbraid rollback").Jobs["apply"].Steps[2].ID != "rollback" || strings.Contains(example, "git push") || strings.Contains(example, "revert-commit") {
-		t.Errorf("the example of the rollback has the step, or no step rollback")
-	}
-	// The page says what the step needs and what that costs, and what the
-	// landing does without it.
-	for _, text := range []string{"`contents: write` in place of `contents: read`", "The price:", "may then write to the repository", "keep the branch until the rollback has landed"} {
-		if !strings.Contains(strings.Join(strings.Fields(section), " "), text) {
-			t.Errorf("%s does not say %q beside the step", examplesPage, text)
-		}
-	}
-
-	// What it does: the commit, which is on no branch, gets to the branch of
-	// origin that tfbraid names for the rollback of that transaction.
-	origin, clone := t.TempDir(), t.TempDir()
-	sh(t, origin, "git init -q --bare -b main .")
-	commit := sh(t, clone, "git clone -q file://"+origin+` . 2>/dev/null; git commit -q --allow-empty -m base; git push -q origin HEAD:refs/heads/main
-git checkout -q --detach; git commit -q --allow-empty -m 'the base branch without the change'; git rev-parse HEAD; git checkout -q main 2>/dev/null || git checkout -q -`)
-	run := func(commit, tx string) (string, error) {
-		cmd := exec.Command("bash", "-ec", step.Run)
-		cmd.Dir = clone
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "COMMIT="+commit, "TX="+tx)
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	if out, err := run(commit, rolledBackTx); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	if got := sh(t, origin, "git rev-parse refs/heads/tfbraid-rollback-"+rolledBackTx); got != commit {
-		t.Errorf("the branch of origin is at %q, want the commit of the rollback, %s", got, commit)
-	}
-	if got, want := sh(t, origin, "git for-each-ref --format='%(refname)'"), "refs/heads/main\nrefs/heads/tfbraid-rollback-"+rolledBackTx; got != want {
-		t.Errorf("origin has %q, want %q", got, want)
-	}
-	// The branch is the one that the binary names: the push of its report,
-	// and the fetch of a landing that was refused.
-	source, err := os.ReadFile(filepath.Join("..", "internal", "tx", "landcheck.go"))
-	if err != nil || !strings.Contains(string(source), `return "tfbraid-rollback-" + reverts`) {
-		t.Errorf("internal/tx/landcheck.go names another branch for the commit of a rollback: %v", err)
-	}
-	// A branch that has another commit is not overwritten.
-	other := sh(t, clone, "git checkout -q --detach origin/main; git commit -q --allow-empty -m another; git rev-parse HEAD")
-	if out, err := run(other, rolledBackTx); err == nil {
-		t.Errorf("a branch with another commit was overwritten:\n%s", out)
-	}
-	if got := sh(t, origin, "git rev-parse refs/heads/tfbraid-rollback-"+rolledBackTx); got != commit {
-		t.Errorf("after a second push the branch is at %q", got)
 	}
 }

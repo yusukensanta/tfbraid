@@ -393,6 +393,23 @@ case $cmd in
       # base branch of now: the commit to record is named, and fetched.
       [ -n "$INPUT_BASE" ] ||
         fail "set base: a landing with tx records the base branch as origin has it now, as origin/main"
+      # And it is named as a branch of origin. tfbraid checks that the commit
+      # has the change of the rollback and follows the commit that the
+      # rollback ran on, and the commit of the rollback itself does both
+      # before the base branch has it: which branch is the base branch, only
+      # the workflow says. So no ID of a commit, which names any commit of the
+      # repository, and not the branch that the commit of a rollback is
+      # pushed to for its pull request.
+      case $INPUT_BASE in
+        origin/?*) land_branch=${INPUT_BASE#origin/} ;;
+        remotes/origin/?*) land_branch=${INPUT_BASE#remotes/origin/} ;;
+        refs/remotes/origin/?*) land_branch=${INPUT_BASE#refs/remotes/origin/} ;;
+        *) fail "with tx, base is the base branch in the form origin/NAME, as origin/main, and nothing was landed: the ID of a commit, or another name, can be a commit that is not of the base branch, as the commit of the rollback before it is merged. Write the branch into the workflow, and take it from no input of the run" ;;
+      esac
+      git check-ref-format "refs/heads/$land_branch" 2>/dev/null ||
+        fail "with tx, base is the base branch in the form origin/NAME, as origin/main, and nothing was landed: the name is none that a branch can have"
+      [[ $land_branch != tfbraid-rollback-* ]] ||
+        fail "with tx, base is the base branch, and nothing was landed: a branch that is called tfbraid-rollback-... has the commit of a rollback for its pull request, and that commit is not on the base branch before the pull request is merged. Write the base branch into the workflow, as origin/main, and take it from no input of the run"
       # In a shallow clone tfbraid cannot tell whether the base branch has
       # the commit of the rollback, and would refuse the landing: this says
       # what to change before anything is started.
@@ -407,6 +424,9 @@ case $cmd in
       [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
       add_actor
       base_for "$INPUT_BASE" must
+      # base_for read the name as this part did, or nothing is landed.
+      [ "$base_arg" = "refs/remotes/origin/$land_branch" ] ||
+        fail "with tx, base is the base branch in the form origin/NAME, as origin/main, and nothing was landed"
       # A landing that tfbraid cannot check is refused, and not done with a
       # note: nobody reads the note before the reservation is gone. What the
       # clone can lack for a rollback of a merged change is the commit that

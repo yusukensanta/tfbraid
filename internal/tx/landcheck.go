@@ -46,7 +46,8 @@ const maxMergeSearch = 500
 // recorded has its change (DESIGN.md 13.7, "Landing"). It adds what it found
 // to the report, and refuses the landing unless the options say that the
 // person knows. What cannot be told refuses nothing, unless Checked asks for
-// that (notChecked).
+// that (notChecked). Checked asks two things more of a commit that has the
+// change (doubtOfBase).
 //
 // A repair of reconcile applied a commit of the base branch: there is no merge
 // to look for. It has no retry either. What it left is found by the next
@@ -61,6 +62,19 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 	answer, why, err := opt.mergeOf(ctx, tx, commit)
 	if err != nil {
 		return false, fmt.Errorf("look for the change of transaction %s in the base branch: %w", tx.ID, err)
+	}
+	if opt.Checked && (answer == mergeFound || answer == mergeDropped) {
+		// What the merge alone does not say: that the commit is of the base
+		// branch since the apply, and for a rollback of a change that was not
+		// merged, that the change did not get there since.
+		doubt, why, err := opt.doubtOfBase(ctx, tx, commit)
+		if err != nil {
+			return false, fmt.Errorf("look whether the commit to record follows the base of transaction %s: %w", tx.ID, err)
+		}
+		if f := opt.doubted(ctx, tx, commit, doubt, why); f != nil {
+			rep.Findings = append(rep.Findings, *f)
+			return true, nil
+		}
 	}
 	if answer == mergeFound || answer == mergeDropped || opt.Unmerged {
 		// Before what else is said, since that is about a landing that goes on.
@@ -292,6 +306,200 @@ func (opt LandOptions) notChecked(ctx context.Context, tx registry.Tx, commit, w
 	return f
 }
 
+// baseDoubt is what Checked finds wrong with a commit that has the change of
+// a transaction (doubtOfBase).
+type baseDoubt int
+
+const (
+	doubtNone baseDoubt = iota
+	// doubtUnknown: the clone cannot tell whether the commit follows the base
+	// commit of the apply.
+	doubtUnknown
+	// doubtApart: the commit does not contain the base commit of the apply.
+	doubtApart
+	// doubtUndone: the transaction is a rollback that applied the base
+	// branch as it was, and the commit has the change that it undid.
+	doubtUndone
+)
+
+// doubtOfBase asks, for a landing with Checked, what mergeOf does not: whether
+// a commit that has the change of tx can be the base branch after the merge.
+// Which branch is the base branch, the clone does not say, and nothing here
+// reads the name of one. Two things can be told from the commits.
+//
+// The commit must contain the base commit that the transaction recorded,
+// which is a commit of the base branch: every commit of that branch since the
+// apply does. A branch that left the base branch before that commit does
+// not, and mergeOf says nothing true about it. That merging the head changes
+// no file there can mean that the branch never had what the change removes:
+// the commit that a rollback applied, which takes a change out, merges into a
+// branch from before that change without a difference. Where the clone does
+// not have the base commit, or its history is cut, this cannot be told.
+//
+// This does not refuse the head commit of the transaction itself, or the
+// branch that it was pushed to: after a fast-forward that commit is the base
+// branch, and it follows the base commit either way. Who lands for a job
+// names the base branch, and the action takes no other name for it
+// (DESIGN.md 13.11).
+//
+// A rollback whose head is its base applied the base branch as it was: the
+// change that it undid was not merged. If the commit to record has that
+// change, it was merged since, and a plan from the base branch would write it
+// again: the rollback is not what the base branch says. The question is the
+// one that a rollback asks (revertTarget): whether taking the change out of
+// the commit gives other files. It counts only where the same question says
+// no for the base commit of the rollback, so that what the commit has came
+// after it. A clone without the commits of that change cannot tell, and then
+// nothing is refused: the pull request of a change that was rolled back is
+// closed before its rollback lands, and that is for people to see to.
+func (opt LandOptions) doubtOfBase(ctx context.Context, tx registry.Tx, commit string) (doubt baseDoubt, why string, err error) {
+	repo := opt.Dir
+	if !fullSHA(tx.BaseSHA) {
+		return doubtUnknown, "the transaction does not say which commit of the base branch it was applied on, so nothing says whether the commit to record follows it.", nil
+	}
+	if code, err := gitStatus(ctx, repo, "cat-file", "-e", tx.BaseSHA+"^{commit}"); err != nil {
+		return doubtUnknown, "", err
+	} else if code != 0 {
+		return doubtUnknown, "this clone does not have the commit " + tx.BaseSHA + " of the base branch that the transaction was applied on, " +
+			"so it cannot tell whether the commit to record follows it. Fetch the base branch.", nil
+	}
+	switch code, err := gitStatus(ctx, repo, "merge-base", "--is-ancestor", tx.BaseSHA, commit); {
+	case err != nil:
+		return doubtUnknown, "", err
+	case code == 1:
+		if shallow, _ := git(ctx, repo, "rev-parse", "--is-shallow-repository"); shallow != "false" {
+			return doubtUnknown, "the history that would show whether the commit to record follows the base commit of the apply is not in this clone. " +
+				"This clone is shallow. Fetch its history, with \"git fetch --unshallow\", or with fetch-depth: 0 for actions/checkout.", nil
+		}
+		return doubtApart, "", nil
+	case code != 0:
+		return doubtUnknown, "git could not compare the commit to record with the base commit of the apply.", nil
+	}
+	if tx.Kind != "rollback" || tx.Reverts == "" || tx.HeadSHA != tx.BaseSHA {
+		return doubtNone, "", nil
+	}
+	has, told, err := opt.hasUndone(ctx, tx, commit)
+	if err != nil {
+		return doubtUnknown, "", err
+	}
+	if !told {
+		opt.plan().logf("could not check whether commit %s has the change of transaction %s, which the rollback %s undid: this clone lacks the commits of that change, or git gives no plain answer for them. "+
+			"The landing is not refused for this: close the pull request of that change before its rollback lands", commit, tx.Reverts, tx.ID)
+	}
+	if has {
+		return doubtUndone, "", nil
+	}
+	return doubtNone, "", nil
+}
+
+// hasUndone reports whether commit has the change of the transaction that
+// the rollback tx undid, and the base commit of the rollback does not. told
+// is false where the clone or the coordinator lacks what an answer needs, or
+// where the answer for one of the two commits is not a plain one.
+func (opt LandOptions) hasUndone(ctx context.Context, tx registry.Tx, commit string) (has, told bool, err error) {
+	repo := opt.Dir
+	reg, _, err := opt.Coordinator.Load(ctx)
+	if err != nil {
+		return false, false, fmt.Errorf("read the coordinator: %w", err)
+	}
+	undone, err := findAnywhere(ctx, opt.Coordinator, reg, tx.Reverts)
+	if err == nil {
+		undone, err = changeOf(ctx, opt.Coordinator, repo, undone)
+	}
+	if err != nil || !fullSHA(undone.BaseSHA) || !fullSHA(undone.HeadSHA) {
+		return false, false, ctx.Err()
+	}
+	// What it applied as a commit on its base, as revertTarget makes it: the
+	// change is from that base to this commit, whatever the history is.
+	applied, err := mergedTree(ctx, repo, undone.BaseSHA, undone.HeadSHA)
+	if err == nil {
+		applied, err = objects{repo: repo, date: "@0 +0000"}.commit(ctx, applied, "tfbraid: the configuration that transaction "+undone.ID+" applied", undone.BaseSHA)
+	}
+	if err != nil {
+		return false, false, ctx.Err()
+	}
+	// takenOut: 1 if the commit without the change has other files, 0 if it
+	// has the same, and -1 where git gives no plain answer, as for a conflict.
+	takenOut := func(from string) int {
+		without, conflicts, err := mergeOnto(ctx, repo, from, applied, undone.BaseSHA)
+		if err != nil || len(conflicts) > 0 {
+			return -1
+		}
+		tree, err := git(ctx, repo, "rev-parse", "--verify", from+"^{tree}")
+		switch {
+		case err != nil:
+			return -1
+		case tree == without:
+			return 0
+		}
+		return 1
+	}
+	before, now := takenOut(tx.BaseSHA), takenOut(commit)
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
+	if before != 0 || now < 0 {
+		return false, false, nil
+	}
+	return now == 1, true, nil
+}
+
+// doubted is the finding of a landing that Checked refuses for what
+// doubtOfBase found, or nil.
+func (opt LandOptions) doubted(ctx context.Context, tx registry.Tx, commit string, doubt baseDoubt, why string) *report.Finding {
+	var f report.Finding
+	switch doubt {
+	case doubtNone:
+		return nil
+	case doubtUnknown:
+		opt.plan().logf("could not check that commit %s is of the base branch since the apply of transaction %s, and -checked lands only what was checked: %s", commit, tx.ID, why)
+		f = opt.notChecked(ctx, tx, commit, why)
+	case doubtApart:
+		opt.plan().logf("commit %s does not contain commit %s, the base that transaction %s was applied on: -checked does not record it", commit, tx.BaseSHA, tx.ID)
+		fetch := report.Action{Action: "fetch"}
+		if remote, branch := trackedBranch(ctx, opt.Dir, opt.Base); opt.Base != "" && remote != "" {
+			fetch.Command = fetchCommand(remote, branch)
+		}
+		f = report.Finding{Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{fetch, {Action: "ask_human"}}}
+		f.Message = fmt.Sprintf("Commit %.12s, which this landing would record, does not contain commit %s, the commit of the base branch that transaction %s was applied on: "+
+			"it is no commit of the base branch since the apply, as the commit of a branch that left the base branch before that. "+
+			"That merging the change there changes no file proves nothing: a change that only takes something out changes nothing where it never was. "+
+			"Nothing was landed, and the transaction keeps its reservation: -checked records only a commit that follows the base commit of the apply. "+
+			"Name the base branch with -base, after a fetch. If the history of the base branch was written anew since the apply, a person looks whether it has the change, "+
+			"and lands at a machine without -checked.", commit, shortSHA(tx.BaseSHA), tx.ID)
+	case doubtUndone:
+		opt.plan().logf("commit %s has the change of transaction %s, which the rollback %s undid: -checked does not land it", commit, tx.Reverts, tx.ID)
+		f = report.Finding{Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{{Action: "ask_human"}}}
+		f.Message = fmt.Sprintf("Transaction %s is a rollback of transaction %s, whose change the base branch did not have when the rollback ran, "+
+			"and commit %.12s, which this landing would record, has that change: it was merged since. A plan from the base branch would write again what the rollback undid. "+
+			"Nothing was landed, and the rollback keeps its reservation. Take the change out of the base branch, with a pull request that reverts it, "+
+			"and land then. Or, if the change is wanted after all, a person lands the rollback at a machine without -checked, and \"tfbraid reconcile\" then shows what the base branch wants applied.",
+			tx.ID, tx.Reverts, commit)
+	}
+	return &f
+}
+
+// notMoved is the finding of a second landing with Checked that would record
+// another commit for a transaction that has landed, and for which the clone
+// does not say what a first landing with Checked asks (correct).
+func (opt LandOptions) notMoved(ctx context.Context, tx registry.Tx, commit, why string) report.Finding {
+	fetch := report.Action{Action: "fetch"}
+	if remote, branch := trackedBranch(ctx, opt.Dir, opt.Base); opt.Base != "" && remote != "" {
+		fetch.Command = fetchCommand(remote, branch)
+	}
+	recorded := "no commit"
+	if tx.LandedSHA != "" {
+		recorded = "commit " + shortSHA(tx.LandedSHA)
+	}
+	return report.Finding{
+		Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{fetch, {Action: "ask_human"}},
+		Message: fmt.Sprintf("Transaction %s has landed, with %s recorded as the one of the base branch that has its change, and this run would record commit %.12s in its place: %s "+
+			"The record stays as it is: -checked moves it only to a commit that a first landing with -checked would record. "+
+			"Fetch the base branch and name it with -base. Or a person who knows the commit records it at a machine, with -base and without -checked.",
+			tx.ID, recorded, commit, why),
+	}
+}
+
 // canRollBack reports whether "tfbraid rollback" has a change of the
 // transaction to take out, so that a message can offer it (changeOf).
 func (opt LandOptions) canRollBack(ctx context.Context, tx registry.Tx) bool {
@@ -332,6 +540,15 @@ func (opt LandOptions) mergeOf(ctx context.Context, tx registry.Tx, commit strin
 	} else if code != 0 {
 		why = "this clone does not have the commit " + head + " that was applied, as when the branch of a pull request is deleted after a squash. " +
 			"Fetch it before the landing, with \"git fetch origin " + head + "\" or, on GitHub, the ref refs/pull/<number>/head."
+		// A rollback has no pull request. Its commit is on the branch that
+		// pushRevert names, or it is a commit of the base branch.
+		if tx.Kind == "rollback" && tx.Reverts != "" && tx.HeadSHA != tx.BaseSHA {
+			why = "this clone does not have the commit " + head + " that was applied, and no branch that it has brought it. " +
+				"The push of the report of the rollback puts it on the branch " + revertBranch(tx.Reverts) + " of origin: fetch that branch before the landing."
+		} else if tx.Kind == "rollback" {
+			why = "this clone does not have the commit " + head + " that was applied, which is the commit of the base branch that the rollback ran on. " +
+				"Fetch the base branch before the landing."
+		}
 		if shallow != "false" {
 			why += " " + deepen
 		}

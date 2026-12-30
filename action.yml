@@ -48,7 +48,9 @@ inputs:
       only that form or the whole ID of a commit. Any other name is passed on unfetched. For reconcile, the commit whose configuration is
       compared, which defaults to HEAD. For land, the commit to record as the one of the base
       branch that has the change, which defaults to HEAD: set it where the checkout of the job
-      is not the base branch; with tx it is required. For approval it is required: the branch that
+      is not the base branch; with tx it is required, only as origin/NAME, written in the
+      workflow and taken from no input of the run, and not a branch whose name begins with
+      tfbraid-rollback-. For approval it is required: the branch that
       pull requests are applied for, such as main or origin/main; for merge as well. For recover,
       the base branch, whose settings and backend recover then goes by, and which defaults to
       HEAD: it is fetched first, and only origin/NAME or the whole ID of a commit is taken. For
@@ -269,7 +271,9 @@ outputs:
     description: >-
       For rollback, the commit that the rollback applies where the base branch has the change:
       the base branch without it, by its full ID. It is in the clone of the job and on no branch.
-      Empty where the rollback applies the base branch as it is.
+      Empty where the rollback applies the base branch as it is. A run that only plans and a run
+      that was refused have it as well, for a commit that nothing applied: use it only where
+      result is ok.
     value: ${{ steps.run.outputs.revert-commit }}
   transaction:
     description: ID of the transaction. For rollback, that of the rollback itself, which is a transaction of its own.

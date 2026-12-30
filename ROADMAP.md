@@ -216,8 +216,10 @@ Less to set up and less to wait for in CI.
       digest of that plan, and lands by its ID (`command: land` with `tx`).
       A landing that the clone cannot check is refused: a rollback of a
       merged change lands from the action only where the commit of the
-      rollback was pushed to a branch of origin, which is a step that the
-      example offers and does not have, and otherwise at a machine.
+      rollback was pushed to a branch of origin, which is a job that the
+      example offers and does not have, and otherwise at a machine. Neither
+      the workflow that lands a rollback nor the job that pushes its commit
+      has run on GitHub: both were tested with a repository on disk.
       By design, people bring the revert commit of a change that was merged
       to the base branch, with a pull request, before the rollback lands
 - [x] A warning for an input that a command of the action does not use ([#222](https://github.com/yusukensanta/tfbraid/issues/222))

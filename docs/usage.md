@@ -205,7 +205,13 @@ branch ──plan──▶ review ──apply──▶ merge ──land
      cannot tell, `land` goes on and says so. With `-checked` it refuses that
      landing as well, with the same code: that is for a job that nobody
      watches, and the action passes it where it lands a rollback by its ID.
-     `-checked` and `-unmerged` together are an error.
+     `-checked` also records only a commit that follows the base commit of
+     the apply, so not a branch from before the change; it does not land a
+     rollback of a change that was not merged on a commit that has that
+     change by now, where the clone can see it; and it moves the record of a
+     transaction that has landed only to a commit that it would land on.
+     Which branch is the base branch it takes at your word, as `land` always
+     does. `-checked` and `-unmerged` together are an error.
 
    `-skip-outputs` releases without bringing outputs up to date, and does not
    run the engine. It is for the case that this step fails: `land` then ends

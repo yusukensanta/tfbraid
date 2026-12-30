@@ -18,14 +18,18 @@ import (
 const landedTx = theRollback
 
 // newLandByTx is a landing by the ID of a transaction: a person starts it,
-// names the transaction and the base, and no pull request. The base is the
-// whole ID of a commit, since the clone of these tests has no origin.
+// names the transaction and the base, and no pull request. The base is a
+// branch of origin, which the clone of the test gets for it: a landing with
+// tx takes no other form.
 func newLandByTx(t *testing.T) *action {
 	t.Helper()
 	a := newAction(t, "land")
+	origin := t.TempDir()
+	sh(t, origin, "git init -q -b main . && git commit -q --allow-empty -m one")
+	sh(t, a.dir, "git remote add origin file://"+origin)
 	a.stub(0)
 	a.report(`{"schema_version": "1", "command": "land", "result": "ok", "transaction": {"id": "` + landedTx + `", "kind": "rollback", "status": "LANDED"}}`)
-	a.env["GITHUB_EVENT_NAME"], a.env["INPUT_TX"], a.env["INPUT_PR"], a.env["INPUT_BASE"] = "workflow_dispatch", landedTx, "", approvedCommit
+	a.env["GITHUB_EVENT_NAME"], a.env["INPUT_TX"], a.env["INPUT_PR"], a.env["INPUT_BASE"] = "workflow_dispatch", landedTx, "", "origin/main"
 	a.env["INPUT_UNFINISHED"], a.env["INPUT_UNMERGED"] = "false", "false"
 	return a
 }
@@ -45,7 +49,7 @@ func TestRunLandByTransaction(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	want := []string{
-		"land", "-coordinator", "s3://bucket/prefix", "-dir", a.dir, "-actor", "human:someone", "-checked", "-base", approvedCommit, landedTx,
+		"land", "-coordinator", "s3://bucket/prefix", "-dir", a.dir, "-actor", "human:someone", "-checked", "-base", "refs/remotes/origin/main", landedTx,
 		"-json", "-markdown", filepath.Join(a.fake, "tfbraid-land-comment.md"),
 	}
 	if got := a.arguments(); !slices.Equal(got, want) {
@@ -100,7 +104,7 @@ func TestRunLandByTransactionPassesNothingElse(t *testing.T) {
 	a.env["INPUT_ACTOR"], a.env["INPUT_ENGINE"], a.env["PR_NUMBER"], a.env["PR_HEAD_SHA"] = "agent:lander", "/opt/tofu", "7", approvedCommit
 	out, code := a.run()
 	want := []string{
-		"land", "-coordinator", "true", "-dir", a.dir, "-engine", "/opt/tofu", "-skip-outputs", "-actor", "agent:lander", "-checked", "-base", approvedCommit, landedTx,
+		"land", "-coordinator", "true", "-dir", a.dir, "-engine", "/opt/tofu", "-skip-outputs", "-actor", "agent:lander", "-checked", "-base", "refs/remotes/origin/main", landedTx,
 		"-json", "-markdown", filepath.Join(a.fake, "tfbraid-land-comment.md"),
 	}
 	if got := a.arguments(); code != 0 || !slices.Equal(got, want) {
@@ -289,29 +293,49 @@ func TestRunLandByTransactionTakesOnlyTheIDOfATransaction(t *testing.T) {
 }
 
 // The run is of no push, so the commit that the landing records is named:
-// the branch of origin, which is fetched, or the whole ID of a commit, and
-// nothing that may be old. Without base there is no landing.
+// the base branch as a branch of origin, which is fetched, and nothing that
+// may be old. Without base there is no landing. And nothing that can be
+// another commit than one of the base branch: not the ID of a commit, which a
+// landing with pr takes, and not the branch that the commit of a rollback is
+// pushed to. tfbraid cannot tell that commit from the base branch after a
+// fast-forward (internal/tx, TestLandWithCheckedTakesTheBaseBranchAtItsWord).
 func TestRunLandByTransactionTakesTheBaseBranchAsItIsNow(t *testing.T) {
 	remote := t.TempDir()
-	sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one")
+	sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one && git branch tfbraid-rollback-"+rolledBackTx)
 	const cannot = "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
-	const notForm = "base is not a branch of origin in the form origin/NAME, and not the whole ID of a commit. A landing records the commit of the base branch as origin has it now"
+	const notForm = "with tx, base is the base branch in the form origin/NAME, as origin/main, and nothing was landed: the ID of a commit, or another name, can be a commit that is not of the base branch"
+	const notName = "with tx, base is the base branch in the form origin/NAME, as origin/main, and nothing was landed: the name is none that a branch can have"
+	const ofRollback = "with tx, base is the base branch, and nothing was landed: a branch that is called tfbraid-rollback-... has the commit of a rollback for its pull request"
 	const none = "set base: a landing with tx records the base branch as origin has it now, as origin/main"
 	for name, tt := range map[string]struct {
 		base, before string
 		want         string // what tfbraid is given, or what is said for a refusal
 		fetched      bool
 	}{
-		"none":                   {"", "", none, false},
-		"the branch of origin":   {"origin/main", "", "refs/remotes/origin/main", true},
-		"the whole name":         {"refs/remotes/origin/main", "", "refs/remotes/origin/main", true},
-		"the whole ID":           {"<ID>", "", "<ID>", false},
-		"the bare name":          {"main", "", notForm, false},
-		"a commit before it":     {"origin/main~1", "", notForm, false},
-		"HEAD":                   {"HEAD", "", notForm, false},
-		"a part of an ID":        {"0123456", "", notForm, false},
-		"an origin out of reach": {"origin/main", "git remote set-url origin /nowhere", cannot, false},
-		"origin/HEAD":            {"origin/HEAD", "", cannot, false},
+		"none":                          {"", "", none, false},
+		"the branch of origin":          {"origin/main", "", "refs/remotes/origin/main", true},
+		"the whole name":                {"refs/remotes/origin/main", "", "refs/remotes/origin/main", true},
+		"the name with remotes":         {"remotes/origin/main", "", "refs/remotes/origin/main", true},
+		"the whole ID":                  {"<ID>", "", notForm, false},
+		"the whole ID, 64":              {strings.Repeat("a", 64), "", notForm, false},
+		"the bare name":                 {"main", "", notForm, false},
+		"a local branch":                {"refs/heads/main", "", notForm, false},
+		"a tag":                         {"refs/tags/v1", "", notForm, false},
+		"another remote":                {"upstream/main", "", notForm, false},
+		"an option":                     {"-unmerged", "", notForm, false},
+		"origin alone":                  {"origin/", "", notForm, false},
+		"a commit before it":            {"origin/main~1", "", notName, false},
+		"a commit by its parent":        {"origin/main^{commit}", "", notName, false},
+		"two lines":                     {"origin/main\n-unmerged", "", notName, false},
+		"the branch of a rollback":      {"origin/tfbraid-rollback-" + rolledBackTx, "", ofRollback, false},
+		"that branch, the whole name":   {"refs/remotes/origin/tfbraid-rollback-" + rolledBackTx, "", ofRollback, false},
+		"that branch, with remotes":     {"remotes/origin/tfbraid-rollback-" + rolledBackTx, "", ofRollback, false},
+		"a branch of that kind, no ID":  {"origin/tfbraid-rollback-", "", ofRollback, false},
+		"a branch of that kind, a path": {"origin/tfbraid-rollback-x/y", "", ofRollback, false},
+		"HEAD":                          {"HEAD", "", notForm, false},
+		"a part of an ID":               {"0123456", "", notForm, false},
+		"an origin out of reach":        {"origin/main", "git remote set-url origin /nowhere", cannot, false},
+		"origin/HEAD":                   {"origin/HEAD", "", cannot, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newLandByTx(t)
