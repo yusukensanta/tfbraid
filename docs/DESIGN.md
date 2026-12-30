@@ -3040,8 +3040,8 @@ calls during plan. It widens R with objects read by data sources and refresh.
 write call to a real ID and compares it with the reservation:
 - `observe` (default when the proxy is on): record, and report calls that were
   not predicted as UNPREDICTED_CALL. These become policy-file fixes. The
-  schema of the report has the code already, reserved: nothing emits it until
-  the proxy is built.
+  code comes into the schema of the report with the proxy: no report has it
+  today, and the schema does not name it.
 - `enforce`: also refuse a call to an ID reserved by another transaction, before
   it is forwarded. The apply then ends PARTIAL.
 
