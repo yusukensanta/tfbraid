@@ -74,7 +74,7 @@ func reboundBy(ctx context.Context, c coord.Coordinator, id string) ([]string, e
 	return out, nil
 }
 
-// fetchedDigest is the keyed digest of what init fetched (fetched), as the
+// fetchedDigest is the keyed digest of what init fetched (fetchedBy), as the
 // plan digest covers it and as the journal records it. Keyed like the
 // values: the source of a module can hold a token.
 func fetchedDigest(key []byte, fetched string) string {

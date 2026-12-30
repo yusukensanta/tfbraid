@@ -488,7 +488,7 @@ func (c creations) unknownTo(ours []byte, before map[string]string, applyErr err
 //   - a change of any kind that began and has no end, a creation, an update,
 //     or a delete: an engine that ends by itself ends what it began;
 //   - an output that was cut, or a process that a signal ended, or an engine
-//     that failed without saying why (engine.EndedByItself). The last is the
+//     that failed without saying why (engine.Stopped). The last is the
 //     only one that shows an engine which was killed with nothing under way,
 //     after the last end that it reported, when it ran behind a wrapper or
 //     on a system that does not tell how a process ended. The same function

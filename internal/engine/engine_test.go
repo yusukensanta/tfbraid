@@ -770,3 +770,7 @@ func TestEventsAfterAnInterruptOfTfbraid(t *testing.T) {
 		t.Errorf("%s: %v", got, err)
 	}
 }
+
+// EndedByItself reports whether a command that returned err ran to its end:
+// nothing shows that it was stopped.
+func EndedByItself(err error) bool { return Stopped(err) == "" }

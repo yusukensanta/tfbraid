@@ -87,8 +87,10 @@ func Unanswered(err error) (addresses []string, all bool) {
 	return addresses, all
 }
 
-// EndedByItself reports whether a command that returned err ran to its end:
-// it succeeded, or it failed and said why. An engine that fails prints the
+// Stopped says what shows that a command that returned err did not run to its
+// end, in words for a log, or returns "" if nothing does: it succeeded, or it
+// failed and said why. The words are tfbraid's own, and hold nothing that the
+// engine printed. An engine that fails prints the
 // errors that made it fail at its very end, after it has finished what was
 // under way and written its state; Terraform 1.6.6 and 1.17.3 and OpenTofu
 // 1.13.11 do, and the state had the object of a failed creation whenever the
@@ -105,12 +107,6 @@ func Unanswered(err error) (addresses []string, all bool) {
 // The third holds on every system, and for an engine that runs behind a
 // wrapper, whose own end hides how the engine ended. An error that is not of
 // a command of the engine says nothing about one, and counts as not ended.
-func EndedByItself(err error) bool { return Stopped(err) == "" }
-
-// Stopped says which of these shows that a command that returned err did not
-// run to its end, in words for a log, or returns "" if none does
-// (EndedByItself). The words are tfbraid's own, and hold nothing that the
-// engine printed.
 func Stopped(err error) string {
 	var failed *Error
 	switch {

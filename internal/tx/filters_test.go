@@ -1437,3 +1437,8 @@ func TestDigestWithoutConversionsIsThatOfBefore(t *testing.T) {
 		t.Errorf("nothing is converted: %+v, %q, %v", c, ends, err)
 	}
 }
+
+// extract is extractTree for a checkout with all submodules.
+func extract(ctx context.Context, repo, tree, dest string) error {
+	return extractTree(ctx, repo, tree, dest, parts{submodules: true})
+}

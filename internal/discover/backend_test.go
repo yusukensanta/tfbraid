@@ -191,3 +191,8 @@ func TestUnsupportedInJSON(t *testing.T) {
 		}
 	}
 }
+
+// Backends is BackendsIn for a directory that is its own work tree.
+func Backends(repo, root string, tofu bool) ([]Backend, error) {
+	return BackendsIn(repo, root, tofu, WorkTree{Repo: repo})
+}
