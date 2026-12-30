@@ -169,8 +169,10 @@ most_end=8192
 # and nobody can tell here what is open at the cut. Then the end is left out,
 # and the note says so: it could be shown as code, or not at all. So it is
 # where the end does not stand by itself, as one that begins inside a block
-# of code and has the mark that closes it. The beginning stays, with the line
-# that an approver copies.
+# of code and has the mark that closes it, and where the end is inside a
+# block in the whole text: what was shown as code, or not shown, before the
+# cut is never shown as text of the report after it. The beginning stays, with
+# the line that an approver copies.
 fitted() {
   local where="the summary of the run"
   if matches "${GITHUB_SERVER_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' && matches "${GITHUB_REPOSITORY:-}" '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' &&
@@ -255,6 +257,12 @@ fitted() {
       # leaves nothing open and has nothing that cannot be told. An end that
       # begins inside a block of code has the mark that closes the block, and
       # below the note that mark would open one.
+      #
+      # And only if that line is outside of every block in the whole text,
+      # followed from its first line: a line inside a block of code is shown
+      # as code, and anyone can have put it there, with marks behind it that
+      # make it stand by itself. Without the middle it would be shown as the
+      # end of the report, with a digest and a command to copy.
       from = 0
       for (i = NR; i >= 1; i--) if (line[i] ~ /^Transaction `[^`]*` is `[^`]*`\. Plan digest: `/) { from = i; break }
       end = NR + 1
@@ -262,9 +270,12 @@ fitted() {
       left = 0
       if (from) {
         fresh()
+        for (i = 1; i < from; i++) follow(line[i])
+        inside = !closed()
+        fresh()
         for (i = from; i <= NR; i++) { kept += size[i]; follow(line[i]) }
         if (kept > most_end) kept = 0
-        else if (!closed()) { kept = 0; left = 1 }
+        else if (inside || !closed()) { kept = 0; left = 1 }
         else end = from
       }
       short = ENVIRON["NOTE"] ")"

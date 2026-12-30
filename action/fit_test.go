@@ -222,6 +222,13 @@ func TestCommentIsCountedWithoutAwkAsWell(t *testing.T) {
 // A cut inside a block of code or a <details> would make the note, and the
 // end of the report, a part of it: what is open is closed first. A block ends
 // only with as many marks as it began with.
+//
+// The end follows where the block ends before it. Where the block is never
+// closed, the end was inside of it in the whole text: shown as code, or not
+// shown. It is left out then, and the note says so: the cut must not turn
+// what was inside a block into the end of the report (the next test but two
+// has why). The words of the workflow, with the line that an approver copies,
+// are whole in every case, which cutBelowTheLine says.
 func TestCommentClosesWhatTheCutLeavesOpen(t *testing.T) {
 	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	for name, c := range map[string]struct{ opens, closes string }{
@@ -235,17 +242,20 @@ func TestCommentClosesWhatTheCutLeavesOpen(t *testing.T) {
 		"marks inside of a line":     {"x ``` x\n", ""},
 		"four spaces, which is text": {"\n    ```\n\n", ""},
 	} {
+		// Open at the cut, and closed before the end: the end follows.
 		t.Run(name, func(t *testing.T) {
-			whole := "### tfbraid plan: ok\n" + c.opens + lines + endOfPlan
-			a := newAction(t, "plan")
-			a.env["INPUT_WORKING_DIRECTORY"] = "."
-			a.writes(whole)
-			if out, code := a.run(); code != 0 {
-				t.Fatalf("exit %d\n%s", code, out)
+			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+c.opens+lines+c.closes+endOfPlan)
+			if want := "x\n" + c.closes + endFollows + endOfPlan; !strings.HasSuffix(body, want) {
+				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 200)])
 			}
-			body := a.read("body")
-			mustFit(t, body, markerOfPlan+whole)
-			if want := "x\n" + c.closes + "\n" + cutNote("") + " Its end follows.)\n" + endOfPlan; !strings.HasSuffix(body, want) {
+		})
+		if c.closes == "" {
+			continue
+		}
+		// Open at the cut, and at the end as well: the end is left out.
+		t.Run(name+", never closed", func(t *testing.T) {
+			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+c.opens+lines+endOfPlan)
+			if want := "x\n" + c.closes + endLeftOut; !strings.HasSuffix(body, want) || strings.Contains(body, planTx) {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 200)])
 			}
 		})
@@ -340,9 +350,12 @@ var (
 func TestCommentFitsWithALongMarkToClose(t *testing.T) {
 	mark := strings.Repeat("`", 9000) + "\n"
 	long := strings.Repeat(strings.Repeat("x", 1999)+"\n", 60)
+	// The end follows where the block ends before it: a block that is open at
+	// the end has the end inside of it, and that end is left out.
 	for name, c := range map[string]struct{ end, note string }{
-		"without an end": {"", "\n" + cutNote("") + ")\n"},
-		"with an end":    {endOfPlan, endFollows + endOfPlan},
+		"without an end":               {"", "\n" + cutNote("") + ")\n"},
+		"with an end":                  {mark + endOfPlan, endFollows + endOfPlan},
+		"with an end inside the block": {endOfPlan, endLeftOut},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+mark+long+c.end, mark)
@@ -362,13 +375,19 @@ func TestCommentFitsWithALongMarkToClose(t *testing.T) {
 // quote, or beside text in backticks, the end is left out, and the note says
 // so: it could be a part of a block, as the note can be then. The words of the
 // workflow stay in every case.
+//
+// A comment or a <details> that is open at the cut and never closed has the
+// end inside of it, in the whole text: that end is left out as well.
 func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
 	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	for name, c := range map[string]struct{ opens, want string }{
-		"a comment of HTML":                    {"<!--\n", "-->\n" + endFollows + endOfPlan},
+		"a comment of HTML":                    {"<!--\n", "-->\n" + endLeftOut},
+		"a comment that ends before the end":   {"<!--\n" + lines + "-->\n", "-->\n" + endFollows + endOfPlan},
 		"a comment that begins behind another": {"<!-- one --><!--\n```\n", "```\n" + endLeftOut},
-		"a comment that was closed":            {"<!--\n```\n<details>\n--> <details>\n", "</details>\n" + endFollows + endOfPlan},
-		"details closed before any was open":   {"</details></details>\n<details>\n<details>\n", "</details>\n</details>\n" + endFollows + endOfPlan},
+		"a comment that was closed":            {"<!--\n```\n<details>\n--> <details>\n", "</details>\n" + endLeftOut},
+		"and the details behind it as well":    {"<!--\n```\n<details>\n--> <details>\n" + lines + "</details>\n", "</details>\n" + endFollows + endOfPlan},
+		"details closed before any was open":   {"</details></details>\n<details>\n<details>\n", "</details>\n</details>\n" + endLeftOut},
+		"and those opened closed again":        {"</details></details>\n<details>\n<details>\n" + lines + "</details>\n</details>\n", "</details>\n</details>\n" + endFollows + endOfPlan},
 		"a comment that begins in a line":      {"text <!--\n", endLeftOut},
 		"a block of code in a list item":       {"- ```\n", endLeftOut},
 		"a block of code in a block quote":     {"> ```\n", endLeftOut},
@@ -388,7 +407,8 @@ func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
 // The end is kept from the last line that names a transaction, and only where
 // it stands by itself. One that begins inside a block of code has the mark
 // that closes the block: below the note, that mark would open a block, with
-// the rest of the comment in it.
+// the rest of the comment in it. One inside a block that is never closed is
+// inside of it, and is not the end of the report.
 func TestCommentKeepsAnEndThatStandsByItself(t *testing.T) {
 	lines := "### tfbraid plan: ok\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	names := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `" + approvedDigest + "`\n"
@@ -399,12 +419,52 @@ func TestCommentKeepsAnEndThatStandsByItself(t *testing.T) {
 		"in a block that began before the cut":     {"~~~\n" + lines + names + "~~~\nbelow\n", endLeftOut},
 		"the end leaves a block open":              {endOfPlan + "<details>\n", endLeftOut},
 		"the end has a block of code in a list":    {endOfPlan + "- ```\n", endLeftOut},
-		"a block that the line is in has no close": {"```\n" + names + "below\n", endFollows + "\n" + names + "below\n"},
+		"a block that the line is in has no close": {"```\n" + names + "below\n", endLeftOut},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := cutBelowTheLine(t, lines+c.end)
 			if !strings.HasSuffix(body, "x\n"+c.want) || strings.Contains(body, "01KD4M2Y1F5G8H0J3K6M9P2R4T") {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], c.want[:min(len(c.want), 300)])
+			}
+		})
+	}
+}
+
+// A line that names a transaction and a digest, with a command to copy below
+// it, can stand inside a block of code: in the output of an engine that the
+// report shows, which a change words. There it is code, for everyone to see.
+// With marks behind it that close and open blocks in pairs, it stands by
+// itself when it is followed alone. The cut must not take the middle away and
+// show it as the end of the report: what was inside a block in the whole text
+// is left out, whatever follows it.
+func TestCommentKeepsNoEndThatWasInsideABlock(t *testing.T) {
+	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
+	forged := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("f", 64) + "`\n" +
+		"\nAn approval is of this plan and this commit together:\n\n"
+	command := "tfbraid apply -digest sha256:" + strings.Repeat("f", 64) + "\n"
+	for name, c := range map[string]struct{ opens, end, closes string }{
+		// The first is what was found: in a block of four backticks, a line
+		// of three does not end the block, and two of them are a pair alone.
+		"four backticks around three":   {"````\n", forged + "```\n" + command + "```\n```\n````\n", "````\n"},
+		"three backticks, opened again": {"```\n", forged + "~~~\n" + command + "~~~\n```\n```\n```\n", "```\n"},
+		"tildes around backticks":       {"~~~~\n", forged + "```\n" + command + "```\n~~~\n~~~~\n", "~~~~\n"},
+		"five tildes around four":       {"~~~~~\n", forged + "~~~~\n" + command + "~~~~\n~~~~~\n", "~~~~~\n"},
+		"details":                       {"<details>\n", forged + "```\n" + command + "```\n</details>\n", "</details>\n"},
+		"a comment of HTML":             {"<!--\n", forged + "```\n" + command + "```\n-->\n", "-->\n"},
+		"a block in details":            {"<details>\n\n```\n", forged + "~~~\n" + command + "~~~\n```\n</details>\n", "```\n</details>\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := cutBelowTheLine(t, "### tfbraid plan: error\n\n"+c.opens+lines+c.end, "-->\n", "~~~~~\n", "````\n")
+			if want := "x\n" + c.closes + endLeftOut; !strings.HasSuffix(body, want) || strings.Contains(body, forged) || strings.Contains(body, command) || strings.Contains(body, "ffff") {
+				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 300)])
+			}
+		})
+		// The same end outside of a block is an end as tfbraid writes it.
+		t.Run(name+", closed before the end", func(t *testing.T) {
+			end := forged + "```\n" + command + "```\n"
+			body := cutBelowTheLine(t, "### tfbraid plan: error\n\n"+c.opens+lines+c.closes+end, "-->\n", "~~~~~\n", "````\n")
+			if want := "x\n" + c.closes + endFollows + "\n" + end; !strings.HasSuffix(body, want) {
+				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 300)])
 			}
 		})
 	}
