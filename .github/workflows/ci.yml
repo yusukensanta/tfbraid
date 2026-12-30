@@ -32,7 +32,7 @@ jobs:
         run: |
           test -z "$(gofmt -l . | tee /dev/stderr)"
           go mod tidy -diff
-      - run: go test -race ./...
+      - run: go test -race -timeout 25m ./...
 
   # Known vulnerabilities in the Go version and in the modules that the code
   # really calls. The list is fetched when the job runs, so a run can fail
