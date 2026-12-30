@@ -1517,7 +1517,9 @@ and the other keeps all that it holds until recover. A recover that cannot
 settle it leaves it QUARANTINED, for a person (13.7); so every landing of the
 pull request answers the same until that transaction is recovered and has
 landed, or was released. A landing that is refused for a reason of its own
-ends `blocked` and names the other as well. A landing by ID says nothing of a
+ends `blocked` and names the other as well, and so does the report of one
+that fails: then nothing landed, and the finding says that the landing was
+not done, not that it is. A landing by ID says nothing of a
 transaction that it was not asked for.
 
 **Forgetting.** Every command reads the registry as a whole, and every

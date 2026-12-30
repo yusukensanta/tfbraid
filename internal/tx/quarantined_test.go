@@ -520,10 +520,51 @@ func TestLandOfAPullRequestNamesTheNewestCutFirst(t *testing.T) {
 	}
 }
 
+// notLandedBeside requires the finding of a landing by pull request that was
+// not done for the QUARANTINED transaction CUT of the pull request: all of
+// it but the message is as for a landing that is done, and the message is
+// the one given, to the letter.
+func notLandedBeside(t *testing.T, fd report.Finding, want string) {
+	t.Helper()
+	if fd.Code != "IN_DOUBT" || !fd.Blocking || fd.Addresses != nil || fd.Keys != nil ||
+		!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", "CUT"}}}) ||
+		!reflect.DeepEqual(fd.ConflictsWith, []report.TxRef{{Tx: "CUT", Status: "QUARANTINED", PRRef: "o/r#7"}}) {
+		t.Errorf("%+v", fd)
+	}
+	if fd.Message != want {
+		t.Errorf("the message:\n%s\nwant\n%s", fd.Message, want)
+	}
+	// Whatever else it says: not what is true of a landing that is done.
+	for _, text := range []string{"it is done", "ends like this one", "needs_attention"} {
+		if strings.Contains(fd.Message, text) {
+			t.Errorf("the message of a landing that was not done has %q: %s", text, fd.Message)
+		}
+	}
+}
+
+// What a landing by pull request that was not done says of the QUARANTINED
+// transaction CUT of the pull request: of a transaction A that it was to
+// land, and of one that had landed before.
+const (
+	notLandedText = "Transaction CUT of the same pull request is QUARANTINED: an apply of the pull request was cut off, and nobody knows yet what it changed. " +
+		"This landing is of transaction A, and it was not done: another finding of this report, or its error, says why. " +
+		"Transaction CUT is cut off whatever becomes of this landing: it keeps what it holds, and is in the way of every change of those resources. " +
+		`"tfbraid recover CUT" finds out what it did and brings the state up to date; then land it as well, by running this command again. ` +
+		`Until the transaction is recovered and has landed, or is released with "tfbraid recover -release CUT", ` +
+		"no landing of this pull request ends with the result ok."
+	notMovedText = "Transaction CUT of the same pull request is QUARANTINED: an apply of the pull request was cut off, and nobody knows yet what it changed. " +
+		"This landing is of transaction A, which had landed before, and this run did not finish: another finding of this report, or its error, says why. " +
+		"Transaction CUT is cut off whatever becomes of this landing: it keeps what it holds, and is in the way of every change of those resources. " +
+		`"tfbraid recover CUT" finds out what it did and brings the state up to date; then land it as well, by running this command again. ` +
+		`Until the transaction is recovered and has landed, or is released with "tfbraid recover -release CUT", ` +
+		"no landing of this pull request ends with the result ok."
+)
+
 // A landing by pull request that is refused stays refused beside a
 // QUARANTINED transaction of the pull request: the result is blocked, as
 // for the refusal alone, and the report names the transaction as well.
-// Nothing landed.
+// Nothing landed, and the finding for the transaction says so: it does not
+// say that the landing is done, nor that it ends needs_attention.
 func TestLandThatIsRefusedBesideAQuarantinedTransaction(t *testing.T) {
 	s, c := newLandScene(t), logOf(t) // not merged
 	applied(t, c, s.tx("A"))
@@ -533,10 +574,80 @@ func TestLandThatIsRefusedBesideAQuarantinedTransaction(t *testing.T) {
 		len(rep.Findings) != 2 || rep.Findings[1].Code != "NOT_MERGED" || !rep.Findings[1].Blocking {
 		t.Fatalf("%+v, %v", rep, err)
 	}
-	passedOverBy(t, rep.Findings[0], "CUT", "A", "o/r#7")
+	notLandedBeside(t, rep.Findings[0], notLandedText)
+	if md := rep.Markdown(); !strings.Contains(md, "\n**Blocked: IN_DOUBT.** Transaction CUT of the same pull request is QUARANTINED") || strings.Contains(md, "Attention") {
+		t.Errorf("the comment:\n%s", md)
+	}
 	if a, _ := loaded(t, c).Find("A"); a.Status != registry.Committed {
 		t.Errorf("transaction A is %s", a.Status)
 	}
+}
+
+// A landing by pull request that fails beside a QUARANTINED transaction of
+// the pull request returns its error, and the report that the command makes
+// its failed report of has the finding for the transaction: with the words
+// of a landing that was not done. Here the change is merged, and the outputs
+// cannot be settled because there is no engine at the path given.
+func TestLandThatFailsBesideAQuarantinedTransaction(t *testing.T) {
+	s, c := newLandScene(t), logOf(t)
+	s.script(mergeScripts["merge commit"])
+	applied(t, c, s.tx("A"))
+	quarantinedBeside(t, c, s.tx("CUT"), true, time.Now().Add(time.Hour))
+	rep, err := Land(ctx, LandOptions{Coordinator: c, Dir: s.repo, Engine: filepath.Join(t.TempDir(), "no-engine"), PRRef: "o/r#7"})
+	if err == nil || !strings.Contains(err.Error(), "settle outputs") {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	// The result is for the command to set: not the one of a landing that is
+	// done.
+	if rep.Result == report.NeedsAttention || rep.Transaction == nil || rep.Transaction.ID != "A" || rep.Transaction.Status != "COMMITTED" || len(rep.Findings) != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	notLandedBeside(t, rep.Findings[0], notLandedText)
+	if a, _ := loaded(t, c).Find("A"); a.Status != registry.Committed {
+		t.Errorf("transaction A is %s", a.Status)
+	}
+	if cut, _ := loaded(t, c).Find("CUT"); cut.Status != registry.Quarantined || len(cut.Claims) != 1 {
+		t.Errorf("the QUARANTINED transaction: %+v", cut)
+	}
+}
+
+// A landing by pull request, with Checked, of a transaction that has landed
+// already does not move its record to a commit that does not have the
+// change: the run is blocked, and the record stays. Beside a QUARANTINED
+// transaction of the pull request the finding for that one says that the
+// transaction had landed before and that this run did not finish. Where the
+// record stands with nothing to move, the landing is done, as before.
+func TestLandThatMovesNoRecordBesideAQuarantinedTransaction(t *testing.T) {
+	s, c := newLandScene(t), logOf(t)
+	s.script(mergeScripts["squash"])
+	first := s.git("rev-parse main")
+	applied(t, c, s.tx("A"))
+	landedAt(t, c, "A", first)
+	quarantinedBeside(t, c, s.tx("CUT"), true, time.Now().Add(time.Hour))
+	opt := LandOptions{Coordinator: c, Dir: s.repo, PRRef: "o/r#7", SkipOutputs: true, Checked: true, Base: s.base}
+	rep, err := Land(ctx, opt)
+	if err != nil || rep.Result != report.Blocked || rep.ExitCode() != 3 || rep.Transaction.ID != "A" || rep.Transaction.Status != "LANDED" ||
+		len(rep.Findings) != 2 || rep.Findings[1].Code != "NOT_MERGED" || !rep.Findings[1].Blocking {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	notLandedBeside(t, rep.Findings[0], notMovedText)
+	if a, _ := loaded(t, c).Find("A"); a.Status != registry.Landed || a.LandedSHA != first {
+		t.Errorf("transaction A is %s, landed at %q", a.Status, a.LandedSHA)
+	}
+	// A name that is no commit is an error, and no more is done.
+	opt.Checked, opt.Base = false, "no-such-commit"
+	rep, err = Land(ctx, opt)
+	if err == nil || rep.Result == report.NeedsAttention || len(rep.Findings) != 1 {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	notLandedBeside(t, rep.Findings[0], notMovedText)
+	// The recorded commit again: the record stands, and the landing is done.
+	opt.Checked, opt.Base = true, first
+	rep, err = Land(ctx, opt)
+	if err != nil || rep.Result != report.NeedsAttention || rep.ExitCode() != 4 || len(rep.Findings) != 1 {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	passedOverBy(t, rep.Findings[0], "CUT", "A", "o/r#7")
 }
 
 // cutOff makes a transaction QUARANTINED in the registry, as an apply that
