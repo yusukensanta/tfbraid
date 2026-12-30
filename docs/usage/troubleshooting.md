@@ -280,9 +280,26 @@ the apply. What to do depends on why:
 A landing with `-checked` that goes through can have `NOT_MERGED` as a note
 that does not block: "Whether commit ... has that change by now could not be
 checked". It is the landing of a rollback of a change that was not merged,
-and the clone could not tell whether the base branch got that change since:
-it lacks the commits of the change, the base branch has a part of it only,
-or the same lines were changed again. If the pull request of the change was
+and the clone could not tell whether the base branch got that change since.
+The note says which of these it was:
+
+- the coordinator does not have the transaction that was rolled back, so
+  nothing says which commits its change is of;
+- that transaction does not say which commits its change is of;
+- the clone does not have the commits of that change, as after the branch of
+  its pull request was deleted;
+- git could not read the change from its commits in the clone;
+- that transaction was applied in attempts of commits that do not follow each
+  other, so nothing says which change it stands for;
+- the commit that the rollback ran on had a part of that change itself, or
+  git gives no plain answer for it;
+- the commit that the landing records has a part of that change and not all
+  of it, as when another commit made one of the same edits;
+- that commit changed the same lines as the change, in another way or again,
+  and git gives no plain answer.
+
+A rollback of a transaction that changed no file has no such note: there is
+nothing that could have been merged. If the pull request of the change was
 closed before the landing, nothing is wrong. If it was merged, the base
 branch says what the rollback undid: `tfbraid reconcile` shows it.
 
@@ -1145,7 +1162,13 @@ see [a base branch that is behind](#a-base-branch-that-is-behind).
 
 An apply that ends with `STATE_NOT_COMMITTED` changed the resources, and the
 backend did not take the state. The transaction keeps its reservation, and the
-finding says from when on recover can take it. There are two ways back, and
+finding says from when on recover can take it: when its lease has run out, which
+is 5 minutes after the apply ended, or the `-lease` of the apply. Until then
+`tfbraid recover <tx>` changes nothing and ends with an error that says that the
+transaction is APPLIED, that there is nothing to recover yet, and at what time
+its lease runs out. Wait until that time, and run recover again. This goes for every
+apply that ends so: of a change, of a rollback, of a repair by reconcile, and one
+whose plan wrote nothing. There are two ways back, and
 you choose between them before the apply, not after it.
 
 **Without a kept state**, which is the default. The apply keeps no copy of its
@@ -1173,7 +1196,7 @@ What cannot be read from the real resources is then not in the state:
   is gone.
 
 **With a kept state.** Name a directory, with `-keep-state <directory>` of
-`apply` and `rollback` or with `keep_state` in `.tfbraid/config.yaml` of the
+`apply`, `rollback`, and `reconcile -apply` or with `keep_state` in `.tfbraid/config.yaml` of the
 base branch. A refused state is then written to
 `<directory>/tfbraid-<tx>.tfstate`. The finding gives the name of the file,
 and its next action the command with the whole path, which the log of the

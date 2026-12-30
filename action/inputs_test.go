@@ -147,6 +147,13 @@ func TestInputsWarnAboutWhatACommandDoesNotUse(t *testing.T) {
 				a.env[row.variable] = value
 				out, code := a.run()
 				want := ""
+				if command == "reconcile" && row.name == "actor" {
+					// Used with apply-base only, which this step does not set:
+					// TestInputsWarnAboutAnActorThatReconcileDoesNotRecord.
+					want = "::warning title=tfbraid::the command reconcile does not use the input actor without apply-base, and nothing was done with it: " +
+						"take it out of the step, or set apply-base to \"true\"\n" +
+						"tfbraid: warning: the command reconcile does not use the input actor without apply-base\n"
+				}
 				if !slices.Contains(row.commands, command) {
 					want = "::warning title=tfbraid::the command " + command + " does not use the input " + row.name +
 						", and nothing was done with it: take it out of the step. A later version of tfbraid refuses it\n" +
@@ -421,5 +428,51 @@ func TestInputsOfTheGuideAreThoseOfTheTable(t *testing.T) {
 	}
 	for name := range guide {
 		t.Errorf("the guide has a row for %s, which is no input of action/inputs.txt", name)
+	}
+}
+
+// The table says that reconcile uses actor, and it does only with apply-base:
+// without, run.sh passes no actor on, and nothing records who asked. The
+// action warns, as for an input that the command does not use, and goes on.
+// With apply-base, and for every other command that records who ran it,
+// nothing is said.
+func TestInputsWarnAboutAnActorThatReconcileDoesNotRecord(t *testing.T) {
+	const warning = "::warning title=tfbraid::the command reconcile does not use the input actor without apply-base, and nothing was done with it: " +
+		"take it out of the step, or set apply-base to \"true\"\n" +
+		"tfbraid: warning: the command reconcile does not use the input actor without apply-base\n"
+	for name, tt := range map[string]struct {
+		command, actor, applies string
+		warns                   bool
+	}{
+		"reconcile":                       {"reconcile", "agent:" + given, "false", true},
+		"reconcile, apply-base not given": {"reconcile", "agent:" + given, "", true},
+		"reconcile, apply-base in a way that run.sh does not take": {"reconcile", "agent:" + given, "True", true},
+		"reconcile with apply-base":                                {"reconcile", "agent:" + given, "true", false},
+		"reconcile without an actor":                               {"reconcile", "", "false", false},
+		"reconcile with white space for one":                       {"reconcile", " \n", "false", false},
+		"apply":                                                    {"apply", "agent:" + given, "false", false},
+		"land":                                                     {"land", "agent:" + given, "false", false},
+		"recover":                                                  {"recover", "agent:" + given, "false", false},
+		"rollback":                                                 {"rollback", "agent:" + given, "false", false},
+	} {
+		a := newInputs(t, tt.command)
+		a.env["INPUT_ACTOR"], a.env["INPUT_APPLY_BASE"] = tt.actor, tt.applies
+		out, code := a.run()
+		want := ""
+		if tt.warns {
+			want = warning
+		}
+		if code != 0 || out != want || strings.Contains(out, given) {
+			t.Errorf("%s: exit %d\n%s\nwant\n%s", name, code, out, want)
+		}
+		// What the script that runs tfbraid does is what the warning says.
+		if tt.command != "reconcile" {
+			continue
+		}
+		b := newAction(t, "reconcile")
+		b.env["INPUT_ACTOR"], b.env["INPUT_APPLY_BASE"], b.env["INPUT_BASE"] = tt.actor, tt.applies, ""
+		if _, code := b.run(); code != 0 || strings.Contains(b.read("args"), " -actor ") == tt.warns && tt.actor != "" && strings.TrimSpace(tt.actor) != "" {
+			t.Errorf("%s: run.sh, exit %d, arguments %q: the warning says that the actor is not passed on: %t", name, code, b.read("args"), tt.warns)
+		}
 	}
 }

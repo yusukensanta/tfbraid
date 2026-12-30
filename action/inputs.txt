@@ -5,7 +5,8 @@
 #
 # A command uses an input if its script reads it: run.sh for plan, apply,
 # land, status, reconcile, export, recover, and rollback, then comment.sh, approval.sh, and
-# merge.sh. Every command uses the token: where a script does not, the step
+# merge.sh. The table knows no condition: reconcile uses actor only with
+# apply-base, and inputs.sh has a check of its own for that. Every command uses the token: where a script does not, the step
 # that installs tfbraid reads the attestation of a release with it.
 command              -      plan apply land status reconcile export recover rollback comment approval merge
 working-directory    .      plan apply land status reconcile export recover rollback comment merge

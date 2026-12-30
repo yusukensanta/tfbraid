@@ -46,6 +46,10 @@ type command struct {
 	// commit is the base commit, or nil, and workspace the one that is selected.
 	commit    *config.Commit
 	workspace string
+	// settings is the commit that configure read the settings from, as git
+	// is asked for it: whatever else of the repository says how the command
+	// works, as its policy, is read from the same one.
+	settings string
 	// underived says why no coordinator follows from the backend.
 	underived error
 	// mayNotWrite says that there is no directory for a SQLite log and that
@@ -183,12 +187,39 @@ func (c *command) engine(binary *string) {
 }
 
 // actor adds the option -actor of a command whose transaction or journal
-// records who ran it. By default it is a person: who started the workflow, or
-// who is logged in. Containers often have neither variable; the name is only
-// for the record.
+// records who ran it. Its default is what the environment names
+// (defaultActor); the name is only for the record.
 func (c *command) actor(usage string) *string {
-	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	return c.flags.String("actor", "human:"+name, usage)
+	return c.flags.String("actor", defaultActor(os.Getenv), usage)
+}
+
+// botLogin is how the login of an app ends on GitHub, and of no person: a
+// login has letters, digits and hyphens.
+const botLogin = "[bot]"
+
+// defaultActor is who a command records where -actor is not given: who
+// started the workflow (GITHUB_ACTOR), and else who is logged in (USER). The
+// login of a bot, which ends in "[bot]", is an agent, and every other name a
+// person: so a merge by an app is not on record as that of a person. It is
+// the one place of the binary that makes this default. The action passes
+// -actor always, by the same rule in its script, for a job whose tfbraid is
+// older than this default: TestTheActionNamesTheActorAlike holds the two
+// against each other.
+//
+// On a runner of GitHub Actions, who is logged in is the runner and nobody
+// who asked: without a login there, the name is "unknown". Containers often
+// have neither variable.
+func defaultActor(getenv func(string) string) string {
+	login := getenv("GITHUB_ACTOR")
+	switch {
+	case strings.HasSuffix(login, botLogin):
+		return "agent:" + login
+	case login != "":
+		return "human:" + login
+	case getenv("GITHUB_ACTIONS") == "true":
+		return "human:unknown"
+	}
+	return "human:" + cmp.Or(getenv("USER"), "unknown")
 }
 
 // parseActor reads what -actor said: kind:name, with one of the kinds that a
@@ -203,13 +234,46 @@ func parseActor(value string) (registry.Actor, error) {
 	return registry.Actor{Kind: kind, Name: who}, nil
 }
 
+// switcher reads what -actor of "mode aggressive" said: human:name, and
+// nothing else. An option that was not given, where there is no default, is
+// told what to give.
+func switcher(value string) (registry.Actor, error) {
+	if value == "" {
+		return registry.Actor{}, fmt.Errorf("-actor is required, as -actor human:name: %w", registry.ErrNotAPerson)
+	}
+	actor, err := parseActor(value)
+	if err == nil {
+		err = registry.MaySwitchBack(actor)
+	}
+	if err != nil {
+		return registry.Actor{}, fmt.Errorf("-actor %q: %w", value, registry.ErrNotAPerson)
+	}
+	return actor, nil
+}
+
 // configure settles what the options leave open: the environment, then
 // .tfbraid/config.yaml, then the defaults (DESIGN.md 13.11). The file is read
 // from the commit rev of the repository that dir is in, never from the work
 // tree: a pull request must not choose its own checks (13.10). engine and
 // untested are the options -engine and -allow-untested-engine of a command
 // that has them.
+//
+// A command has one commit for its settings: the one that the file is read
+// from is the one that the backend is read from for a coordinator that
+// nothing names, and the one that the settings of AWS are compared with
+// (baseOfSettings). It is the base of the command but for one case. In a job
+// for a pull request, a base that is HEAD, by default or as "-base HEAD",
+// gives the settings of the base of the pull request, and stays HEAD for
+// everything else: what a plan or an apply with "-base HEAD" plans against,
+// and what reconcile and rollback without -base compare and apply. There the
+// two are different commits. The policy of a plan belongs to the plan, and
+// is read from the commit that is planned against (tx.policyAt).
 func (c *command) configure(ctx context.Context, dir, rev string, engine *string, untested *bool) error {
+	rev, err := baseOfSettings(ctx, dir, rev)
+	if err != nil {
+		return err
+	}
+	c.settings = rev
 	file, commit, err := config.Load(ctx, dir, rev)
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
@@ -222,11 +286,6 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	// Before the coordinator is opened and before an engine runs: both read
 	// the settings of AWS.
 	if err == nil {
-		// In a run for a pull request, what is checked out is the change, and
-		// HEAD says nothing about it: there the base is that of the pull request.
-		if ref := os.Getenv("GITHUB_BASE_REF"); rev == "HEAD" && ref != "" {
-			rev = "refs/remotes/origin/" + ref
-		}
 		if err := tx.CheckSettingsOfAWS(ctx, dir, rev); err != nil {
 			return err
 		}
@@ -249,6 +308,14 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	})
 	set := config.Resolve(file, opt, dir, os.Getenv)
 	derived := set.Coordinator == ""
+	if derived {
+		// Before the workspace is read from the directory of the engine, and
+		// before a log beside a local state is looked for there: neither is
+		// taken from a commit.
+		if err := config.CheckDataDir(ctx, dir); err != nil {
+			return err
+		}
+	}
 	workspace, err := config.Workspace(dir, os.Getenv)
 	c.commit, c.workspace = commit, workspace // empty if it cannot be read, which has no state
 	if derived {
@@ -302,6 +369,38 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		*c.leaveLFS = set.LeaveLFS
 	}
 	return nil
+}
+
+// baseOfSettings returns the commit that a command reads its settings from,
+// given the base that it has: rev, but for HEAD in a run for a pull request
+// (GITHUB_BASE_REF). What is checked out there is the change, and HEAD is no
+// base of it: the base is that of the pull request, as origin has it. So a
+// change chooses neither the coordinator nor the mode of a command that was
+// given no base (status, show, export, mode, and land, recover, rollback and
+// reconcile without -base), as it chooses none of plan and apply (13.10).
+// Another base than HEAD is what the command was told, and stays: only the
+// literal name is replaced. "@", "HEAD~0", and the ID of the commit that is
+// checked out name the same commit and are read as that commit.
+//
+// A clone that lacks the branch gets an error, and no command reads the
+// settings of the change in its place: the job fetches the base branch.
+func baseOfSettings(ctx context.Context, dir, rev string) (string, error) {
+	ref := os.Getenv("GITHUB_BASE_REF")
+	if rev != "HEAD" || ref == "" {
+		return rev, nil
+	}
+	if _, err := config.Locate(ctx, dir); err != nil {
+		return rev, nil // no repository, or no git: the caller says what follows from it
+	}
+	if _, err := config.ResolveCommit(ctx, dir, "HEAD"); err != nil {
+		return rev, nil // no commit, and so no change
+	}
+	base := "refs/remotes/origin/" + ref
+	if _, err := config.ResolveCommit(ctx, dir, base); err != nil {
+		return "", errtext.Errorf("in a job for a pull request (GITHUB_BASE_REF), %s and the settings of AWS are read from the base of the pull request, "+
+			"and not from what is checked out, which is the change. Fetch the base branch into the clone before this command: %w", config.Path, err)
+	}
+	return base, nil
 }
 
 // onlyReads reports whether the command, with the options that it was given,
@@ -1065,6 +1164,10 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		opt.AcceptLoss = append(opt.AcceptLoss, address)
 		return nil
 	})
+	// With -apply the repair is an apply, and a backend that refuses its state
+	// loses what it loses for an apply. Nothing else of the run is kept: it
+	// changes no resource.
+	c.keep(&opt.KeepState)
 	actor := c.actor("with -apply or -accept-loss: who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		switch {
@@ -1072,6 +1175,10 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 			return report.Report{}, errors.New("-apply and -dry-run exclude each other: a dry run changes nothing")
 		case !opt.Apply && (opt.Digest != "" || opt.AutoApprove):
 			return report.Report{}, errors.New("-digest and -auto-approve approve what -apply does: give -apply with them")
+		case !opt.Apply && opt.KeepState != "":
+			// The option, not yet the setting of the file, which is for
+			// every command that applies and says nothing about this run.
+			return report.Report{}, errors.New("-keep-state is for the state of what -apply applies: give -apply with it")
 		}
 		var err error
 		if opt.Actor, err = parseActor(*actor); err != nil {
@@ -1107,13 +1214,18 @@ of the base branch keeps strict mode on, whatever this command says.`, stdout, s
 	opt := tx.ModeOptions{Log: stderr}
 	c.flags.StringVar(&opt.Reason, "reason", "", "with aggressive: `why` strict mode can end, in one line. It is kept in the coordinator, and reports show it")
 	// Who decides this is said, and not guessed from who is logged in. On
-	// GitHub it is who started the workflow.
+	// GitHub it is who started the workflow, if that is a person: a bot is
+	// an agent (defaultActor), and no agent switches, so there is no default
+	// then and the error says what to give.
 	byDefault := ""
-	if name := os.Getenv("GITHUB_ACTOR"); os.Getenv("GITHUB_ACTIONS") == "true" && name != "" {
-		byDefault = "human:" + name
+	if os.Getenv("GITHUB_ACTIONS") == "true" && os.Getenv("GITHUB_ACTOR") != "" {
+		if who := defaultActor(os.Getenv); strings.HasPrefix(who, "human:") {
+			byDefault = who
+		}
 	}
-	actor := c.flags.String("actor", byDefault, "with aggressive: who switches, as `human:name`; required outside of GitHub Actions")
+	actor := c.flags.String("actor", byDefault, "with aggressive: who switches, as `human:name`; required outside of GitHub Actions, and where a bot started the workflow")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
+		var err error
 		c.switches = len(rest) == 1
 		switch {
 		case c.switches && rest[0] != "aggressive":
@@ -1121,13 +1233,14 @@ of the base branch keeps strict mode on, whatever this command says.`, stdout, s
 		case !c.switches && opt.Reason != "":
 			return report.Report{}, errors.New("-reason is why strict mode ends: give it with \"tfbraid mode aggressive\"")
 		}
-		// Only a switch has an actor. Which kind may switch is for the registry
-		// to say; what is no actor at all is said here, in the words of this
-		// command: it has no default, and "agent:claude" is no example for it.
+		// Only a switch has an actor, and only a person switches: said here,
+		// before a setting is read or the coordinator is opened, in the words
+		// that the registry has for whoever calls it (registry.ErrNotAPerson).
+		// What is no actor at all is refused in the same words: "agent:claude"
+		// is no example for this command.
 		if c.switches {
-			var err error
-			if opt.Actor, err = parseActor(*actor); err != nil {
-				return report.Report{}, fmt.Errorf("-actor %q: say who switches, as human:name", *actor)
+			if opt.Actor, err = switcher(*actor); err != nil {
+				return report.Report{}, err
 			}
 		}
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {

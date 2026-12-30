@@ -226,12 +226,11 @@ Less to set up and less to wait for in CI.
 - [ ] Merge and land after an approval by a comment ([#223](https://github.com/yusukensanta/tfbraid/issues/223))
 - [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
 - [x] Differences from outside counted in `export` ([#225](https://github.com/yusukensanta/tfbraid/issues/225))
-- [ ] One path for what apply and rollback both do ([#226](https://github.com/yusukensanta/tfbraid/issues/226)).
+- [x] One path for what apply and rollback both do ([#226](https://github.com/yusukensanta/tfbraid/issues/226)).
       Built: one path for the checkout, the approval, the reservation, and
-      what follows it. Left: one difference that was kept, where one of the two
-      is to be chosen. Where the plan writes nothing and the state that the
-      engine left cannot be read, a rollback reports it and an apply does not
-      (`always` in `internal/tx/reserved.go`)
+      what follows it. The one difference that was kept is settled: where the
+      plan writes nothing and the state that the engine left cannot be read,
+      an apply reports it as a rollback does (`STATE_NOT_COMMITTED`)
 - [x] One place that says what is a repository of its own: the action asks the
       binary, `tfbraid check-directory` ([#227](https://github.com/yusukensanta/tfbraid/issues/227))
 - [x] One version of Go for binaries, image, and tests ([#228](https://github.com/yusukensanta/tfbraid/issues/228))

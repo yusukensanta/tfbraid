@@ -39,6 +39,13 @@ if [ "$cmd" != plan ]; then
   if given "${INPUT_ISOLATE_FILE:-}"; then fail "isolate-file is for command plan only"; fi
 fi
 if [ "$cmd" != plan ] && [ "$cmd" != apply ] && given "${INPUT_ACCEPT_LOSS:-}"; then
+  # tfbraid reconcile has an option of that name, and the action has no input
+  # for it, which was decided: it lets the state follow what the base branch
+  # finds, for a resource whose object may still be where the provider looked
+  # before, and somebody has to have looked there. A run on a schedule has
+  # nobody. So the refusal says where it is done.
+  [ "$cmd" != reconcile ] ||
+    fail "accept-loss is for the commands plan and apply only, and nothing was run: take it out of the step. For reconcile it is by hand only: a person at a machine, who has looked where the resource is, runs tfbraid reconcile -accept-loss with the address in a checkout of the base branch. docs/usage/rollback-and-reconcile.md says what to look for"
   fail "accept-loss is for the commands plan and apply only"
 fi
 
@@ -109,4 +116,14 @@ if [ "$known" = true ] && matches "$cmd" '^[a-z]+$'; then
     echo "::warning title=tfbraid::the command $cmd does not use the input $name, and nothing was done with it: take it out of the step. A later version of tfbraid refuses it"
     echo "tfbraid: warning: the command $cmd does not use the input $name"
   done
+fi
+
+# The table has one line for an input and knows no condition. One case has
+# one: reconcile records who asked only for what apply-base applies, and
+# without it run.sh passes no actor on, so the input does nothing there. It is
+# said as the others are, and the step goes on. The test of apply-base is the
+# one of run.sh.
+if [ "$cmd" = reconcile ] && [ "${INPUT_APPLY_BASE:-false}" != true ] && given "${INPUT_ACTOR:-}"; then
+  echo "::warning title=tfbraid::the command reconcile does not use the input actor without apply-base, and nothing was done with it: take it out of the step, or set apply-base to \"true\""
+  echo "tfbraid: warning: the command reconcile does not use the input actor without apply-base"
 fi

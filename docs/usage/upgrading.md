@@ -6,9 +6,99 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.5.0 or older, if a commit of the repository has an entry `.terraform`
+in a root module: every command that derives the coordinator from the backend now ends
+with an error in a checkout of that commit, as plan and apply refuse such a commit.
+`plan` and `apply` end there with that error and exit code 1, before a report is made:
+before, they gave the `UNSUPPORTED` report with exit code 5. With a coordinator that is
+named, they give that report as before. Take the entry out, or name the coordinator. See
+[Workspaces](coordinator.md#workspaces-and-one-coordinator-for-each-state).
+
 Upgrading from v0.5.0 or older, if a job uses the action more than once: pin every use
 in the job to the same commit. The first one installs tfbraid for all of them, and the
 action ends with an error where that tfbraid is older than itself.
+
+Upgrading from v0.5.0 or older: an apply whose plan writes nothing, and whose engine
+leaves a state that cannot be read, now ends with `STATE_NOT_COMMITTED` and exit code 4,
+as a rollback did, and its transaction stays APPLIED and keeps its footprint until
+`tfbraid recover`. Before, such an apply ended well with a warning in its log. An apply
+that writes nothing and whose state can be read ends as before. As after every
+`STATE_NOT_COMMITTED`, recover takes the transaction once its lease has run out, at the
+time that the finding names (5 minutes after the apply, or its `-lease`). Before that,
+`tfbraid recover <tx>` ends with an error that says that there is nothing to recover
+yet: wait, and run it again. The words of that error and of the finding now say so.
+
+Upgrading from v0.5.0 or older, if a job for a pull request (`pull_request` or
+`pull_request_target`) runs status, show, export, or mode, or runs land, recover,
+rollback, or reconcile without `-base`: these commands now read `.tfbraid/config.yaml`
+from the base of the pull request, as `origin/` has it, and no longer from the commit
+that is checked out. So the coordinator, the mode, and the other settings are those of
+the base branch there, and a change to the file counts in these jobs once it is on the
+base branch. The clone has to have the base branch. The action
+fetches it before these commands, as it does before a plan, and the step fails where
+that fetch fails and the clone has no such branch. A job that runs `tfbraid` itself
+has to fetch the branch first (`fetch-depth: 0` on `actions/checkout`, or a fetch of
+that branch): without it each of these commands ends with an error, where before only
+a repository with settings of AWS in it did. See [Settings in the repository](settings.md#settings-in-the-repository).
+The same goes for `plan -base HEAD` and `apply -base HEAD` in such a job: they plan
+against `HEAD` as before, and now take `.tfbraid/config.yaml` from the base of the pull
+request. Only the name `HEAD` is read so: `-base @`, `-base HEAD~0`, and the ID of a
+commit are read as that commit.
+If the root module of such a job is in a checkout of another repository, the base is
+looked for in that clone under the same name, `origin/` and the base branch of the pull
+request: a clone without that branch ends these commands with the error. Give them
+`-base` and a branch of that clone; for the commands that take none, see
+[Settings in the repository](settings.md#settings-in-the-repository).
+`tfbraid show` reads `.tfbraid/policy.yaml` from that commit as well: in such a job, the
+types whose IDs it writes in keys are those that the policy of the base branch names.
+
+Upgrading from v0.5.0 or older: `tfbraid mode aggressive` refuses an `-actor` that is
+not `human:name` before it opens the coordinator, and in one wording: "only a person
+switches strict mode off: the actor has to be human:name". Before, an actor of the
+kind `agent` or `system` was refused after the coordinator was opened, and what was no
+actor in other words. A script that reads the text of the error has to follow.
+
+Upgrading from v0.5.0 or older, if a job runs `tfbraid` itself, without the action and
+without `-actor`, in a workflow that a bot starts: apply, land, recover, rollback, and
+`reconcile -apply` now record `agent:NAME` for a `GITHUB_ACTOR` that ends in `[bot]`,
+as the action does, where they recorded `human:NAME`. `tfbraid status -actor` finds what
+such a job ran from now on under `agent:NAME`, and what it ran before under
+`human:NAME`. `tfbraid mode aggressive` has no default actor in such a workflow any
+more: give `-actor human:name`. And on a runner of GitHub Actions without
+`GITHUB_ACTOR` the default is `human:unknown`, no longer `human:` and the user of the
+runner.
+
+Upgrading from v0.5.0 or older, if `.tfbraid/config.yaml` of the base branch has
+`keep_state`: `tfbraid reconcile -apply`, and the action with `apply-base`, now keep the
+state of the repair in that directory where its changes are applied and the backend
+refuses the state, as an apply does. Before, nothing was kept there, whatever the
+setting said. The file has every attribute, secrets included, and is not encrypted: see
+that the job of reconcile has the protected place that the job of the apply has, or the
+place is made on its runner. `reconcile -apply` also takes `-keep-state` now. Without
+`-apply` the option is an error, and the setting of the file is passed over: such a run
+applies nothing.
+
+Upgrading from v0.5.0 or older, if a step gives the action `actor` with
+`command: reconcile` and without `apply-base`: the step now warns that the input is not
+used, since nothing records who asked for such a run. It goes on as before. Take the
+input out, or leave it where `apply-base` is set by an expression.
+
+Upgrading from v0.5.0 or older, if a step gives the action `accept-loss` with
+`command: reconcile`: it is refused as before, and the message now says that
+`tfbraid reconcile -accept-loss` is by hand only, at a machine.
+
+Upgrading from v0.5.0 or older, if a rollback of a change that was not merged is landed
+with `-checked`, as `command: land` with `tx` does: where the transaction that was rolled
+back changed no file, the landing no longer has the note `NOT_MERGED` that said "git
+could not read the change". And the message for a shallow clone names the fetch as
+`git fetch --unshallow origin`, as its next action does.
+
+Upgrading from v0.5.0 or older, if you copied the job that pushes the commit of a
+rollback from [roll back by hand](github-actions.md#roll-back-by-hand): it has one line more, which
+refuses a `GITHUB_SERVER_URL` that is not the address of a server before git is given
+the token for it. Copy the job again. It takes `https://` with the name of a host and an
+optional port, and no path: for a server behind a path, or one named by an IPv6 address,
+the job fails and the commit is pushed by hand.
 
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last

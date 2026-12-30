@@ -57,6 +57,12 @@ type ReconcileOptions struct {
 	AcceptLoss          []string
 	Actor               registry.Actor
 	AllowUntestedEngine bool
+	// KeepState names the directory for the private state of the repair, if
+	// its changes are made and the shared state cannot be written
+	// (ApplyOptions.KeepState): a repair that is applied loses what an apply
+	// loses there. It counts with Apply alone. Nothing else that a run writes
+	// to the state changes a resource, and a later run reads it again.
+	KeepState string
 	// Registry holds the time limits; the zero value stands for the defaults.
 	Registry registry.Options
 	Now      func() time.Time
@@ -126,6 +132,15 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	}
 	if opt.Registry == (registry.Options{}) {
 		opt.Registry = registry.DefaultOptions()
+	}
+	if !opt.Apply {
+		opt.KeepState = "" // nothing is applied, so there is nothing to keep
+	}
+	// As for an apply: a place for the state that cannot be used is said
+	// before anything is planned, and not when the repair is applied.
+	keep := ApplyOptions{PlanOptions: PlanOptions{Dir: opt.Dir, Now: opt.Now, Log: opt.Log}, KeepState: opt.KeepState}
+	if refused, is, err := keep.refuseKeepState(ctx, "reconcile"); is || err != nil {
+		return refused, err
 	}
 	inputs, err := findInputs(ctx, opt.Dir, opt.Inputs)
 	if err != nil {
@@ -651,7 +666,7 @@ func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresse
 	plan.logf("planning the base branch for %d resources that are not as it wants them", len(addresses))
 	rep, err := Apply(ctx, ApplyOptions{
 		PlanOptions: plan, Actor: opt.Actor, Digest: opt.Digest, AutoApprove: opt.AutoApprove,
-		AllowUntestedEngine: opt.AllowUntestedEngine, Registry: opt.Registry,
+		AllowUntestedEngine: opt.AllowUntestedEngine, Registry: opt.Registry, KeepState: opt.KeepState,
 	})
 	if err != nil || rep.Transaction == nil {
 		return rep, err

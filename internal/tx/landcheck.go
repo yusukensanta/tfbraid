@@ -399,7 +399,7 @@ func (opt LandOptions) doubtOfBase(ctx context.Context, tx registry.Tx, commit s
 		if shallow, _ := git(ctx, repo, "rev-parse", "--is-shallow-repository"); shallow != "false" {
 			return baseAnswer{doubt: doubtUnknown, fetch: []string{"git", "fetch", "--unshallow", "origin"},
 				why: "the history that would show whether the commit to record follows the base commit of the apply is not in this clone. " +
-					"This clone is shallow. Fetch its history, with \"git fetch --unshallow\", or with fetch-depth: 0 for actions/checkout."}, nil
+					"This clone is shallow. Fetch its history, with \"git fetch --unshallow origin\", or with fetch-depth: 0 for actions/checkout."}, nil
 		}
 		return baseAnswer{doubt: doubtApart}, nil
 	case code != 0:
@@ -433,7 +433,9 @@ func (opt LandOptions) doubtOfBase(ctx context.Context, tx registry.Tx, commit s
 // of the same edits, as to one of two files, is no merge of the change.
 //
 // It counts only where taking the change out of the base commit of the
-// rollback changes nothing, so that what the commit has came after it. What
+// rollback changes nothing, so that what the commit has came after it. A
+// transaction that changed no file, as for an empty commit, has no change
+// that a commit could have: the answer is no, and nothing is untold. What
 // is not told: a clone or a coordinator without the commits of the change, a
 // part of the change, and lines that were changed again since, for which git
 // gives a conflict.
@@ -459,8 +461,20 @@ func (opt LandOptions) hasUndone(ctx context.Context, tx registry.Tx, commit str
 		}
 	}
 	undone, err = changeOf(ctx, opt.Coordinator, repo, undone)
-	if err != nil || !fullSHA(undone.BaseSHA) || !fullSHA(undone.HeadSHA) {
-		return false, "git could not read the change of transaction " + tx.Reverts + " from its commits in this clone.", ctx.Err()
+	switch {
+	case ctx.Err() != nil:
+		return false, "", ctx.Err()
+	case errors.Is(err, errNoOwnChange):
+		// It applied its base commit as it was, as for an empty commit: it
+		// changed no file, so no commit can have got its change since. That
+		// is an answer, and not something that could not be told.
+		return false, "", nil
+	case errors.Is(err, errNoChange):
+		// The commits are there and were read. What they do not say is which
+		// change the transaction stands for.
+		return false, "transaction " + tx.Reverts + " was applied in attempts of commits that do not follow each other, so nothing says which change it stands for.", nil
+	case err != nil || !fullSHA(undone.BaseSHA) || !fullSHA(undone.HeadSHA):
+		return false, "git could not read the change of transaction " + tx.Reverts + " from its commits in this clone.", nil
 	}
 	// What it applied as a commit on its base, as revertTarget makes it: the
 	// change is from that base to this commit, whatever the history is.
@@ -636,7 +650,7 @@ func (opt LandOptions) mergeOf(ctx context.Context, tx registry.Tx, commit strin
 		return mergeUnknown, "the transaction does not say which commit it applied.", nil
 	}
 	shallow, _ := git(ctx, repo, "rev-parse", "--is-shallow-repository")
-	const deepen = "This clone is shallow. Fetch its history, with \"git fetch --unshallow\", or with fetch-depth: 0 for actions/checkout."
+	const deepen = "This clone is shallow. Fetch its history, with \"git fetch --unshallow origin\", or with fetch-depth: 0 for actions/checkout."
 	if code, err := gitStatus(ctx, repo, "cat-file", "-e", head+"^{commit}"); err != nil {
 		return mergeUnknown, "", err
 	} else if code != 0 {

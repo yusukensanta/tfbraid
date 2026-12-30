@@ -174,6 +174,9 @@ type pushScene struct {
 	token, runnerOfBundle string
 }
 
+// pushServer is the address that the job push of the tests has for GitHub.
+const pushServer = "https://github.invalid"
+
 func newPushScene(t *testing.T) *pushScene {
 	t.Helper()
 	apply, push, _, _ := pushOption(t)
@@ -224,8 +227,12 @@ func (s *pushScene) bundle(commit string) (file, out string, err error) {
 func (s *pushScene) push(bundle, commit, tx string) (string, error) {
 	s.t.Helper()
 	runner := s.t.TempDir()
+	// The script takes the address of a server only, and the origin of the
+	// test is on disk: git is told to read the one for the other, by its
+	// environment, which is no file of the runner.
 	out, err := s.run(s.pushStep, runner, "COMMIT="+commit, "TX="+tx, "BASE="+s.pushStep.Env["BASE"], "BUNDLE="+bundle, "GH_TOKEN="+s.token, "GIT_TERMINAL_PROMPT=0",
-		"TMPDIR="+runner, "RUNNER_TEMP="+runner, "GITHUB_SERVER_URL=file://"+s.top, "GITHUB_REPOSITORY=o/r.git")
+		"TMPDIR="+runner, "RUNNER_TEMP="+runner, "GITHUB_SERVER_URL="+pushServer, "GITHUB_REPOSITORY=o/r.git",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url.file://"+s.top+"/.insteadOf", "GIT_CONFIG_VALUE_0="+pushServer+"/")
 	// The token is in no file that the step left.
 	if found, _ := exec.Command("grep", "-rl", s.token, runner).Output(); len(found) != 0 || strings.Contains(out, s.token) {
 		s.t.Errorf("the token is in %s, or in what the step printed:\n%s", found, out)
@@ -436,6 +443,77 @@ func TestRollbackPushGivesTheTokenToOneServer(t *testing.T) {
 			if got := fill(host); strings.Contains(got, "the-token") {
 				t.Errorf("with %s as the server, %s gets the token: %s", server, host, got)
 			}
+		}
+	}
+}
+
+// The helper is set for the address that GITHUB_SERVER_URL has. An empty one
+// would make it the helper of every host, and one with a path, a user, or
+// another scheme is none that GitHub gives: the script refuses them before it
+// sets anything up, and the token is asked for by no git command.
+func TestRollbackPushRefusesAnAddressThatIsNoServer(t *testing.T) {
+	_, push, _, _ := pushOption(t)
+	script := push.Steps[1].Run
+	check, config := strings.Index(script, "[[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || refuse "), strings.Index(script, "git config \"credential.")
+	if check < 0 || config < 0 || check > config || strings.Count(script, "GITHUB_SERVER_URL") != 4 {
+		t.Fatalf("the script does not look at GITHUB_SERVER_URL before it sets up the helper:\n%s", script)
+	}
+	s := newPushScene(t)
+	bundle, out, err := s.bundle(s.commit)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	before := s.refs()
+	run := func(server ...string) (string, error) {
+		runner := t.TempDir()
+		// git notes every program that it starts, and so the helper.
+		env := append([]string{"COMMIT=" + s.commit, "TX=01KD4M2Y1F5G8H0J3K6M9P2R4S", "BASE=main", "BUNDLE=" + bundle, "GH_TOKEN=" + s.token, "GIT_TERMINAL_PROMPT=0",
+			"TMPDIR=" + runner, "RUNNER_TEMP=" + runner, "GITHUB_REPOSITORY=o/r.git", "GIT_TRACE=" + filepath.Join(runner, "trace")}, server...)
+		out, err := s.run(s.pushStep, runner, env...)
+		if repos, _ := filepath.Glob(filepath.Join(runner, "tmp.*")); len(repos) != 0 {
+			t.Errorf("%v: the step made a repository before it refused: %v", server, repos)
+		}
+		if trace, _ := os.ReadFile(filepath.Join(runner, "trace")); strings.Contains(string(trace), "credential") || strings.Contains(string(trace), "fetch") {
+			t.Errorf("%v: git was started for more than nothing:\n%s", server, trace)
+		}
+		return out, err
+	}
+	const refused = "::error title=tfbraid::GITHUB_SERVER_URL is not https:// with the name of a host, an optional port, and no path, as https://github.com, and nothing was pushed\n"
+	for name, server := range map[string][]string{
+		"not set":   nil,
+		"empty":     {"GITHUB_SERVER_URL="},
+		"no scheme": {"GITHUB_SERVER_URL=github.com"},
+		"http":      {"GITHUB_SERVER_URL=http://github.com"},
+		"a file":    {"GITHUB_SERVER_URL=file://" + s.top},
+		"a path":    {"GITHUB_SERVER_URL=https://github.com/o"},
+		// A form that a server of one's own can have, and that the job does
+		// not take: the error says which form it takes, and the page says
+		// to push by hand.
+		"behind a path":      {"GITHUB_SERVER_URL=https://example.com/github"},
+		"an IPv6 address":    {"GITHUB_SERVER_URL=https://[2001:db8::1]"},
+		"IPv6 with a port":   {"GITHUB_SERVER_URL=https://[::1]:8443"},
+		"a slash at the end": {"GITHUB_SERVER_URL=https://github.com/"},
+		"a user":             {"GITHUB_SERVER_URL=https://user@github.com"},
+		"a pattern":          {"GITHUB_SERVER_URL=https://*"},
+		"only the scheme":    {"GITHUB_SERVER_URL=https://"},
+		"a port of letters":  {"GITHUB_SERVER_URL=https://github.com:ssh"},
+		"two lines":          {"GITHUB_SERVER_URL=https://github.com\nhttps://example.org"},
+		"space":              {"GITHUB_SERVER_URL=https://github.com "},
+	} {
+		out, err := run(server...)
+		if err == nil || out != refused || s.refs() != before {
+			t.Errorf("%s: %v\n%s", name, err, out)
+		}
+	}
+	// What GitHub gives is taken: github.com, and a server of one's own with
+	// a port. These have no such host, and end later, at the fetch.
+	for _, server := range []string{"https://github.com", "https://github.example.com:8443", "https://GHE-1.example.com"} {
+		runner := t.TempDir()
+		out, err := s.run(s.pushStep, runner, "COMMIT="+s.commit, "TX=01KD4M2Y1F5G8H0J3K6M9P2R4S", "BASE=main", "BUNDLE="+bundle, "GH_TOKEN="+s.token, "GIT_TERMINAL_PROMPT=0",
+			"TMPDIR="+runner, "RUNNER_TEMP="+runner, "GITHUB_REPOSITORY=o/r.git", "GITHUB_SERVER_URL="+server,
+			"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url.file://"+s.top+"/nowhere/.insteadOf", "GIT_CONFIG_VALUE_0="+server+"/")
+		if err == nil || strings.Contains(out, "GITHUB_SERVER_URL") || !strings.Contains(out, "the base branch could not be fetched, and nothing was pushed") {
+			t.Errorf("%s: %v\n%s", server, err, out)
 		}
 	}
 }

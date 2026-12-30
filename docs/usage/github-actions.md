@@ -28,7 +28,28 @@ a base commit from before a change that has landed (`STALE_BASE`, see
 the credentials that `actions/checkout` left in the clone; with
 `persist-credentials: false` on a private repository it fails, the action
 prints a warning and goes on, and tfbraid decides. A base that is a commit or
-a local branch is not fetched. Before `land`, the action also fetches the head
+a local branch is not fetched.
+
+In a job for a pull request, tfbraid reads `.tfbraid/config.yaml` and the settings
+of AWS from the base of the pull request, also for the commands that have no
+`base` or are given none: status and export, and land and reconcile without
+`base` ([Settings in the repository](settings.md#settings-in-the-repository)). The checkout of
+such a job has that branch only with `fetch-depth: 0`, so the action fetches it
+before these commands, too. A fetch that fails is a warning where the clone has
+the branch, and the settings are read from it as the clone has it. Where the clone
+has none, the step fails before tfbraid is started. In a clone with
+`fetch-depth: 1` the fetch brings the history of the base branch along.
+
+That is for a run on `pull_request`, the only event that the action runs on for which
+GitHub sets `GITHUB_BASE_REF`. In a run for another event that checks the change out,
+tfbraid reads these settings from what is checked out, as before: a run for
+`merge_group`, a run for `issue_comment` that checks out the head of the pull request,
+and a run by hand (`workflow_dispatch`) on the branch of a pull request. Pass `base`
+with the base branch, as `origin/main`, to land, reconcile, recover, and rollback there,
+and run status and export in a job that checks out the base branch. This is from
+GitHub's documentation, and was not tried with these events.
+
+Before `land`, the action also fetches the head
 of the pull request, for the check that it is merged; if that fails, nothing is
 said and tfbraid lands with a note. It does not land from the checkout of a
 pull request that is not merged, unless `base` names the base branch. An apply with `wait` that waited for another
@@ -88,7 +109,7 @@ action builds from source at the pinned commit.
 | `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |
 | `isolate-file` | plan with `isolate` | files and directories that the engine can read as well, one absolute path on each line (`-isolate-file`) |
 | `isolate-credentials` | plan with `isolate` | `true` gives the engine AWS credentials of its own (`-isolate-credentials`), from the three variables `TFBRAID_ISOLATED_AWS_*` in `env` of the step. Default `false`; anything else than these two is an error |
-| `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts) |
+| `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts). For reconcile and rollback it is by hand only: the action refuses the input, and a person runs `tfbraid reconcile -accept-loss` or `tfbraid rollback -accept-loss` at a machine |
 | `github-token` | plan, apply, land | default: none, and no comment is written. With a token the job that ran tfbraid writes the comment itself: see [one job with a token](#one-job-with-a-token) |
 | `github-token` | status, reconcile, export, recover, rollback | writes nothing. As for every command that installs tfbraid, the step that downloads a release reads its attestation with it; default: the token of the job |
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
@@ -133,7 +154,16 @@ is not empty and differs from the default: `auto-approve: "false"` is no more
 than leaving it out, and so is an expression that comes out empty. Take the
 input out of the step, because a later version refuses it and the step then
 fails. The inputs of `isolate` and `accept-loss` are refused already, with any
-command that they are not for.
+command that they are not for. For reconcile the refusal of `accept-loss` says
+where it is done instead: by hand, at a machine.
+
+One input is used by a command only with another one: `actor` with reconcile
+counts for what `apply-base` applies. Without `apply-base` nothing records who
+asked, and the action warns in the same two places:
+
+```
+tfbraid: warning: the command reconcile does not use the input actor without apply-base
+```
 
 Outputs: `result`, `exit-code`, `digest` (for an approval by a comment, the one that
 was approved), `commit` (for plan and apply, the
@@ -1577,6 +1607,14 @@ the environment of the applies, with its reviewers:
           digest: ${{ inputs.digest }}
 ```
 
+One thing of reconcile is by hand only: `tfbraid reconcile -accept-loss <address>`,
+which lets the state follow what the base branch finds for a resource whose object
+may still be where the provider looked before
+([what reconcile reports](rollback-and-reconcile.md#reconcile)). Somebody has to have looked there
+first, and a run on a schedule has nobody. The action refuses the input
+`accept-loss` with `command: reconcile`, and the message says so: a person runs it
+at a machine, in a checkout of the base branch.
+
 ## Recover by hand
 
 When the job of an apply died, its transaction keeps what it reserved, and the
@@ -1584,6 +1622,11 @@ report of a later plan or apply names `tfbraid recover <tx>` as the next
 action ([a job that died](troubleshooting.md#a-job-that-died)). This workflow
 runs it from GitHub, for one transaction, so that nobody needs a machine with
 rights on the cloud for it.
+
+After an apply that ended with `STATE_NOT_COMMITTED`, start it when the lease of the
+transaction has run out, at the time that the finding names. Before that, recover
+changes nothing and the step fails with the error that there is nothing to recover yet
+([when the backend refuses the state](troubleshooting.md#when-the-backend-refuses-the-state)).
 
 **Who may start it.** The action runs recover only in a run started by hand
 or through the API (`workflow_dispatch`). Anyone who may write to the
@@ -2039,6 +2082,12 @@ repository: it checks the bundle against origin and pushes the one commit.
           [[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "the job apply gave no whole ID of a commit"
           [[ $TX =~ ^[0-9A-Za-z]{1,40}$ ]] || refuse "tx is not the ID of a transaction"
           [ -f "$BUNDLE" ] && [ ! -L "$BUNDLE" ] || refuse "the artifact has no bundle"
+          # The token is given to git for this address alone, below. With no
+          # address git would give it to every host, so only the address of a
+          # server is taken, as GitHub sets it: a host by its name, an optional
+          # port, and no path. A server behind a path and one that is named by
+          # an IPv6 address are not taken: push by hand then.
+          [[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || refuse "GITHUB_SERVER_URL is not https:// with the name of a host, an optional port, and no path, as https://github.com"
           format=sha1
           [ "${#COMMIT}" = 40 ] || format=sha256
           # A repository of this job, with nothing checked out, and the base
@@ -2108,7 +2157,12 @@ what brings it there. The token is given to git by a helper that reads it
 from the environment of the step, and is in no file. The helper is set for
 the server of the repository alone (`GITHUB_SERVER_URL`, which on GitHub
 Enterprise Server is that server), so git gives the token to no other
-address. `git index-pack --strict` is what checks the objects:
+address. The job takes that address only as `https://`, the name of a host,
+and an optional port, with no path, and fails before it starts git with
+anything else, with an error that says this form. So a server that is
+reached behind a path, as `https://example.com/github`, and one that is named
+by an IPv6 address, as `https://[2001:db8::1]`, are not taken: push the commit
+by hand there, from the bundle of the artifact, as described below. `git index-pack --strict` is what checks the objects:
 `fetch.fsckObjects` does not look into a bundle (git 2.43), and the script
 does not set it.
 
@@ -2202,6 +2256,23 @@ When to land depends on where the change was:
   the last line of the log of the step names the code. What protects is the
   order: close the pull request, then land. [`tfbraid reconcile`](#reconcile)
   finds what got through.
+
+  **A landing by the book has that note every time.** The pull request is
+  closed and its branch deleted, and the clone of the job has the base
+  branch and no commit of the change. So tfbraid cannot look for the change
+  in the base branch, lands, and says "this clone does not have the commits
+  of that change". The step ends well, and the last line of its log is:
+
+  ```
+  tfbraid land: ended with exit code 0, result ok, transaction 01KD4N7C3W5X8Y0Z2A4B6D8F9G LANDED, findings NOT_MERGED
+  ```
+
+  The note does not say that the change was merged, or that anything is
+  wrong. It says that this one check was not made, and that the order was
+  what protected: if the pull request was closed before the landing, nothing
+  is left to do. The note is absent only where the clone still has the
+  commits of the change, as while the branch of the closed pull request
+  exists, and the base branch has nothing of the change.
 - **The change was merged.** The rollback applied a commit that is the base
   branch without the change, and the base branch does not have that commit
   yet. Three steps, in this order:

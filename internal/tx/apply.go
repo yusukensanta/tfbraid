@@ -482,7 +482,7 @@ func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string,
 	message := "The changes are applied, but the shared state was not written: the backend did not take it, or it could not be read. " +
 		"Why is not in this report: " + engine.InTheLog + ". "
 	rebuild := fmt.Sprintf("When the backend takes a state again, tfbraid recover %s brings the shared state up to date from the log and the real resources. "+
-		"It can do so once the lease of the transaction has run out, at %s at the latest.", id, until)
+		"It can do so once the lease of the transaction has run out, at %s at the latest: before that, recover answers that there is nothing to recover yet, so wait until then.", id, until)
 	file, err := "", error(nil)
 	if opt.KeepState != "" && len(open) == 0 {
 		file, err = opt.keepState(ctx, key, id, snapshot, ours, written)
@@ -514,7 +514,7 @@ func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string,
 		message += fmt.Sprintf("The state of this transaction is in %s, as the file %s, readable by its owner only and not encrypted: "+
 			"the command of the next action has its path. "+
 			"When the backend takes a state again, tfbraid recover %s with -state and that file writes what the transaction changed from the file to the shared state, and removes the file. "+
-			"It can do so once the lease of the transaction has run out, at %s at the latest. "+
+			"It can do so once the lease of the transaction has run out, at %s at the latest: before that, recover answers that there is nothing to recover yet, so wait until then. "+
 			"Without -state, recover rebuilds the state from the log and the real resources, and the file is yours to delete.", named, filepath.Base(file), id, until)
 	}
 	return report.Finding{

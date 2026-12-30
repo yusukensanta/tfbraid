@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,4 +106,74 @@ func TestDeriveForAWorkspace(t *testing.T) {
 	if _, err := Derive(gcs, dir, "../prod"); err == nil || !strings.Contains(err.Error(), `backend "gcs"`) {
 		t.Errorf("Derive = %v, want an error about the backend", err)
 	}
+}
+
+// The directory of the engine is of the job: what an engine wrote there and
+// git does not track is read, and an entry of the commit that is checked out
+// is refused, whatever it is and however its letters are written.
+func TestCheckDataDir(t *testing.T) {
+	ctx := context.Background()
+	const refusal = "is in the commit that is checked out"
+	const selected = "mkdir .terraform && echo stage > .terraform/environment"
+	tests := []struct {
+		name   string
+		commit string // what the commit has
+		after  string // what is written after it
+		dir    string
+		want   string // part of the error, or empty for none
+	}{
+		{"nothing there", "echo x > main.tf", "", ".", ""},
+		{"written and not tracked", "echo x > main.tf", selected, ".", ""},
+		{"written and ignored", "echo .terraform > .gitignore", selected, ".", ""},
+		{"the file of the workspace", selected, "", ".", `".terraform" ` + refusal},
+		{"another file of the directory", "mkdir .terraform && echo x > .terraform/tfbraid.db", "", ".", `".terraform" ` + refusal},
+		{"a link", "mkdir elsewhere && echo stage > elsewhere/environment && ln -s elsewhere .terraform", "", ".", `".terraform" ` + refusal},
+		{"a file of the name", "echo x > .terraform", "", ".", `".terraform" ` + refusal},
+		{"other letters", "mkdir .Terraform && echo stage > .Terraform/environment", "", ".", `".Terraform" ` + refusal},
+		{"in a root module below the top", "mkdir -p a/b/.terraform && echo stage > a/b/.terraform/environment", "", "a/b", `"a/b/.terraform" ` + refusal},
+		{"in another root module", "mkdir -p a/.terraform b && echo stage > a/.terraform/environment && echo x > b/main.tf", "", "b", ""},
+		{"at the top, for a root module below it", selected + " && mkdir a && echo x > a/main.tf", "", "a", ""},
+		// The path of the root module is taken as the name that it is.
+		{"a directory named like a pattern from the top", "mkdir -p ':(top)x/.terraform' x && echo stage > ':(top)x/.terraform/environment' && echo x > x/main.tf", "", ":(top)x", `":(top)x/.terraform" ` + refusal},
+		{"beside a directory named like a pattern from the top", "mkdir -p ':(top)x' x/.terraform && echo x > ':(top)x/main.tf' && echo stage > x/.terraform/environment", "", ":(top)x", ""},
+		{"a directory named like a glob", "mkdir -p 'a*/.terraform' ab && echo stage > 'a*/.terraform/environment' && echo x > ab/main.tf", "", "a*", `"a*/.terraform" ` + refusal},
+		{"beside a directory named like a glob", "mkdir -p 'a*' ab/.terraform && echo x > 'a*/main.tf' && echo stage > ab/.terraform/environment", "", "a*", ""},
+		{"a name that only begins so", "echo x > .terraform.lock.hcl", "", ".", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := repository(t, tt.commit+"\ngit add -A && git commit -q -m base")
+			if tt.after != "" {
+				script(t, repo, tt.after)
+			}
+			err := CheckDataDir(ctx, filepath.Join(repo, tt.dir))
+			switch {
+			case tt.want == "" && err != nil:
+				t.Errorf("refused: %v", err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Errorf("got %v, want an error with %q", err, tt.want)
+			}
+		})
+	}
+	// The commit that is checked out is asked, and no other.
+	t.Run("only in another commit", func(t *testing.T) {
+		repo := repository(t, `echo x > main.tf && git add -A && git commit -q -m base
+git checkout -q -b other && mkdir .terraform && echo stage > .terraform/environment && git add -A && git commit -q -m other
+git checkout -q main`)
+		if err := CheckDataDir(ctx, repo); err != nil {
+			t.Errorf("refused: %v", err)
+		}
+		script(t, repo, "git checkout -q other")
+		if err := CheckDataDir(ctx, repo); err == nil {
+			t.Error("not refused in the checkout of the commit that has it")
+		}
+	})
+	// Nothing is tracked where there is no repository or no commit.
+	t.Run("no repository, and no commit", func(t *testing.T) {
+		for _, dir := range []string{t.TempDir(), repository(t, "mkdir .terraform && echo stage > .terraform/environment && git add -A")} {
+			if err := CheckDataDir(ctx, dir); err != nil {
+				t.Errorf("%s: %v", dir, err)
+			}
+		}
+	})
 }

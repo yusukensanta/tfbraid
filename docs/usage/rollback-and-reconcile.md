@@ -288,6 +288,16 @@ When it does not go through:
 - The apply fails part way (`PARTIAL_APPLY`): what was changed is in the
   state, and the transaction has ended. The next run reports what still
   differs, and `-apply` starts a new repair for it.
+- The changes are applied and the backend refuses the state
+  (`STATE_NOT_COMMITTED`): the repair is not landed and holds what it wrote. Its
+  state is kept where `-keep-state <directory>` or `keep_state` of
+  `.tfbraid/config.yaml` says, as for an apply, and nowhere otherwise. Then,
+  once the lease of the repair has run out, at the time that the finding names,
+  `tfbraid recover <tx> -state <file>` with the file that the finding names, or
+  `tfbraid recover <tx>` without one, and `tfbraid land <tx>`: see
+  [when the backend refuses the state](troubleshooting.md#when-the-backend-refuses-the-state).
+  `-keep-state` without `-apply` is an error, and the setting of the file is
+  passed over there: a run that applies nothing has nothing to keep.
 - The state could not be written, the process was killed, or its engine was
   killed or its output cut (`IN_DOUBT` with the next action `recover`):
   `tfbraid recover <tx>` as for any apply, and then `tfbraid land <tx>` to
@@ -344,8 +354,10 @@ tfbraid mode aggressive -actor human:alice -reason "both ran one script"   # swi
 `tfbraid mode` lists the last switches, with the transactions that were named as
 causes. Look at them first (`tfbraid show <tx>`): they usually have in common a
 type that needs a rule, or a script. Switching back is for a person: `-actor`
-has to be `human:<name>`. In GitHub Actions it is by default who started the
-workflow, and anywhere else it has to be given. `-reason`,
+has to be `human:<name>`. Anything else, `agent:` and `system:` included, is refused
+before the coordinator is opened. In GitHub Actions it is by default who started the
+workflow, if that is a person. Anywhere else, and where a bot started the workflow
+(a login that ends in `[bot]`), it has to be given. `-reason`,
 one line, is kept in the coordinator and shown in reports. The role of the
 command needs the right to write the coordinator, so it can be run by hand
 or in a job like the one that lands.

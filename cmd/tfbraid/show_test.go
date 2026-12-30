@@ -670,7 +670,9 @@ func TestShowBesideADamagedRecord(t *testing.T) {
 }
 
 // show writes the ID in a key for the types that the rules name: those of
-// tfbraid, and those of the repository's policy as HEAD has it.
+// tfbraid, and those of the repository's policy as the commit has it that the
+// settings are read from. That is HEAD, and in a job for a pull request the
+// base of the pull request.
 func TestShowGoesByThePolicy(t *testing.T) {
 	plainEnvironment(t)
 	repo := gitRepository(t, `
@@ -712,5 +714,22 @@ git add -A && git commit -q -m base`)
 			!strings.HasPrefix(got[2], "real:x/x_other/hmac:") {
 			t.Errorf("in %s: %q", dir, got)
 		}
+	}
+
+	// In a job for a pull request the rules are those of its base. What is
+	// checked out has a rule for another type, and none for the first.
+	gitScript(t, repo, `
+git update-ref refs/remotes/origin/main HEAD
+git checkout -q --detach
+printf 'version: 1\nrules:\n  - type: x_other\n' > .tfbraid/policy.yaml
+git commit -q -a -m change`)
+	t.Setenv("GITHUB_BASE_REF", "main")
+	if got := keys(repo); len(got) != 3 || !strings.HasPrefix(got[1], "real:x/x_mine/mine-1") || !strings.HasPrefix(got[2], "real:x/x_other/hmac:") {
+		t.Errorf("in a job for a pull request: %q", got)
+	}
+	// Outside of such a job it is what is checked out, as before.
+	t.Setenv("GITHUB_BASE_REF", "")
+	if got := keys(repo); len(got) != 3 || !strings.HasPrefix(got[1], "real:x/x_mine/hmac:") || !strings.HasPrefix(got[2], "real:x/x_other/other-1") {
+		t.Errorf("outside of a job for a pull request: %q", got)
 	}
 }

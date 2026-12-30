@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -531,6 +532,30 @@ func TestRunTakesAWholeIDOfTheRepository(t *testing.T) {
 		out, code := a.run()
 		if args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "; taken != (code == 0 && strings.Contains(args, " -base "+base+" ")) || !taken && (code != 1 || args != " ") {
 			t.Errorf("base of %d digits: exit %d, arguments %q\n%s", len(base), code, args, out)
+		}
+	}
+}
+
+// Every command that records who ran it is told by the script, also where
+// nobody set the input: the tfbraid of the job can be one from before its own
+// default knew a bot, and would record the bot as a person.
+func TestRunAlwaysPassesTheActor(t *testing.T) {
+	for _, command := range []string{"apply", "land", "recover", "rollback", "reconcile"} {
+		for started, want := range map[string]string{"dependabot[bot]": "agent:dependabot[bot]", "someone": "human:someone", "": "human:unknown"} {
+			a := newAction(t, command)
+			a.env["INPUT_ACTOR"], a.env["GITHUB_ACTOR"] = "", started
+			switch command {
+			case "apply":
+				a.env["INPUT_AUTO_APPROVE"] = "true"
+			case "reconcile":
+				a.env["INPUT_APPLY_BASE"], a.env["INPUT_BASE"] = "true", ""
+			}
+			out, code := a.run()
+			args := strings.Split(strings.TrimSpace(a.read("args")), " ")
+			at := slices.Index(args, "-actor")
+			if code != 0 || args[0] != command || at < 0 || at+1 >= len(args) || args[at+1] != want || strings.Count(a.read("args"), " -actor ") != 1 {
+				t.Errorf("%s, started by %q: exit %d, arguments %q, want -actor %s\n%s", command, started, code, args, want, out)
+			}
 		}
 	}
 }

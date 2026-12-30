@@ -30,8 +30,8 @@ lfs:
 - `inputs`: files and directories that every plan needs and git does not
   track, as `-input` takes them: a list of paths relative to the root module.
   See [Name what git ignores](rules-to-keep.md#rules-to-keep).
-- `keep_state`: a directory, as `-keep-state` of `apply` and `rollback` takes
-  it. If the changes are applied and the backend does not take the state, the
+- `keep_state`: a directory, as `-keep-state` of `apply`, `rollback`, and
+  `reconcile -apply` takes it. If the changes are applied and the backend does not take the state, the
   state of the transaction is written there, for `tfbraid recover -state`. A
   relative path is a place in the root module, and so in the checkout: name
   a whole path outside of it, such as one on an encrypted volume. A place in
@@ -68,6 +68,69 @@ run them in a checkout of the base branch. One consequence: a pull request that
 changes `coordinator` is applied with the old one, so land it with
 `-coordinator` and the old value.
 
+In a job of GitHub Actions for a pull request (`GITHUB_BASE_REF`, in a run for
+`pull_request` or `pull_request_target`) the change is checked out, so `HEAD` is
+no base there. Every command whose base is `HEAD` (status, show, export, mode, and
+land, recover, rollback, and reconcile without `-base` or with `-base HEAD`) reads
+the file from the base of the pull request, as `origin/` has it: the coordinator,
+the mode, and every other setting are those of the base branch, as for plan and
+apply. The job has to have fetched that branch, which the GitHub Action does before
+each of these commands. Without it the command ends with an
+error that says so, and does not read the file of the change. `tfbraid show` reads
+`.tfbraid/policy.yaml`, by which it writes keys, from the same commit as the file.
+`-coordinator` and `TFBRAID_COORDINATOR` win over the file as anywhere.
+
+**In every other run `HEAD` is read, as before.** tfbraid knows a pull request by
+`GITHUB_BASE_REF` alone, and GitHub sets that variable only in a run for `pull_request`
+or `pull_request_target`. So a command whose base is `HEAD` reads the file of the
+change wherever a job of another event checks the change out:
+
+- a run for `merge_group`, whose checkout is the branch of the merge queue, with the
+  change merged in;
+- a run for `issue_comment` that checks out the head of the pull request;
+- a run by hand (`workflow_dispatch`) on the branch of a pull request;
+- another CI.
+
+There, give `-base` and the base branch, such as `origin/main` after a fetch, to the
+commands that take it: land, recover, rollback, and reconcile, for which the action has
+the input `base`. Run status, show, export, and mode in a checkout of the base branch.
+What is said here of the three events is from GitHub's documentation of the variable
+and of the events; none of them was tried with tfbraid.
+
+**A root module in a checkout of another repository.** Where `-dir`, or
+`working-directory` of the action, is in a clone of another repository than the one of
+the pull request, the name is still that of the pull request: the file is read from
+`origin/` and the name of the base branch of the pull request, in that clone. If that
+clone has a branch of the name, as where both repositories call it `main`, its file
+is read. If it has none, the command ends with the error that says to fetch the branch,
+and the action fails the step when it has tried that fetch. Then give `-base` and a
+branch of that clone, such as `origin/main`, to the commands that take it. Status, show,
+export, and mode take none: run them in a job of another event, or, in a step that
+starts tfbraid itself, without the variable, as `env -u GITHUB_BASE_REF tfbraid status`,
+which reads what is checked out there.
+
+Only the name `HEAD` is replaced so, given or not. Every other value of `-base` is what
+the command was told, and the file is read from that commit: a branch, the ID of a
+commit, and also `@` or `HEAD~0`, which name the commit that is checked out.
+
+Only the settings move. What the command compares or applies is still its base:
+
+- `plan -base HEAD` and `apply -base HEAD` in such a job plan against `HEAD` and take the
+  file from the base of the pull request.
+- Reconcile and rollback without `-base` compare and apply `HEAD`, the change, with the
+  settings of the base of the pull request. Give them `-base` and the base branch, such
+  as `origin/main`, or run them in a checkout of the base branch.
+- The rules of `.tfbraid/policy.yaml` belong to the plan: plan, apply, rollback, and
+  reconcile read them from the commit that they plan against, and recover from the base
+  commit that the transaction recorded. With `-base` and the base branch, that commit
+  and the commit of the file are the same.
+
+One thing of a derived coordinator is read from the checkout, in every job: the
+workspace that is selected, which is `TF_WORKSPACE` or else the file
+`.terraform/environment` that the engine wrote. A command that derives the coordinator
+refuses a root module whose checked-out commit has an entry `.terraform`: see
+[Workspaces](coordinator.md#workspaces-and-one-coordinator-for-each-state).
+
 **Settings of AWS in the repository count as the base branch has them, too.** They say
 with which account tfbraid reads a coordinator in S3 and the engine a state there, and they
 can name a program that gives the credentials (`credential_process`). So every command
@@ -77,7 +140,7 @@ and is not the same in the base. The same goes for `~/.aws/config` and
 `~/.aws/credentials` where the home directory is in the repository. The error names the
 file and what leads to it.
 
-The base is the commit of `-base`. A command that has none (status, show, export, mode),
+The base is the commit of `-base`, the one that the file is read from. A command that has none (status, show, export, mode),
 or was given none or `HEAD` (land, recover, rollback, reconcile), takes the base of the
 pull request where GitHub Actions names one (`GITHUB_BASE_REF`, in
 a run for `pull_request` or `pull_request_target`, as `origin/` has it), and otherwise

@@ -122,8 +122,8 @@ however old, and what changed since `-since` (28 days); the first line says the
 time.
 
 **A name is no proof of identity.** `-actor` is what the job said, by default
-`human:` and `GITHUB_ACTOR` or `USER` (the GitHub Action names a bot
-`agent:`), and whoever can write the coordinator
+`human:` and `GITHUB_ACTOR` or `USER`, or `agent:` and `GITHUB_ACTOR` where that
+login ends in `[bot]` (the GitHub Action names them alike), and whoever can write the coordinator
 can write any name. Set it in your workflows, for `apply`, `land`, `rollback`,
 `reconcile -apply`, and `recover`, and treat it as a label. For who approved
 what, take the commit and the plan digest from `approval_checked` in `show`
@@ -361,6 +361,9 @@ How to read it:
   the journal unless you give `-object-ids`. A key on a real object reads as in
   a report: with the ID for a type that the rules of the policy name, and with
   a keyed digest, `hmac:...`, for any other, the same in the report and here.
+  The policy is that of the commit that `.tfbraid/config.yaml` is read from
+  (see [Settings in the repository](settings.md#settings-in-the-repository)): `HEAD`, and in a job
+  for a pull request the base of the pull request.
   You need `-object-ids` to find an object that an apply created, for instance
   to import or delete it. Do not put that output in a public place.
 - Addresses are printed with their instance keys. If a change uses a generated

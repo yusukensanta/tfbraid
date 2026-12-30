@@ -72,8 +72,10 @@ The exit code is 0 if anything was found and 1 if not.`, stdout, stderr)
 		defer store.Close()
 		// The rules of the repository where it can be read, else those of
 		// tfbraid, which name no more types: the keys that they decide
-		// about are then written with less, never with more.
-		policy, err := tx.RepositoryPolicy(ctx, *dir, "HEAD")
+		// about are then written with less, never with more. They are read
+		// from the commit that the settings are read from (configure): in a
+		// job for a pull request that is the base of the pull request.
+		policy, err := tx.RepositoryPolicy(ctx, *dir, c.settings)
 		if err != nil {
 			if policy, err = verify.Builtin(); err != nil {
 				return txrecord.Document{}, err

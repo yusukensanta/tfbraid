@@ -45,6 +45,8 @@ echo 'resource "terraform_data" "a" { input = "0" }' > infra/a.tf
 echo 'resource "terraform_data" "b" { input = "0" }' > infra/b.tf
 git add -A && git commit -q -m base
 (cd infra && '`+bin+`' init >/dev/null && '`+bin+`' apply -auto-approve >/dev/null)
+echo 'resource "terraform_data" "c" { input = "0" }' > infra/c.tf
+git add -A && git commit -q -m 'c, which nobody applied'
 git checkout -q -b b main
 echo 'resource "terraform_data" "b" { input = "1" }' > infra/b.tf
 git commit -q -a -m 'change b'
@@ -168,5 +170,55 @@ printf 'keep_state: of-the-work-tree\n' > .tfbraid/config.yaml`)
 	}
 	if want := map[string]string{"a": "1", "b": "1"}; !maps.Equal(inputs, want) {
 		t.Errorf("the shared state has the inputs %v, want %v\n%s", inputs, want, state)
+	}
+
+	// The repair of "reconcile -apply" is an apply, and keeps its state in
+	// the same place: here that of the file of the base, whose configuration
+	// it applies. That has c, which nobody applied; a and b are held by
+	// their transactions, which did not land.
+	if err := os.WriteFile(down, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, stderr := tfbraid(4, "reconcile", "-base", "main", "-apply", "-auto-approve", "-engine", offline)
+	var fd struct{ Command []string }
+	for _, f := range r.Findings {
+		if f.Code == "STATE_NOT_COMMITTED" {
+			fd.Command = f.NextActions[0].Command
+		}
+	}
+	kept := filepath.Join(root, "kept", "tfbraid-"+r.Transaction.ID+".tfstate")
+	if want := []string{"tfbraid", "recover", r.Transaction.ID, "-state", kept}; r.Transaction.Status != "APPLIED" || !slices.Equal(fd.Command, want) {
+		t.Fatalf("the repair: %+v, the finding says %v, want %v\n%s", r, fd.Command, want, stderr)
+	}
+	if info, err := os.Stat(kept); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the kept state of the repair: %v, %v", info, err)
+	}
+	for _, other := range []string{"of-the-change", "of-the-work-tree"} {
+		if exists(filepath.Join(root, other)) || exists(filepath.Join(repo, other)) {
+			t.Errorf("the place %s was used", other)
+		}
+	}
+}
+
+// The option is for what "reconcile -apply" applies. Without -apply nothing
+// is applied, and the option is refused like the approval of nothing; the
+// setting of the file says nothing about one run, and is passed over.
+func TestReconcileKeepsStateWithApplyOnly(t *testing.T) {
+	plainEnvironment(t)
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{{"reconcile", "-keep-state", "kept"}, {"reconcile", "-dry-run", "-keep-state", "kept"}} {
+		code, _, stderr := runCommand(t, append(args, "-coordinator", "redis://x")...)
+		if code != exitError || !strings.Contains(stderr, "-keep-state is for the state of what -apply applies: give -apply with it") || exists("kept") {
+			t.Errorf("%v: exit code %d\n%s", args, code, stderr)
+		}
+	}
+	// With -apply it gets as far as the coordinator.
+	if code, _, stderr := runCommand(t, "reconcile", "-apply", "-auto-approve", "-keep-state", "kept", "-coordinator", "redis://x"); code != exitError ||
+		!strings.Contains(stderr, "want s3://bucket/prefix") || strings.Contains(stderr, "-keep-state") {
+		t.Errorf("exit code %d\n%s", code, stderr)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"reconcile", "-help"}, &stdout, &stderr); code != exitOK || !strings.Contains(stderr.String(), "-keep-state directory") {
+		t.Errorf("exit code %d\n%s", code, stderr.String())
 	}
 }

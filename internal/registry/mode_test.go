@@ -2,6 +2,7 @@ package registry
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -151,8 +152,11 @@ func TestSwitchMode(t *testing.T) {
 		"aggressive at first":     {reg, ModeChange{To: Aggressive, Actor: human, Reason: "x"}, "aggressive already"},
 		"strict twice":            {strict, ModeChange{To: Strict, Actor: human}, "strict already"},
 		"another mode":            {reg, ModeChange{To: "careful", Actor: human}, `unknown mode "careful"`},
-		"back by an agent":        {strict, ModeChange{To: Aggressive, Actor: Actor{Kind: "agent", Name: "a"}, Reason: "x"}, "only a person"},
-		"back by the system":      {strict, ModeChange{To: Aggressive, Actor: Actor{Kind: "system", Name: "a"}, Reason: "x"}, "only a person"},
+		"back by an agent":        {strict, ModeChange{To: Aggressive, Actor: Actor{Kind: "agent", Name: "a"}, Reason: "x"}, ErrNotAPerson.Error()},
+		"back by the system":      {strict, ModeChange{To: Aggressive, Actor: Actor{Kind: "system", Name: "a"}, Reason: "x"}, ErrNotAPerson.Error()},
+		"back by nobody":          {strict, ModeChange{To: Aggressive, Reason: "x"}, ErrNotAPerson.Error()},
+		"back by no name":         {strict, ModeChange{To: Aggressive, Actor: Actor{Kind: "human"}, Reason: "x"}, ErrNotAPerson.Error()},
+		"back by another kind":    {strict, ModeChange{To: Aggressive, Actor: Actor{Kind: "bot", Name: "a"}, Reason: "x"}, ErrNotAPerson.Error()},
 		"by nobody":               {reg, ModeChange{To: Strict}, "invalid actor"},
 		"back without a reason":   {strict, ModeChange{To: Aggressive, Actor: human, Reason: " "}, "a reason is required"},
 		"a reason of two lines":   {strict, ModeChange{To: Aggressive, Actor: human, Reason: "a\nb"}, "control characters"},
@@ -180,6 +184,47 @@ func TestSwitchMode(t *testing.T) {
 	}
 	if mode, err := many.Mode(); len(many.ModeChanges) != maxModeChanges || mode != Aggressive || err != nil {
 		t.Errorf("%d switches, %q, %v", len(many.ModeChanges), mode, err)
+	}
+}
+
+// Only a person may switch strict mode off, and that is asked of a switch
+// that is made, not of one that is recorded: a registry in which another
+// kind switched, as an older version or another program can have left it, is
+// read, obeyed, and switched like any other.
+func TestASwitchByAnotherKindIsStillRead(t *testing.T) {
+	for _, actor := range []Actor{{Kind: "agent", Name: "a"}, {Kind: "system", Name: "s"}, {Kind: "bot", Name: "b"}, {}} {
+		if err := MaySwitchBack(actor); !errors.Is(err, ErrNotAPerson) {
+			t.Errorf("%+v may switch back: %v", actor, err)
+		}
+	}
+	if err := MaySwitchBack(Actor{Kind: "human", Name: "h"}); err != nil {
+		t.Error(err)
+	}
+	for name, last := range map[string]string{
+		"off by an agent":            `{"to": "aggressive", "seq": 5, "actor": {"kind": "agent", "name": "a"}, "reason": "r"}`,
+		"off by the system":          `{"to": "aggressive", "seq": 5, "actor": {"kind": "system", "name": "s"}, "reason": "r"}`,
+		"off by a kind that is none": `{"to": "aggressive", "seq": 5, "actor": {"kind": "bot", "name": "b"}, "reason": "r"}`,
+	} {
+		var reg Registry
+		doc := `{"version": 4, "seq": 9, "mode_changes": [{"to": "strict", "seq": 3, "actor": {"kind": "system", "name": "tfbraid reconcile"}}, ` + last + `]}`
+		if err := json.Unmarshal([]byte(doc), &reg); err != nil {
+			t.Fatal(err)
+		}
+		if mode, err := reg.Mode(); mode != Aggressive || err != nil || reg.CountFrom() != 5 || reg.CheckForm() != nil {
+			t.Errorf("%s: %q, %v, counted from %d, %v", name, mode, err, reg.CountFrom(), reg.CheckForm())
+		}
+		// It reserves, and the next switches are made on top of it.
+		if _, d, err := Reserve(reg, newTx("A", 0, write("a")), true, t0, opt); err != nil || d.Outcome != Granted {
+			t.Errorf("%s: %+v, %v", name, d, err)
+		}
+		back := aggressively(t, strictly(t, reg))
+		if mode, err := back.Mode(); mode != Aggressive || err != nil || len(back.ModeChanges) != 4 || back.ModeChanges[1].Actor.Kind == "human" {
+			t.Errorf("%s: %q, %v, %+v", name, mode, err, back.ModeChanges)
+		}
+		out, err := json.Marshal(back)
+		if err != nil || !strings.Contains(string(out), `"reason":"r"`) {
+			t.Errorf("%s: the record was not kept: %s, %v", name, out, err)
+		}
 	}
 }
 
@@ -255,4 +300,28 @@ func TestHolderOfATypeOvertakesWhoWaitsForItInStrictMode(t *testing.T) {
 	reserve(t, without, over, now, Granted)
 	// Whoever holds nothing queues behind it.
 	reserve(t, without, newTx("NEW", reg.Seq, adding(kind)), now, Blocked)
+}
+
+// SwitchMode refuses whoever is no person by itself: a caller that asked
+// nothing before, as a program that updates a coordinator without the
+// command, gets ErrNotAPerson, and the registry that it holds is the one that
+// it gave. The same switch by a person is made, so the actor alone decides.
+func TestSwitchModeRefusesWhoIsNoPersonByItself(t *testing.T) {
+	strict := strictly(t, New())
+	change := ModeChange{To: Aggressive, At: t0, Reason: "looked at it"}
+	for _, actor := range []Actor{{Kind: "agent", Name: "a"}, {Kind: "system", Name: "s"}, {Kind: "bot", Name: "b"}, {Kind: "human"}, {}} {
+		change.Actor = actor
+		next, err := SwitchMode(strict, change)
+		if !errors.Is(err, ErrNotAPerson) || !reflect.DeepEqual(next, strict) {
+			t.Errorf("%+v: %v", actor, err)
+		}
+		if mode, err := next.Mode(); err != nil || mode != Strict {
+			t.Errorf("%+v: the mode is %q, %v", actor, mode, err)
+		}
+	}
+	change.Actor = Actor{Kind: "human", Name: "h"}
+	next, err := SwitchMode(strict, change)
+	if mode, _ := next.Mode(); err != nil || mode != Aggressive {
+		t.Errorf("a person: %q, %v", mode, err)
+	}
 }

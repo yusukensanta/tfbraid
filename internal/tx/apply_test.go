@@ -824,7 +824,8 @@ func TestApplyKeepsNoStateWhenThePushIsRefused(t *testing.T) {
 		t.Errorf("%+v", fd)
 	}
 	for _, part := range []string{"The changes are applied", "the shared state was not written", "in the log of this run",
-		"Nothing of the state of this transaction was kept on disk", "tfbraid recover " + id + " brings the shared state up to date", "lease"} {
+		"Nothing of the state of this transaction was kept on disk", "tfbraid recover " + id + " brings the shared state up to date", "lease",
+		"before that, recover answers that there is nothing to recover yet, so wait until then"} {
 		if !strings.Contains(fd.Message, part) {
 			t.Errorf("the message lacks %q: %s", part, fd.Message)
 		}

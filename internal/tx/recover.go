@@ -895,8 +895,12 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	case tx.Status == registry.Partial:
 		return rep, fmt.Errorf("transaction %s is PARTIAL: what it did is in the state already. Apply its change again, or end it as it is with \"tfbraid land -unfinished -base origin/main\"", tx.ID)
 	default:
-		return rep, fmt.Errorf("transaction %s is %s: there is nothing to recover. "+
-			"One that stops being renewed becomes QUARANTINED when its lease runs out, at %s",
+		// Also the answer after an apply whose state the backend did not
+		// take (STATE_NOT_COMMITTED), whose transaction is APPLIED until
+		// its lease has run out: the finding of that apply names the time.
+		return rep, fmt.Errorf("transaction %s is %s: there is nothing to recover yet. "+
+			"One that stops being renewed becomes QUARANTINED when its lease runs out, at %s. "+
+			"Wait until then, and run recover again: an apply that ended without writing the state is recovered from that time on",
 			tx.ID, tx.Status, tx.LeaseUntil.Format(time.RFC3339))
 	}
 	all, err := c.Events(ctx, tx.ID)

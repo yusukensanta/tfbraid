@@ -37,11 +37,6 @@ type reservedApply struct {
 	keeps  string   // what a partial apply says about its footprint
 	retry  []string // the command that goes on after a partial apply
 	digest string   // the digest that was given, for the log
-	// always: the state that the engine left is asked for what to commit also
-	// where the plan was to write nothing, and one that cannot be read is then
-	// reported. A rollback did so and an apply did not, before the two had one
-	// path, and nothing says why: each keeps what it did.
-	always bool
 	// begin makes the transaction APPLYING. A rollback takes over in the same
 	// step what the transaction that it undoes still holds.
 	begin func(*holder) error
@@ -155,11 +150,14 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 	left, readErr := p.leftState(applyErr)
 	ours = left.data
 	created.lostState = left.lost
-	commitErr := error(nil)
-	if len(written) > 0 || a.always {
-		if readErr != nil {
-			commitErr = readErr
-		} else if open, written, commitErr = p.toCommit(created, ours, private, applyErr, opt.logf); commitErr == nil && len(written) > 0 {
+	// The state that the engine left is asked for what to commit also where
+	// the plan was to write nothing, and one that cannot be read is reported
+	// there as anywhere: the engine ran, or the code of the change did, and
+	// nothing else says what that left. A state that can be read has nothing
+	// to commit then, and nothing is pushed.
+	commitErr := readErr
+	if readErr == nil {
+		if open, written, commitErr = p.toCommit(created, ours, private, applyErr, opt.logf); commitErr == nil && len(written) > 0 {
 			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 		}
 	}

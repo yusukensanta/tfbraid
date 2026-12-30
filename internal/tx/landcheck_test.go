@@ -278,9 +278,22 @@ git checkout -q -b rewritten main; echo a7 > a; git commit -q -a -m other; git c
 			if n := (LandOptions{Dir: s.repo, Coordinator: c}).notMerged(ctx, tx, s.base, false); strings.Contains(n.Message, "tfbraid rollback") != (tt.refused == "") {
 				t.Errorf("land offers a rollback: %s", n.Message)
 			}
+			// What a landing with Checked says of a rollback of it that ran
+			// on the base branch as it was, about a commit of now.
+			rollback := registry.Tx{ID: "RB" + id, Kind: "rollback", Reverts: id, BaseSHA: main, HeadSHA: main}
+			has, untold, undoneErr := (LandOptions{Dir: s.repo, Coordinator: c}).hasUndone(ctx, rollback, main)
+			if has || undoneErr != nil || strings.Contains(untold, "git could not read") {
+				t.Errorf("hasUndone: %t, %q, %v", has, untold, undoneErr)
+			}
 			if tt.refused != "" {
 				if !errors.Is(err, errNoChange) || !strings.Contains(err.Error(), tt.refused) {
 					t.Errorf("%v", err)
+				}
+				// No change at all is nothing that could have been merged,
+				// and no note. A change that cannot be told is said as that.
+				if none := strings.Contains(tt.refused, "no change of its own"); none != (untold == "") || none != errors.Is(err, errNoOwnChange) ||
+					!none && untold != "transaction "+id+" was applied in attempts of commits that do not follow each other, so nothing says which change it stands for." {
+					t.Errorf("hasUndone says %q of a transaction that changeOf refuses with %v", untold, err)
 				}
 				return
 			}
@@ -1514,6 +1527,34 @@ func TestLandWithCheckedRefusesARollbackWhoseChangeWasMergedSince(t *testing.T) 
 			t.Errorf("again: %+v, %v", rep, err)
 		}
 	})
+}
+
+// A rollback of a transaction that changed no file, as one of an empty commit
+// or of the base commit itself, has nothing that could have been merged
+// since. With Checked it lands without a note: before, the note said that git
+// could not read the change, which was not so.
+func TestLandWithCheckedOfARollbackOfNoChange(t *testing.T) {
+	for name, head := range map[string]string{
+		"the base commit itself": "",
+		"an empty commit":        "git checkout -q -b empty main; git commit -q --allow-empty -m nothing; git checkout -q main",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newLandScene(t), logOf(t)
+			undone := registry.Tx{ID: "A", PRRef: "o/r#7", BaseSHA: s.base, HeadSHA: s.base}
+			if head != "" {
+				s.script(head)
+				undone.HeadSHA = s.git("rev-parse empty")
+			}
+			applied(t, c, undone)
+			applied(t, c, registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: s.base, HeadSHA: s.base})
+			s.script("echo later > later; git add -A; git commit -q -m later")
+			var log strings.Builder
+			rep, err := Land(ctx, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "main", Coordinator: c, Log: &log})
+			if err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 || strings.Contains(log.String(), "could not") {
+				t.Errorf("%+v, %v; log %s", rep, err, log.String())
+			}
+		})
+	}
 }
 
 // A repair applied a commit of the base branch, and a second landing with

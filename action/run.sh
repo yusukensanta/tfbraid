@@ -140,7 +140,13 @@ add_lines() {
 }
 # The files that the plan needs and git does not track.
 add_inputs() { add_lines -input "${INPUT_INPUTS:-}"; }
-# Who asks, for the record of a transaction.
+# Who asks, for the record of a transaction: the input, or who started the
+# workflow, with the login of a bot as an agent. tfbraid has the same default
+# by itself (defaultActor), and the script says it all the same: the tfbraid
+# of a job can be older than that default (the input version, a binary that an
+# earlier step installed), and would record a bot as a person. The rule is
+# written twice for that, and a test holds the two against each other
+# (TestTheActionNamesTheActorAlike in cmd/tfbraid).
 add_actor() {
   local actor=$INPUT_ACTOR
   if [ -z "$actor" ]; then
@@ -181,6 +187,11 @@ add_approval() {
 # commit is from before the state was moved; a rollback applies the commit
 # that it is given without the change, and one from before a later merge
 # would undo that merge with it. Without, the branch is as the clone has it.
+#
+# With "settings" the branch is the base of the pull request of the job, which
+# tfbraid reads the settings from (settings_base, below): the job goes on with
+# the branch as the clone has it if the fetch fails, and fails if the clone
+# has none, where tfbraid would read nothing.
 must_form="A landing records the commit of the base branch as origin has it now"
 must_fetch="a landing must not record a commit of it that may be old"
 if [ "$cmd" = recover ]; then
@@ -218,7 +229,35 @@ base_for() {
   # What git says can have text of the remote in it: no control characters.
   [ -z "$said" ] || quoted "$(printf '%s\n' "$said" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  git: /')"
   [ "$mode" != must ] || fail "could not fetch the base branch from origin, and $must_fetch"
+  if [ "$mode" = settings ]; then
+    git_in_dir rev-parse -q --verify "$base_arg^{commit}" >/dev/null 2>&1 ||
+      fail "could not fetch the base branch from origin, and this clone does not have it: in a job for a pull request, tfbraid reads .tfbraid/config.yaml and the settings of AWS from the base of the pull request, and not from what is checked out. Check out with the credentials that a fetch needs, or with fetch-depth: 0, which brings the branch"
+    echo "tfbraid: warning: could not fetch the base branch from origin. tfbraid reads .tfbraid/config.yaml and the settings of AWS from it as this clone has it."
+    return 0
+  fi
   echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
+}
+
+# given_base is what tfbraid takes for its base: what follows -base where this
+# script passes one, and HEAD where tfbraid is given none.
+given_base=HEAD
+
+# In a job for a pull request (GITHUB_BASE_REF) the change is checked out, and
+# a command of tfbraid whose base is HEAD reads .tfbraid/config.yaml and the
+# settings of AWS from the base of the pull request, refs/remotes/origin/NAME,
+# and ends with an error in a clone that lacks it: status and export, which
+# have no other base, and land, reconcile, recover and rollback where they are
+# given none. That is the rule of tfbraid (baseOfSettings), and this is all
+# that the script knows of it. The checkout of a pull request has no branch of
+# origin unless it was told to fetch them, so the branch is fetched here, as
+# for a plan. A command that is given another base reads that, and nothing is
+# fetched for its settings.
+settings_base() {
+  local ref=${GITHUB_BASE_REF:-}
+  [ "$given_base" = HEAD ] && [ -n "$ref" ] || return 0
+  # GitHub names a branch. What is none is left to tfbraid, which says so.
+  git check-ref-format "refs/heads/$ref" 2>/dev/null || return 0
+  base_for "refs/remotes/origin/$ref" settings
 }
 
 whole_id() {
@@ -285,6 +324,7 @@ newer_base() {
     fail "the job is run again, and the branch that was pushed no longer has the commit that is checked out: its history was rewritten since. A landing would record a commit that the base branch lacks. Land by hand, with base set to the base branch"
   echo "tfbraid: the job is run again: the landing records the base branch as it is now"
   args+=(-base "refs/remotes/origin/$branch")
+  given_base=refs/remotes/origin/$branch
 }
 
 # The landing of the transaction of a pull request, after its merge.
@@ -311,6 +351,7 @@ land_by_pr() {
   if [ -n "$INPUT_BASE" ]; then
     base_for "$INPUT_BASE" must
     args+=(-base "$base_arg")
+    given_base=$base_arg
   fi
   if [ -z "$INPUT_BASE" ]; then newer_base; fi
   fetch_head
@@ -342,6 +383,7 @@ case $cmd in
       head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
     fi
     args+=(-dir "$dir" -base "$base_arg" -head "$head")
+    given_base=$base_arg
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
     add_inputs
@@ -435,6 +477,7 @@ case $cmd in
       # the rollback applied, which is on a branch only where it was pushed.
       # Nothing else of land: not -unfinished, not -unmerged, and not -pr.
       args+=(-checked -base "$base_arg" "$land_tx")
+      given_base=$base_arg
     else
       land_by_pr
     fi
@@ -450,6 +493,7 @@ case $cmd in
     if [ -n "$INPUT_BASE" ]; then
       base_for "$INPUT_BASE"
       args+=(-base "$base_arg")
+      given_base=$base_arg
     fi
     [ -z "$engine" ] || args+=(-engine "$engine")
     add_inputs
@@ -513,6 +557,7 @@ case $cmd in
     if [ -n "$INPUT_BASE" ]; then
       base_for "$INPUT_BASE" must
       args+=(-base "$base_arg")
+      given_base=$base_arg
     fi
     if [ "$cmd" = rollback ]; then
       [ -z "${INPUT_DIGEST:-}" ] || args+=(-digest "$INPUT_DIGEST")
@@ -528,6 +573,8 @@ case $cmd in
     args+=("$tx")
     ;;
 esac
+# Before tfbraid is started, and after everything that this script refuses.
+settings_base
 # An export is no report: it has options and a format of its own.
 if [ "$cmd" = export ]; then args+=(-format json); fi
 
@@ -643,9 +690,13 @@ if matches "$transaction" '^[0-9A-HJKMNP-TV-Z]{26}$'; then
 fi
 # What a recover found, and what a rollback says of its plan or of what it
 # did: the codes of the findings, which are words of tfbraid. The landing of
-# one transaction has them, too: NOT_MERGED beside a landing that was refused
-# is for a base branch that lacks the commit, and for a clone that cannot
-# tell, and the report says which.
+# one transaction has them, too. NOT_MERGED beside a landing that was refused
+# (exit code 3, result blocked) is for a base branch that lacks the commit,
+# for a clone that cannot tell, and for a rollback whose change was merged
+# since. Beside a landing that went through (exit code 0, result ok,
+# transaction LANDED) it is the note of a rollback of a change that was not
+# merged, for which the clone could not tell whether the base branch got that
+# change since. The report says which.
 if [ "$cmd" = recover ] || [ "$cmd" = rollback ] || [ -n "$land_tx" ]; then
   codes=$(jq -r '[.findings[]? | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
   if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then said="$said, findings $codes"; fi
