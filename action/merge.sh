@@ -275,13 +275,20 @@ if [ "$path" = comment ]; then
   # The comment is on one pull request, and the check asks about that one.
   [ "$(jq -r --arg number "$number" '.issue.number | type == "number" and tostring == $number' "${GITHUB_EVENT_PATH:-/nonexistent}" 2>/dev/null)" = true ] ||
     refuse approval "the comment that started this run is not on the pull request that pr names, or the event of this run cannot be read" "Give pr the pull request of the comment, as the example of the workflow does. If the pull request is to be merged all the same, a person merges it."
-  found=$(mktemp "${RUNNER_TEMP:-/nonexistent}/tfbraid-merge-approval.XXXXXX" 2>/dev/null) ||
-    refuse approval "this job has no place for the answer of the check of the approval (RUNNER_TEMP)" "See that RUNNER_TEMP names a directory that the job can write to. If the pull request is to be merged all the same, a person merges it."
   # The check runs beside this script, which waits for it: so a signal of the
   # runner, where the run is cancelled or its time is over, is taken here at
   # once (stopped). Without it the script would end, the check would go on
-  # until its call to GitHub ends, and the step would have no output.
-  #
+  # until its call to GitHub ends, and the step would have no output. The
+  # signal is taken before the file for the answer is made: one that comes when
+  # there is a file and no check yet leaves no file either.
+  code=0
+  trap 'stopped 143' TERM
+  trap 'stopped 130' INT
+  # A refusal is not stopped as the check is: it has its own outputs.
+  found=$(mktemp "${RUNNER_TEMP:-/nonexistent}/tfbraid-merge-approval.XXXXXX" 2>/dev/null) || {
+    trap - TERM INT
+    refuse approval "this job has no place for the answer of the check of the approval (RUNNER_TEMP)" "See that RUNNER_TEMP names a directory that the job can write to. If the pull request is to be merged all the same, a person merges it."
+  }
   # check: the process that calls this becomes the check. It is for a process
   # of its own, as below, and never for the script itself.
   check() {
@@ -289,9 +296,6 @@ if [ "$path" = comment ]; then
     export INPUT_GITHUB_TOKEN="$token" INPUT_MERGE_METHOD="$method" GITHUB_OUTPUT="$found"
     exec "${BASH:-bash}" "$(dirname "${BASH_SOURCE[0]}")/approval.sh"
   }
-  code=0
-  trap 'stopped 143' TERM
-  trap 'stopped 130' INT
   # Started with nowhere to say anything, as every process that a script goes
   # on beside (call of github.sh has why), and the check itself then has the
   # errors of the step again, under the number 8.

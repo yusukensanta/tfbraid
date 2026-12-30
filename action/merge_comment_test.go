@@ -953,9 +953,26 @@ func TestMergeShowsWhatTheCheckSays(t *testing.T) {
 // The signal can come when the job has just started the check and has not
 // noted which process it is, and when the check has ended and its answer is
 // not read yet. The check is ended all the same, an answer that approves is
-// not taken, and nothing is merged.
+// not taken, and nothing is merged. It can also come before there is a check:
+// before the file for its answer is made, and when the file is there. The
+// step has the outputs of a refusal then as well, and the file is not left.
 func TestMergeThatIsStoppedAroundTheCheckMergesNothing(t *testing.T) {
 	for sig, want := range map[string]int{"TERM": 143, "INT": 130} {
+		for name, line := range map[string]string{
+			"before the file of the answer is made":                 "found=$(mktemp",
+			"when the file of the answer is made, before the check": "check() {",
+		} {
+			t.Run(sig+", "+name, func(t *testing.T) {
+				t.Parallel()
+				c := newCommentMerge(t, mergeLine("squash"), "squash")
+				c.writeAnswers()
+				out, code := c.stoppedAt(line, 1, sig)
+				c.mustBeStopped(out, code, want)
+				if out != stoppedWhileItChecked || strings.Contains(c.read("gh"), asksList) {
+					t.Errorf("the log:\n%s\nthe calls:\n%s", out, c.read("gh"))
+				}
+			})
+		}
 		t.Run(sig+", as the check is started", func(t *testing.T) {
 			t.Parallel()
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
