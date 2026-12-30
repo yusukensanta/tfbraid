@@ -474,9 +474,15 @@ All of "What it is worth" above, and:
   would have merged without any question. A workflow that merges on
   `workflow_dispatch` or `workflow_run` with no environment that has reviewers is
   asked nothing by this command, as before this record.
-- **Between the check and the merge** are the questions for the files and the rules,
-  some seconds. An edit of the comment in that time comes too late. GitHub compares
-  the commit at the merge itself.
+- **An approval that is taken back late is not seen.** The comment is read again once,
+  in step 3 of the check, which is its second question to GitHub. An edit or a
+  deletion after that answer comes too late, and the time from there to the merge is
+  not some seconds: it holds the rest of the check, with the runs of the plan, its
+  artifact, the pull request, and who pushed, and then the files and the rules of the
+  merge, each question with its limit, of 30 seconds, of 120 for a list with all of
+  its pages or the download, and of 60 for the files together. Where GitHub answers
+  at once that is seconds. Where it is slow it can be minutes. GitHub compares the
+  commit at the merge itself, and nothing compares the comment there.
 - **The approver has to read the line,** and not only the commit: whoever may edit the
   comment of the plan can swap the two blocks, or the sentences before them. The line
   says in its own words what it approves, and that is why the method is no code or
