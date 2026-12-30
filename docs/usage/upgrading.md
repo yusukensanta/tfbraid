@@ -186,9 +186,25 @@ merge` in a run on `issue_comment` now asks GitHub whether the comment of the ru
 approves the merge, and needs `digest` and `plan-workflow` for it: a workflow that
 merged there on its own design, which no example had, fails until it is set up as
 [approve the merge with the comment](github-actions.md#approve-the-merge-with-the-comment)
-has it. A merge after a review of an environment is as it was. A step `approval` after a
+has it. A merge after a review of an environment, in a run on `workflow_run` or
+`workflow_dispatch`, is as it was, with one difference: given `digest`,
+`plan-workflow`, or `self-approval: "true"`, which were ignored there, the step now
+ends with an error and merges nothing, since nothing is compared with them. Take them
+out of that step. A step `approval` after a
 review that is given `merge-method`, which was a warning, is refused: the method there
 comes from the comment of the plan.
+
+Upgrading from v0.5.0 or older, if a step with `command: merge` runs on another event
+than `workflow_run`, `workflow_dispatch`, or `issue_comment`: the step now fails with the
+refusal `event`, before it asks GitHub anything, and merges nothing. Before, it merged
+on every event, as after the review of an environment. That is so on `pull_request`,
+`pull_request_target`, `pull_request_review`, `pull_request_review_comment`,
+`discussion_comment`, `push`, `schedule`, and every other one, in a reusable workflow as
+well, which has the event of the workflow that calls it. No example had such a
+workflow. Move the job that merges into the run that applies after an approval, as
+[merge and land in the same run](github-actions.md#merge-and-land-in-the-same-run) and
+[approve the merge with the comment](github-actions.md#approve-the-merge-with-the-comment)
+have it; until then a person merges, and the workflow to land follows on the push.
 
 Upgrading from v0.5.0 or older, with the commands comment and approval of the action, or a
 `github-token` for a job that runs tfbraid: a call to GitHub that gets no answer is now

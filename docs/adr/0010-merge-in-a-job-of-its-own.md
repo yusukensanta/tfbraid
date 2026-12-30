@@ -336,9 +336,28 @@ job before it, `committed` and the digest, and neither of them can make a merge 
 a comment that does not approve one. ADR 0011 has the checks, the three new words of a
 refusal (`apply-only`, `method`, `approval`), and what stays unsafe.
 
-**Nothing changes after a review.** In a run on any other event the command is as
-above. It refuses the inputs of the check there (`digest`, `plan-workflow`,
-`self-approval`), which would otherwise look as if they were compared.
+**The event decides the path, and the command takes three.** At first every event but
+`issue_comment` was merged on as after a review, so a merge step in a run on
+`pull_request_review_comment`, or with no event at all, asked nobody whether anything
+was approved. Now the event is a decision of its own, the first one after the inputs:
+
+- `workflow_run`, the run that answers a plan, and `workflow_dispatch`, a run that a
+  person starts and whose job names an environment (the apply by hand of the usage
+  page): the approval was the review of an environment, and the command is as above.
+  It refuses the inputs of the check there (`digest`, `plan-workflow`,
+  `self-approval`), which would otherwise look as if they were compared.
+- `issue_comment`: the comment of the run has to approve the merge, as said here.
+- Every other event, and none: the refusal `event`, before GitHub is asked anything,
+  so without a comment on the pull request, and no merge. `pull_request`,
+  `pull_request_target`, `pull_request_review`, `pull_request_review_comment`,
+  `discussion_comment`, `push`, and `schedule` are such events. A reusable workflow has
+  the event of its caller, so `workflow_call` is never the name.
+
+`workflow_dispatch` is taken because it merged before, and a repository can have built
+the merge behind its apply by hand; the file of such a run can be that of any branch,
+so the command protects nothing there that the token of the job does not already give
+away, and the gate is the environment. No example merges in such a run, and it was not
+tried.
 
 **Still open,** beside what is under "What the trial showed": the whole of this on
 GitHub. It is tested with the stand-in only.

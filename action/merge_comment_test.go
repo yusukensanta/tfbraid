@@ -577,19 +577,30 @@ func TestMergeAfterACommentGivesTheTokenToGhAlone(t *testing.T) {
 
 // After a review of an environment nothing is read of a comment, and what
 // belongs to the check of one is refused, so that it does not look as if it
-// were compared. A merge there is as it was.
+// were compared. A merge there is as it was. On an event that the command does
+// not take, these inputs change nothing: it refuses with the word event.
 func TestMergeAfterAReviewTakesNothingOfAComment(t *testing.T) {
 	for name, set := range map[string][2]string{
 		"a digest":               {"INPUT_DIGEST", approvedDigest},
 		"the workflow of a plan": {"INPUT_PLAN_WORKFLOW", "tfbraid-plan.yml"},
 		"self-approval":          {"INPUT_SELF_APPROVAL", "true"},
 	} {
-		for _, event := range []string{"", "workflow_run", "workflow_dispatch", "pull_request_review", "issue_comment "} {
+		for _, event := range []string{"workflow_run", "workflow_dispatch"} {
 			t.Run(name+" on "+event, func(t *testing.T) {
 				m := newMerge(t)
 				m.env[set[0]], m.env["GITHUB_EVENT_NAME"] = set[1], event
 				out, code := m.run()
 				if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::digest, plan-workflow, and self-approval are for a merge after an approval by a comment") || m.read("gh") != "" || m.read("output") != "" {
+					t.Errorf("exit %d, gh %q, outputs %q\n%s", code, m.read("gh"), m.read("output"), out)
+				}
+			})
+		}
+		for _, event := range []string{"", "pull_request_review", "issue_comment "} {
+			t.Run(name+" on "+event, func(t *testing.T) {
+				m := newMerge(t)
+				m.env[set[0]], m.env["GITHUB_EVENT_NAME"] = set[1], event
+				out, code := m.run()
+				if code != 1 || !strings.Contains(out, " (event): ") || m.read("gh") != "" || m.read("output") != "merged=false\nrefusal=event\n" {
 					t.Errorf("exit %d, gh %q, outputs %q\n%s", code, m.read("gh"), m.read("output"), out)
 				}
 			})

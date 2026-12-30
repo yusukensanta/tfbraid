@@ -137,7 +137,7 @@ action builds from source at the pinned commit.
 | `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers and for who pushed to the branch, and `pull-requests: read` |
 | `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, as for approval |
 | `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval. After an approval by a comment, the method that the workflow names, which the comment has to name as well |
-| `digest`, `plan-workflow`, `self-approval` | merge after an approval by a comment | `digest` is required: the plan digest that was applied, the output `digest` of the comment about the apply. The other two are as for the approval, which the command asks about again. All three are refused in a run on another event |
+| `digest`, `plan-workflow`, `self-approval` | merge after an approval by a comment | `digest` is required: the plan digest that was applied, the output `digest` of the comment about the apply. The other two are as for the approval, which the command asks about again. All three are refused after a review, in a run on `workflow_run` or `workflow_dispatch` |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
 | `fail-on-blocked` | plan, apply, land, status, reconcile, export, rollback | default: `false` for plan, `true` otherwise. A rollback without `digest` whose plan waits for its approval does not fail the step by default: see [roll back by hand](#roll-back-by-hand) |
 
@@ -1185,9 +1185,22 @@ that comment. The word is also the output `refusal`:
 | `again` | the run was started again; the change can have been rolled back since | see `tfbraid status`, and merge by hand if the transaction is COMMITTED |
 | `unfinished` | GitHub did not say how it ended, or said that it merged and the pull request does not show it | look again in some minutes. If it is merged, run the failed job again |
 | `unreadable` | an answer of GitHub is missing or not known; or it did not give the whole list of the files, as with 3000 or more | look at the files, and merge by hand |
+| `event` | the run is on an event that the command does not take (below). GitHub is asked nothing, so there is no comment on the pull request: the log and the summary of the run say it | let the workflow merge in a run that the command takes, and merge this pull request by hand |
 | `apply-only` | after an approval by a comment: the comment approves the apply alone | merge by hand |
 | `method` | after an approval by a comment: the comment approves a merge with another method than the job has | merge by hand, with the method that was approved; and give the workflow of the plan and this one the same `merge-method` |
 | `approval` | after an approval by a comment: asked again by this job, the approval does not stand. The comment was edited or deleted, its author is not on the list any more, a plan of the commit was started again, or another check of `command: approval` refuses: the error before it in the log says which, and the sentence names its word. Or the commit, the digest, or the pull request that the job was given is not that of the comment | see the table of `command: approval` for the word. If the pull request is to be merged all the same, a person merges it |
+
+**The event of the run says which approval the apply had,** and `command: merge` takes
+three events. On `workflow_run`, as in the workflow above, and on `workflow_dispatch`,
+as in a workflow to [apply by hand](#apply-by-hand) that names an environment, the
+approval was the review of the environment, and the command merges as this section
+says. On `issue_comment` it merges only where the comment of the run
+[approves the merge](#approve-the-merge-with-the-comment). On every other event, such as
+`pull_request`, `pull_request_target`, `pull_request_review`,
+`pull_request_review_comment`, `discussion_comment`, or `push`, and where the runner
+names none, it refuses with `event` before it asks GitHub anything, and merges nothing:
+there, nothing says which approval there was. A reusable workflow has the event of the
+workflow that calls it.
 
 **If somebody else asked GitHub to merge a moment before,** the command waits for
 that request and makes none of its own. If the pull request is then merged at the

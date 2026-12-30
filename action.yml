@@ -29,7 +29,9 @@ inputs:
       plan-workflow, self-approval, merge-method, and github-token.
       merge merges the pull request whose change was applied, in a job of its
       own that runs no code of it: it takes head, pr, base, merge-method, working-directory,
-      comment-author, and github-token, and installs nothing. In a run on issue_comment it
+      comment-author, and github-token, and installs nothing. It merges in a run on workflow_run
+      or workflow_dispatch, after the review of an environment, and in a run on issue_comment,
+      and refuses on every other event before it asks GitHub anything. In a run on issue_comment it
       merges only if the comment that started the run approves the merge as well, with that
       method: it asks GitHub about the comment itself, as approval does, and takes digest,
       plan-workflow, and self-approval for that.
@@ -83,7 +85,7 @@ inputs:
       rollback, sha256: and 64 digits, from the output of a run without one: with it the rollback
       is applied, without it only planned. For merge after an approval by a comment it is
       required: the plan digest that was applied, the output digest of the comment about the
-      apply, and the comment has to name the same. In any other run merge refuses it.
+      apply, and the comment has to name the same. After a review merge refuses it.
     default: ""
   auto-approve:
     description: For apply, and for reconcile with apply-base, "true" applies whatever the plan is now. Refused for rollback, which the action applies by digest only.
@@ -326,6 +328,7 @@ outputs:
     description: >-
       For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
       behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base;
+      event, in a run on an event that merge does not take;
       and after an approval by a comment also approval, apply-only, or method.
       For approval, why nothing is approved, in one word: input, event, again, runner, timeout,
       unavailable, unreadable, closed, fork, base, moved, who, job, self, pushes-long,

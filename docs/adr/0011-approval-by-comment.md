@@ -418,8 +418,10 @@ It refuses with a word of its own, and merges nothing: `apply-only` after the li
 the apply alone; `method` after a line with another method; `approval` where the check
 refuses (the sentence names its word, and its error stands before in the log), where
 its answer has another form, or where commit, digest, or pull request are not those of
-the job. In a run on another event the three inputs of the check are refused, and
-nothing else is different there.
+the job. The event of the run decides which way it is: after a review, in a run on
+`workflow_run` or `workflow_dispatch`, the three inputs of the check are refused, and
+nothing else is different there. On every other event the command refuses with `event`
+and asks nothing (ADR 0010).
 
 **What the outputs of the earlier jobs are for.** `needs.approval.outputs.merge-method`
 is in the `if` of the job `merge`, so that a comment for the apply alone skips it and
@@ -453,6 +455,16 @@ All of "What it is worth" above, and:
 - **The workflow that any comment starts now has a job that may write contents.** It
   runs after the jobs that it needs, and checks by itself; but whoever can change the
   default branch changes that, as before.
+- **The event decides the path.** `command: merge` asks about a comment in a run on
+  `issue_comment` and nowhere else. It takes two more events, `workflow_run` and
+  `workflow_dispatch`, where the approval is the review of an environment, and merges
+  there without this check, as ADR 0010 has it. On every other event, such as
+  `pull_request_review_comment` or `discussion_comment`, and where the runner names
+  none, it refuses with `event` before it asks GitHub anything. So a job that merges in
+  a run that some other comment or review starts merges nothing, where at first it
+  would have merged without any question. A workflow that merges on
+  `workflow_dispatch` or `workflow_run` with no environment that has reviewers is
+  asked nothing by this command, as before this record.
 - **Between the check and the merge** are the questions for the files and the rules,
   some seconds. An edit of the comment in that time comes too late. GitHub compares
   the commit at the merge itself.

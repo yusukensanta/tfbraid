@@ -6,6 +6,10 @@
 # environment. Needs jq and gh, as GitHub's runners have.
 # docs/adr/0010-merge-in-a-job-of-its-own.md has the reasons.
 #
+# The event of the run says which approval the apply had, and the script takes
+# three: workflow_run and workflow_dispatch, where it was the review of an
+# environment, and issue_comment. On any other it refuses, and asks nothing.
+#
 # In a run on issue_comment the apply was approved by the comment that started
 # the run (ADR 0011), and the job asks whether that comment approves a merge
 # as well, with the method of this job. It asks GitHub itself, by the script
@@ -54,20 +58,28 @@ matches "$method" '^(merge|squash|rebase)$' ||
 author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
 matches "$author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
-# Which approval the apply had is said by the event, as for command approval.
-# After a comment, the job is given the digest that was applied as well, and
-# what the check of the comment needs. In any other run those would be
-# compared with nothing, so they are refused there.
+# Which approval the apply had is said by the event, as for command approval,
+# and the command takes the events that it is made for and no other. After a
+# comment (issue_comment), the job is given the digest that was applied as
+# well, and what the check of the comment needs. After the review of an
+# environment, in a run that answers a plan (workflow_run) or that a person
+# started (workflow_dispatch), those would be compared with nothing, so they
+# are refused there. In a run on any other event nothing says which approval
+# there was: it is refused below, before GitHub is asked anything.
 digest=${INPUT_DIGEST:-}
-if [ "${GITHUB_EVENT_NAME:-}" = issue_comment ]; then
-  by_comment=true
-  matches "$digest" '^sha256:[0-9a-f]{64}$' ||
-    fail "set digest to the plan digest that was applied, sha256: and its 64 digits, from the job that posted the report of the apply: after an approval by a comment, only what that comment names is merged"
-else
-  by_comment=false
-  [ -z "$digest" ] && [ -z "${INPUT_PLAN_WORKFLOW:-}" ] && [ "${INPUT_SELF_APPROVAL:-false}" = false ] ||
-    fail "digest, plan-workflow, and self-approval are for a merge after an approval by a comment, in a run on issue_comment: leave them out here, where nothing is compared with them"
-fi
+case ${GITHUB_EVENT_NAME:-} in
+  issue_comment)
+    path=comment
+    matches "$digest" '^sha256:[0-9a-f]{64}$' ||
+      fail "set digest to the plan digest that was applied, sha256: and its 64 digits, from the job that posted the report of the apply: after an approval by a comment, only what that comment names is merged"
+    ;;
+  workflow_run | workflow_dispatch)
+    path=review
+    [ -z "$digest" ] && [ -z "${INPUT_PLAN_WORKFLOW:-}" ] && [ "${INPUT_SELF_APPROVAL:-false}" = false ] ||
+      fail "digest, plan-workflow, and self-approval are for a merge after an approval by a comment, in a run on issue_comment: leave them out here, where nothing is compared with them"
+    ;;
+  *) path=none ;;
+esac
 matches "${GITHUB_REPOSITORY_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
 matches "${GITHUB_RUN_ATTEMPT:-}" '^[1-9][0-9]*$' || fail "GITHUB_RUN_ATTEMPT is not the number of an attempt"
 
@@ -98,6 +110,9 @@ fi
 
 # refuse WORD WHAT DO: the job fails, and the pull request says why. A run on
 # workflow_run is not shown there otherwise. The words are this script's own.
+# With unasked, GitHub is asked nothing, so there is no comment: the log and
+# the summary of the run say it.
+unasked=false
 refuse() {
   echo "::error title=tfbraid::$lead ($1): $2. $holds $3"
   {
@@ -107,7 +122,7 @@ refuse() {
   local text
   text=$(printf '%s\n' "**tfbraid: $lead.** $holds" "" "Why (\`$1\`): $2." "" "What to do: $3")
   printf '%s\n' "$text" >>"${GITHUB_STEP_SUMMARY:?}"
-  post new <<<"$text"
+  [ "$unasked" = true ] || post new <<<"$text"
   exit 1
 }
 
@@ -186,6 +201,13 @@ finish() {
   exit 0
 }
 
+# 0. The event of the run. It is none that the command takes: nothing is asked,
+# and nothing is merged, whatever the pull request is.
+if [ "$path" = none ]; then
+  unasked=true
+  refuse event "this run is on an event that command merge does not take. It merges in a run on \`workflow_run\` or \`workflow_dispatch\`, after the review of an environment, and in a run on \`issue_comment\`, after an approval by a comment: the event says which approval the apply had, and on another one nothing says it" "Let the workflow merge in one of these runs, as the examples in docs/usage/github-actions.md of tfbraid do. $by_hand."
+fi
+
 # 1. The pull request as it is. Merged already is what this job is for: a
 # person was faster, or an earlier attempt merged and ended before it said so.
 now=$(look)
@@ -211,7 +233,7 @@ stop "$now"
 # its outputs go to a file of this step that nothing else writes. It is given
 # the token as a step is, and no commit, digest, or approver to compare with:
 # what it found is compared here.
-if [ "$by_comment" = true ]; then
+if [ "$path" = comment ]; then
   # The comment is on one pull request, and the check asks about that one.
   [ "$(jq -r --arg number "$number" '.issue.number | type == "number" and tostring == $number' "${GITHUB_EVENT_PATH:-/nonexistent}" 2>/dev/null)" = true ] ||
     refuse approval "the comment that started this run is not on the pull request that pr names, or the event of this run cannot be read" "Give pr the pull request of the comment, as the example of the workflow does. If the pull request is to be merged all the same, a person merges it."

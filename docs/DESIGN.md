@@ -7701,6 +7701,10 @@ the commit of `head`, the plan digest of its input `digest`, and the pull reques
 of `pr`; it takes `plan-workflow` and `self-approval` for it. It refuses with
 `apply-only` after the line of the apply alone, with `method` after another
 method, and with `approval` where the check refuses or its answer is another one.
+The event of the run decides which approval `command: merge` goes by: the review of
+an environment on `workflow_run` and `workflow_dispatch`, the comment on
+`issue_comment`. On every other event it refuses with `event` before it asks GitHub
+anything.
 Each run answers the comment that started it and reads no other. A refusal of
 `command: approval`, in either form, gives the output `refusal` and neither
 `approver` nor `commit`: one word of the script for why, for a workflow or an

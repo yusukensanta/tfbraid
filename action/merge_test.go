@@ -118,8 +118,9 @@ func with(answer object, key string, value any) object {
 	return answer
 }
 
-// newMerge is a use of the command that merges: GitHub takes the request, is
-// not done at the first question, and then has merged.
+// newMerge is a use of the command that merges, in a run that answers a plan,
+// after the review of an environment: GitHub takes the request, is not done at
+// the first question, and then has merged.
 func newMerge(t *testing.T) *merge {
 	t.Helper()
 	a := newAction(t, "plan")
@@ -132,7 +133,7 @@ func newMerge(t *testing.T) *merge {
 	a.env = map[string]string{
 		"PATH": a.env["PATH"], "FAKE": a.fake, "HOME": a.fake, "RUNNER_TEMP": a.fake,
 		"GITHUB_OUTPUT": a.env["GITHUB_OUTPUT"], "GITHUB_STEP_SUMMARY": a.env["GITHUB_STEP_SUMMARY"],
-		"GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_ID": "99", "GITHUB_RUN_ATTEMPT": "1",
+		"GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_ID": "99", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_NAME": "workflow_run",
 		"INPUT_HEAD": approvedCommit, "INPUT_PR": "o/r#7", "INPUT_BASE": "main", "INPUT_MERGE_METHOD": "squash",
 		"INPUT_WORKING_DIRECTORY": ".", "INPUT_GITHUB_TOKEN": actionToken, "INPUT_COMMENT_AUTHOR": "",
 	}
@@ -515,7 +516,7 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 	for _, found := range regexp.MustCompile(`\brefuse ([a-z-]+) "`).FindAllStringSubmatch(string(script), -1) {
 		words[found[1]] = true
 	}
-	if len(words) != 21 {
+	if len(words) != 22 {
 		t.Errorf("%d words: %v", len(words), words)
 	}
 	for _, file := range []string{"action.yml", examplesPage} {
@@ -523,10 +524,18 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The list of this command, and not that of command approval, which
+		// has some of the words as well.
 		list := string(text)
 		if file == "action.yml" {
 			_, list, _ = strings.Cut(list, "why it was refused, in one word: ")
-			list, _, _ = strings.Cut(list, "\n    value:")
+			list, _, _ = strings.Cut(list, "For approval, ")
+		} else {
+			_, list, _ = strings.Cut(list, "\n## Merge and land in the same run\n")
+			list, _, _ = strings.Cut(list, "\n## Approve with a comment\n")
+		}
+		if list == "" {
+			t.Errorf("%s has no list of the words of a merge", file)
 		}
 		for w := range words {
 			if want := map[string]string{"action.yml": w, examplesPage: "\n| `" + w + "`"}[file]; !strings.Contains(list, want) {
@@ -534,6 +543,87 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The event of the run decides which approval the apply had, and the command
+// takes three: workflow_run and workflow_dispatch, after the review of an
+// environment, and issue_comment, after an approval by a comment. On every
+// other event it refuses with the word event before it asks GitHub anything:
+// no question, no comment, and no merge, whatever else the job is given.
+func TestMergeTakesTheEventsItIsMadeFor(t *testing.T) {
+	events := []string{
+		"workflow_run", "workflow_dispatch", "issue_comment",
+		"", " ", "pull_request", "pull_request_target", "pull_request_review", "pull_request_review_comment", "discussion_comment",
+		"discussion", "issues", "push", "schedule", "merge_group", "workflow_call", "repository_dispatch", "check_suite", "check_run",
+		"status", "deployment", "deployment_status", "label", "release", "create", "delete",
+		"Issue_Comment", "ISSUE_COMMENT", "issue_comment ", " issue_comment", "issue_comment\n", "issue_comment\npull_request", "pull_request\nissue_comment",
+		"issue_comments", "issue-comment", "issue_commen", "Workflow_Run", "workflow_run ", "workflow_run\n", "workflow_run,push", "push\nworkflow_run",
+		"workflow_dispatch ", "workflow_dispatch\npush", "workflow_*", "*", "review", "comment",
+	}
+	var taken []string
+	for _, event := range events {
+		for _, comment := range []bool{false, true} {
+			// What the job is given: as after a review, or as after a comment
+			// that approves the merge, with all that its check needs.
+			m := newMerge(t)
+			run := m.run
+			if comment {
+				c := newCommentMerge(t, mergeLine("squash"), "squash")
+				m, run = c.m, c.ask
+			}
+			m.env["GITHUB_EVENT_NAME"] = event
+			out, code := run()
+			if m.read("gh") != "" {
+				if !comment {
+					taken = append(taken, event)
+				}
+				continue
+			}
+			// An event that is taken, with the inputs of the other way.
+			if event == "workflow_run" || event == "workflow_dispatch" || event == "issue_comment" {
+				if code != 1 || m.read("output") != "" || !strings.HasPrefix(out, "::error title=tfbraid::") || strings.Count(out, "\n") != 1 {
+					t.Errorf("on %q, after a comment: %v: exit %d, outputs %q\n%s", event, comment, code, m.read("output"), out)
+				}
+				continue
+			}
+			if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::"+stillApplied+" (event): ") || strings.Count(out, "\n") != 1 ||
+				!strings.Contains(out, "`workflow_run` or `workflow_dispatch`") || !strings.Contains(out, "`issue_comment`") {
+				t.Errorf("on %q, after a comment: %v: exit %d\n%s", event, comment, code, out)
+			}
+			if output := m.read("output"); output != "merged=false\nrefusal=event\n" {
+				t.Errorf("on %q, after a comment: %v: outputs %q", event, comment, output)
+			}
+			if summary := m.read("summary"); !strings.HasPrefix(summary, "**tfbraid: "+stillApplied+".** "+isReserved+"\n\nWhy (`event`): ") || !strings.Contains(summary, "\n\nWhat to do: ") {
+				t.Errorf("on %q, after a comment: %v: the summary:\n%s", event, comment, summary)
+			}
+			if m.read("body") != "" || m.requests() != 0 {
+				t.Errorf("on %q, after a comment: %v: a comment or a request:\n%s", event, comment, m.read("gh"))
+			}
+		}
+	}
+	if !slices.Equal(taken, []string{"workflow_run", "workflow_dispatch"}) {
+		t.Errorf("after a review, a merge asks GitHub on %q, want on workflow_run and workflow_dispatch and on nothing else", taken)
+	}
+	// Without the variable at all, and in a second attempt, where the job
+	// cannot say that the change is applied.
+	m := newMerge(t)
+	delete(m.env, "GITHUB_EVENT_NAME")
+	if out, code := m.run(); code != 1 || m.read("gh") != "" || m.read("output") != "merged=false\nrefusal=event\n" {
+		t.Errorf("exit %d, gh %q, outputs %q\n%s", code, m.read("gh"), m.read("output"), out)
+	}
+	m = newMerge(t)
+	m.env["GITHUB_EVENT_NAME"], m.env["GITHUB_RUN_ATTEMPT"] = "pull_request_review", "2"
+	if out, code := m.run(); code != 1 || m.read("gh") != "" || m.read("output") != "merged=false\nrefusal=event\n" || !strings.HasPrefix(out, "::error title=tfbraid::"+notMerged+" (event): ") {
+		t.Errorf("exit %d, gh %q, outputs %q\n%s", code, m.read("gh"), m.read("output"), out)
+	}
+	// The two events of a review merge, and the one of a comment merges after
+	// the line of a merge.
+	for _, event := range []string{"workflow_run", "workflow_dispatch"} {
+		m := newMerge(t)
+		m.env["GITHUB_EVENT_NAME"] = event
+		m.mustMerge()
+	}
+	newCommentMerge(t, mergeLine("squash"), "squash").mustMerge("squash")
 }
 
 func TestMergeNeedsItsInputs(t *testing.T) {
