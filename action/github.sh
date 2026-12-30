@@ -28,12 +28,19 @@ all_files=60
 # would wait for it. The answer goes to a file (ask, take). A script that
 # keeps the log of its step under the number 9 (approval.sh) has gh started
 # without it, for the same reason.
+#
+# A process that the script starts is a copy of the script until it is gh,
+# and for its first moment it still has what the script does when it ends. A
+# copy that is ended in that moment does it (approval.sh guards that: own),
+# and bash then says something of its own, about a process that the copy
+# never started. So a process is started with nowhere to say it, here and in
+# take: what gh and the reader say is not shown anyway.
 call() {
   local code=0 until=$((SECONDS + ${limit:-$one_call}))
   if [ -n "${into:-}" ]; then
-    GH_TOKEN=$token gh api "$@" <&0 >"$into" 2>/dev/null 9>&- &
+    { GH_TOKEN=$token gh api "$@" <&0 >"$into" 2>/dev/null 9>&- & } 2>/dev/null
   else
-    GH_TOKEN=$token gh api "$@" <&0 2>/dev/null 9>&- &
+    { GH_TOKEN=$token gh api "$@" <&0 2>/dev/null 9>&- & } 2>/dev/null
   fi
   calling=$!
   while kill -0 "$calling" 2>/dev/null; do
@@ -105,7 +112,7 @@ take() {
   shift 2
   rm -f "$pipe"
   mkfifo -m 600 "$pipe" 2>/dev/null || return 1
-  head -c "$((most + 1))" <"$pipe" >"$file" 2>/dev/null 9>&- &
+  { head -c "$((most + 1))" <"$pipe" >"$file" 2>/dev/null 9>&- & } 2>/dev/null
   reading=$!
   into=$pipe call "$@" || code=$?
   if [ "$code" != 124 ]; then

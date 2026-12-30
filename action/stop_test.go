@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -298,5 +299,41 @@ func TestApprovalThatIsStoppedLeavesNoProcessItJustStarted(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A process that a script starts and goes on beside is a copy of the script
+// for its first moment, with what the script does at its end. A copy that is
+// ended in that moment does it, and bash then says something of its own in
+// the name of the script, such as "wait_for: No record of process", wherever
+// the errors of the copy go. So every such process is started inside braces
+// that send its errors nowhere, before there is a copy.
+//
+// This reads the scripts: the moment is too short for a test to meet it each
+// time. TestApprovalThatIsStoppedLeavesNoProcessItJustStarted meets it
+// sometimes, and then says that the log has a line too many.
+var startsBeside = regexp.MustCompile(`[^&<>]&( *\}.*)?$`)
+
+func TestScriptsStartNoProcessThatWritesToTheLogAsACopy(t *testing.T) {
+	started := 0
+	for name, lines := range scriptsOfTheAction(t) {
+		for i, line := range lines {
+			code := strings.TrimSpace(line)
+			if strings.HasPrefix(code, "#") {
+				continue
+			}
+			// A & at the end of a command, which is the end of the line or
+			// of what is in braces: not a part of && or of >&-.
+			if !startsBeside.MatchString(code) {
+				continue
+			}
+			started++
+			if !strings.HasPrefix(code, "{ ") || !strings.HasSuffix(code, " & } 2>/dev/null") {
+				t.Errorf("%s:%d: %s\nstarts a process outside of { ... & } 2>/dev/null", name, i+1, code)
+			}
+		}
+	}
+	if started < 3 {
+		t.Errorf("the scripts start %d processes that they go on beside, and github.sh alone has three: the test reads them in another way", started)
 	}
 }
