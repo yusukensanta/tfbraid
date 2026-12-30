@@ -7995,9 +7995,10 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
 | `internal/coord/{sqlite,object}` | Coordinator implementations; `object` is the one for object storage, without the requests: the layout, the write IDs, the probe, and the index of 13.6, for every store | coord |
 | `internal/coord/s3` | the requests of `object` for S3, and what is asked with the credentials of an engine (13.10) | object |
-| `internal/coord/gcs` | the requests of `object` for GCS over its JSON API, with the credentials of the environment | object, tokens |
-| `internal/coord/azblob` | the requests of `object` for Azure Blob Storage over its REST API, with the credentials of the environment | object, tokens |
+| `internal/coord/gcs` | the requests of `object` for GCS over its JSON API, with the credentials of the environment | object, tokens, resend |
+| `internal/coord/azblob` | the requests of `object` for Azure Blob Storage over its REST API, with the credentials of the environment | object, tokens, resend |
 | `internal/coord/tokens` | keeps the token of a client and renews it beside the requests | nothing |
+| `internal/coord/resend` | sends a request of such a client again where that can help: the waits, and when it gives up | nothing |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/isolate` | runs an engine in namespaces of its own, and with credentials of its own (13.10); Linux, and refuses elsewhere | errtext |
 | `internal/regular` | reads files where code of a change may have put a link or a pipe in their place (13.10) | nothing |
