@@ -85,6 +85,35 @@ func (a *action) endsWhatWasLeft() {
 	})
 }
 
+// notedHead stands before head, which reads an answer that has a bound: it
+// notes which process it is.
+const notedHead = `#!/usr/bin/env bash
+echo "$$" >>"$FAKE/reader-pids"
+exec "REAL" "$@"
+`
+
+// readersAreEnded says that no process that read an answer for the script
+// still runs: a reader that waits for a program which holds the answer is
+// ended by the script when the time of the call is over, and not left behind.
+// With must, the script has started such a reader.
+func (a *action) readersAreEnded(must bool) {
+	a.t.Helper()
+	pids := strings.Fields(a.read("reader-pids"))
+	if must && len(pids) == 0 {
+		a.t.Error("no answer was read up to a bound: the test shows nothing")
+	}
+	for _, pid := range pids {
+		n, err := strconv.Atoi(pid)
+		if err != nil {
+			a.t.Fatal(err)
+		}
+		if err := syscall.Kill(n, 0); err == nil {
+			a.t.Errorf("the process %d that read an answer still runs", n)
+			_ = syscall.Kill(n, syscall.SIGKILL)
+		}
+	}
+}
+
 // hangsAt has gh hang at every call with one of the parts in its arguments,
 // and the script of the test run with limits of two seconds.
 func (a *action) hangsAt(parts ...string) {
@@ -130,6 +159,13 @@ func (a *action) hangsAt(parts ...string) {
 	}
 	a.script = filepath.Join(scripts, a.script)
 	a.endsWhatWasLeft()
+	head, err := exec.LookPath("head")
+	if err != nil {
+		a.t.Skip("head is not installed")
+	}
+	if err := os.WriteFile(filepath.Join(bin, "head"), []byte(strings.Replace(notedHead, "REAL", head, 1)), 0o700); err != nil {
+		a.t.Fatal(err)
+	}
 }
 
 // mustEndSoon runs what ask does, and says how it ended: in time, with the
@@ -193,6 +229,8 @@ func TestApprovalRefusesWhereGitHubHangs(t *testing.T) {
 				if holds {
 					g.leftBehind()
 				}
+				// Who pushed is read up to a bound, by a process of its own.
+				g.readersAreEnded(part == "/activity?")
 			})
 		}
 		for name, part := range map[string]string{
@@ -217,6 +255,7 @@ func TestApprovalRefusesWhereGitHubHangs(t *testing.T) {
 				if holds {
 					g.leftBehind()
 				}
+				g.readersAreEnded(part == asksZip || part == asksPushes)
 			})
 		}
 	}
@@ -248,6 +287,7 @@ func TestApprovalDoesNotWaitForWhatGhLeft(t *testing.T) {
 				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
 			}
 			g.leftBehind()
+			g.readersAreEnded(c.part == "/activity?")
 		})
 	}
 	for name, c := range map[string]struct {
@@ -272,6 +312,7 @@ func TestApprovalDoesNotWaitForWhatGhLeft(t *testing.T) {
 			}
 			g.mustLeaveNothing()
 			g.leftBehind()
+			g.readersAreEnded(c.part == asksZip || c.part == asksPushes)
 		})
 	}
 }
@@ -534,8 +575,9 @@ func (a *action) asTheRunner(id string) *exec.Cmd {
 // stoppedBy runs the script as the step of action.yml does, waits until a call
 // to GitHub hangs, and sends the signal to the process of the step alone, as a
 // runner does that ends a step. It returns what the script printed and how it
-// ended.
-func (a *action) stoppedBy(sig syscall.Signal) (string, int) {
+// ended. With more signals than one, the next is sent a moment after the one
+// before it, while the script still ends.
+func (a *action) stoppedBy(sig syscall.Signal, more ...syscall.Signal) (string, int) {
 	a.t.Helper()
 	cmd := a.asTheRunner("approval")
 	var out bytes.Buffer
@@ -554,6 +596,11 @@ func (a *action) stoppedBy(sig syscall.Signal) (string, int) {
 	}
 	if err := cmd.Process.Signal(sig); err != nil {
 		a.t.Fatal(err)
+	}
+	for _, next := range more {
+		time.Sleep(300 * time.Millisecond)
+		// The script can have ended, which the test sees below.
+		_ = cmd.Process.Signal(next)
 	}
 	err := cmd.Wait()
 	exit, ok := err.(*exec.ExitError)
@@ -632,6 +679,45 @@ func TestActionRunsEachScriptAsTheProcessOfItsStep(t *testing.T) {
 	for _, name := range []string{"inputs", "install", "run", "comment", "approval", "merge"} {
 		if !scripts[name] {
 			t.Errorf("no step of action.yml runs %s.sh", name)
+		}
+	}
+}
+
+// A runner that ends a step can send a second signal while the script still
+// ends: it takes a second to end a gh that does not listen. The script ends
+// once, as the first signal has it: with one error, one output, the code of
+// the first signal, and nothing left.
+func TestApprovalThatIsStoppedTwiceEndsOnce(t *testing.T) {
+	const unexpected = "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied\n"
+	for name, c := range map[string]struct {
+		first, second syscall.Signal
+		code          int
+	}{
+		"TERM and INT": {syscall.SIGTERM, syscall.SIGINT, 143}, "INT and TERM": {syscall.SIGINT, syscall.SIGTERM, 130},
+		"TERM twice": {syscall.SIGTERM, syscall.SIGTERM, 143}, "INT twice": {syscall.SIGINT, syscall.SIGINT, 130},
+	} {
+		for at, part := range map[string]string{"at an answer in a file": "/pulls/7", "at an answer with a bound": "/activity?"} {
+			t.Run(name+" "+at, func(t *testing.T) {
+				t.Parallel()
+				g := newGate(t)
+				g.hangsAt(part)
+				// A gh that does not listen: the script is still ending it when
+				// the second signal comes.
+				g.write("deaf", "")
+				g.write("event.json", g.event)
+				g.write("pull.json", g.pull)
+				g.write("approvals.json", g.approvals)
+				g.writePushes()
+				start := time.Now()
+				out, code := g.mustEndSoon(func() (string, int) { return g.stoppedBy(c.first, c.second) })
+				if code != c.code || out != unexpected || g.read("output") != "refusal=error\n" {
+					t.Errorf("exit %d, want %d, outputs %q\n%s", code, c.code, g.read("output"), out)
+				}
+				if took := time.Since(start); took < 600*time.Millisecond {
+					t.Errorf("the script ended after %s: the second signal came too late to show anything", took)
+				}
+				g.readersAreEnded(part == "/activity?")
+			})
 		}
 	}
 }

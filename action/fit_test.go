@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -218,6 +219,50 @@ func TestCommentIsCountedWithoutAwkAsWell(t *testing.T) {
 				t.Errorf("a comment of %d bytes that ends in %q", len(body), body[max(0, len(body)-300):])
 			}
 		})
+	}
+}
+
+// And what the script puts together is counted by awk itself, before that:
+// should the parts ever be more than a comment holds, it sends the marker and
+// the note. Nothing that the script is given has it put together too much, so
+// the test gives awk another bound for the end than the script has, with an
+// end that is long, and a wc that finds everything short.
+func TestCommentIsCountedByAwkAsWell(t *testing.T) {
+	for _, tool := range []string{"awk", "wc"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	awk, _ := exec.LookPath("awk")
+	wc, _ := exec.LookPath("wc")
+	whole := "### tfbraid plan: ok\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 1000) + endOfPlan + strings.Repeat(strings.Repeat("y", 99)+"\n", 700)
+	a := newAction(t, "plan")
+	a.env["INPUT_WORKING_DIRECTORY"] = "."
+	a.writes(whole)
+	for name, script := range map[string]string{
+		"awk": `args=()
+for arg in "$@"; do
+  if [ "$arg" = most_end=8192 ]; then arg=most_end=1000000; echo changed >>"$FAKE/bound"; fi
+  args+=("$arg")
+done
+exec "` + awk + `" "${args[@]}"`,
+		"wc": `if [ "$*" = -lc ]; then cat >/dev/null; echo "1 1"; echo asked >>"$FAKE/counted"; exit 0; fi
+exec "` + wc + `" "$@"`,
+	} {
+		if err := os.WriteFile(filepath.Join(a.fake, "bin", name), []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, code := a.run(); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if a.read("bound") == "" || a.read("counted") == "" {
+		t.Fatalf("the script gives awk its bound, or counts with wc, in another way: %q, %q", a.read("bound"), a.read("counted"))
+	}
+	body := a.read("body")
+	mustFit(t, body, markerOfPlan+whole)
+	if body != markerOfPlan+"\n"+cutNote("")+")\n" {
+		t.Errorf("a comment of %d bytes that ends in %q", len(body), body[max(0, len(body)-300):])
 	}
 }
 

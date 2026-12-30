@@ -256,3 +256,25 @@ func TestApprovalAsksForTheBranchByItsWholeName(t *testing.T) {
 		})
 	}
 }
+
+// The list of who pushed is read up to a bound, and its size says whether it
+// came whole. On a machine that does not say how long the answer is, nobody
+// can tell: it is a refusal that names the machine, with the word runner, and
+// not one that sends the reader to the permissions of the token.
+func TestApprovalRefusesWhereTheSizeOfTheAnswerIsNotTold(t *testing.T) {
+	for name, wc := range map[string]string{"wc fails": "cat >/dev/null; exit 1", "wc says no number": "cat >/dev/null; echo many"} {
+		t.Run(name, func(t *testing.T) {
+			g := newGate(t)
+			if err := os.WriteFile(filepath.Join(g.fake, "bin", "wc"), []byte("#!/usr/bin/env bash\n"+wc+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out, code := g.ask()
+			if code != 1 || out != "::error title=tfbraid::this machine does not say how long the answer of GitHub is, and an answer without an end is not read\n" || g.read("output") != "refusal=runner\n" {
+				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
+			}
+			if calls := g.read("gh"); !strings.Contains(calls, "/activity?") {
+				t.Errorf("who pushed was not asked:\n%s", calls)
+			}
+		})
+	}
+}
