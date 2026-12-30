@@ -977,6 +977,16 @@ the digest from the report of the plan, if that names the same commit. If the
 state has changed so that the commit plans to something else, the apply ends
 with `PLAN_CHANGED`.
 
+**The checkout of a job that applies, recovers, or rolls back** leaves the token
+of the job in the clone, as `actions/checkout` does by default, where the code
+of the configuration can read it; with `contents: read` it can read the
+repository and no more. The action needs it to fetch the base branch of a
+private repository, and git needs it for files in Git LFS. Set
+`persist-credentials: false` on the checkout where the repository is public,
+or where neither is needed: in a private repository an apply then warns and
+goes on with the base branch as the clone has it, and a recover or a rollback
+whose `base` is `origin/NAME` fails.
+
 **What is refused**, before anything is checked out: a run that nobody approved, or
 that somebody rejected, or that an administrator started without an approval; the
 approval of who started the plan, opened the pull
