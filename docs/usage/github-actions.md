@@ -265,24 +265,29 @@ a `<details>`, or a comment of HTML that the cut leaves open is closed first, as
 far as the action can tell, and what closes it counts as the lines do.
 
 The end is kept only where the action follows every line of the report down to
-it, and the end itself, and finds that line outside of every block. Otherwise
-the end is left out, and the line says so. The action follows a block of code
-whose marks begin a line, text in backticks that the same line closes, whatever
-is in it, and four tags, each alone on its line and written exactly so:
-`<details>`, `<summary>…</summary>`, and `</details>`, with an empty line or
-another of them below, and the marker of a comment of tfbraid. Every other line
-is one that it does not follow if it has, outside of such backticks: a `<`
-before a letter, `/`, `!`, or `?`; backticks that the line does not close; a
-backslash; a `$`; a `[` without its `]`, or `]:`; a link that is not
-`[text](address)` with an address without spaces, quotes, brackets, and
-backticks; a bar inside backticks; a tab at its beginning; a carriage return or
-another control character; or a block of code that is indented below a list
-item or a block quote, or on the line of one. Any of these can be the beginning
-of something that goes on over several lines and hides the lines in it, or shows
-them as code, and the action names none of them. So a comment of HTML that is
-not the marker, a `<pre>`, a `<details open>`, and a link with its title on the
-next line all leave the end out, and so do text right below `<details>` and a
-`</details>` where none is open. A list item, empty or not, does not by itself.
+it, and the end itself, finds the line with the transaction outside of every
+block, and has an empty line right above it. Otherwise the end is left out, and
+the line says so. The rule names what the action follows, and everything else
+loses the end. It follows a block of code whose marks begin a line; text in
+backticks that the same line closes, whatever is in it but a bar; four tags,
+each alone on its line and written exactly so: `<details>`,
+`<summary>…</summary>`, and `</details>`, with an empty line or another of them
+below, and the marker of a comment of tfbraid; a link of the form
+`[text](address)`, with an address that has no space, quote, bracket, `<`, `>`,
+backslash, or backtick; and plain text. Text is plain if it has none of the
+marks that can begin something else: a `<` before a letter, `/`, `!`, or `?`,
+a backtick that the line does not close, a backslash, a `$`, a `[` or a `]`
+without its other half, `]:`, a tab at the beginning of the line, a carriage
+return or another control character. A block of code that is indented below a
+list item or a block quote, or on the line of one, is not followed, and in the
+end no line outside of a block of code may be indented by four spaces. Any of
+the other things can be the beginning of something that goes on over several
+lines and hides the lines in it, or shows them as code, and the action names
+none of them. So a comment of HTML that is not the marker, a `<pre>`, a
+`<details open>`, and a link with its title on the next line all leave the end
+out, and so do text right below `<details>`, a `</details>` where none is
+open, and an end right below a list item, a table, or any other line that is
+not empty. A list item, empty or not, does not by itself.
 The reports that the tests cut keep their end: the examples of the
 specification, a plan with many addresses, and reports whose addresses and
 names have tags, backticks, bars, quotes, brackets, and backslashes in them,

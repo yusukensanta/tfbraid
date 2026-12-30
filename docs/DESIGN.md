@@ -7703,12 +7703,16 @@ name its parent): a copy that wrote `refusal` would put it beside the outputs
 of an approval. Such a step fails by the signal and has no output, of an
 approval or of a refusal. A report that is cut for a comment keeps its end
 only where every line down to it, and the end itself, is of a kind that the
-script follows wholly, and the end is outside of every block there: a block
+script follows wholly, the end is outside of every block there, and the line
+above it is empty, since a list item, a block quote, or a table goes on into
+the line below it. In the end no line outside of a block of code is indented
+by four. What the script follows: a block
 of code whose marks begin a line, text in backticks that its line closes, and
 `<details>`, `<summary>…</summary>`, `</details>`, and the marker of a comment,
 each alone on its line in exactly that form. Otherwise the end is left out,
 with a note: below any other `<` before a letter, `/`, `!`, or `?`, backticks
-that their line does not close, a backslash, a `$`, a link with a title or
+that their line does not close, a backslash, a `$`, a `[` or `]` without its
+other half, a link with a title or
 with an address that is not plain, a bar inside backticks, a tab at the
 beginning of a line, or a control character
 (docs/usage/github-actions.md has the list). The script does not name what such a line begins. The rule is
