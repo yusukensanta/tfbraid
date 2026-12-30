@@ -53,12 +53,16 @@ calling=""
 reading=""
 
 # end_call: ends what a call waits for now. For a script that is told to end
-# itself: gh is its own process, and would go on.
+# itself: gh is its own process, and would go on. So would a process that was
+# just started, before its ID was noted here: every process that the script
+# started and did not wait for is ended. The scripts start no others.
 end_call() {
+  local job
   [ -z "$calling" ] || end_process "$calling"
   [ -z "$reading" ] || end_process "$reading"
   calling=""
   reading=""
+  for job in $(jobs -p); do end_process "$job"; done
 }
 
 # pause: waits a moment, between two looks at a process. It is a tenth of a

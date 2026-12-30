@@ -39,11 +39,18 @@ ends_with=1
 # is ended goes there, wherever the output of the command went that it was
 # ended in. gh is started without it (call, github.sh).
 exec 9>&1
+# own: whether this is the process of the script itself. A process that the
+# script has just started, for gh, is for a moment a copy of the script, with
+# what the script does when it is told to end; told to end in that moment, it
+# must write nothing. A bash before version 4 does not say which process it
+# is, and there this is not asked.
+own() { [ "${BASHPID:-$$}" = "$$" ]; }
 # ended: how the script ends, whatever ends it. It is not stopped while it
 # does this, and does it once.
 ended() {
   trap '' TERM INT
   trap - EXIT
+  own || return 0
   [ -z "$answer" ] || rm -f "$answer" "$answer.pipe"
   if [ "$approved" != yes ]; then
     [ "$approved" = refused ] || echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied" >&9
@@ -64,6 +71,7 @@ trap ended EXIT
 # an exit from there would end it without the output.
 stopped() {
   trap '' TERM INT
+  own || exit "$1"
   if declare -F end_call >/dev/null; then end_call; fi
   ends_with=$1
   ended

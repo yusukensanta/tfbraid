@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,7 +20,10 @@ import (
 //
 // With STOP_ELSEWHERE, the output of the script goes to a file from then on,
 // as it does inside a command that writes to one.
-const stopsHere = `[ -e "$FAKE/stop-sent" ] || { echo sent >"$FAKE/stop-sent"; [ -z "${STOP_ELSEWHERE:-}" ] || exec >"$FAKE/elsewhere"; kill -"$STOP_SIG" $$; }`
+//
+// With STOP_NOTES, the script first notes the ID of the process that it
+// started last, in the file started-pids.
+const stopsHere = `[ -e "$FAKE/stop-sent" ] || { echo sent >"$FAKE/stop-sent"; [ -z "${STOP_ELSEWHERE:-}" ] || exec >"$FAKE/elsewhere"; [ -z "${STOP_NOTES:-}" ] || echo "$!" >"$FAKE/started-pids"; kill -"$STOP_SIG" $$; }`
 
 // stopsBefore copies the scripts, and has the script named by file send itself
 // a signal before the nth of its lines that begin with the text, not counting
@@ -71,7 +75,14 @@ func (a *action) stopsBefore(file, begins string, nth int) {
 // how it ended, and fails if the script never came to that line.
 func (a *action) stoppedAt(begins string, nth int, sig string, more ...string) (string, int) {
 	a.t.Helper()
-	a.stopsBefore(filepath.Base(a.script), begins, nth)
+	return a.stoppedIn(filepath.Base(a.script), begins, nth, sig, more...)
+}
+
+// stoppedIn is stoppedAt for a line of another file than the script itself,
+// one that the script reads.
+func (a *action) stoppedIn(file, begins string, nth int, sig string, more ...string) (string, int) {
+	a.t.Helper()
+	a.stopsBefore(file, begins, nth)
 	cmd := exec.Command("bash", a.script)
 	for name, value := range a.env {
 		cmd.Env = append(cmd.Env, name+"="+value)
@@ -247,5 +258,45 @@ func TestApprovalThatIsStoppedWritesItsErrorToTheLog(t *testing.T) {
 	out, code := g.stoppedAt(`approver=$(someone_else "$starters $author")`, 1, "TERM", "STOP_ELSEWHERE=1")
 	if code != 143 || out != endedWithoutAnswer || g.read("elsewhere") != "" || g.read("output") != "refusal=error\n" {
 		t.Errorf("exit %d, outputs %q, in the file %q\n%s", code, g.read("output"), g.read("elsewhere"), out)
+	}
+}
+
+// A signal can come when the script has just started gh, or the process that
+// reads its answer, and has not yet noted which process that is. It is ended
+// all the same: gh would go on, and the reader waits for an answer that
+// nobody writes.
+func TestApprovalThatIsStoppedLeavesNoProcessItJustStarted(t *testing.T) {
+	for sig, want := range map[string]int{"TERM": 143, "INT": 130} {
+		// Every call hangs: a gh that is left would be there for the test to
+		// see. A reader that is left waits by itself, for a call that never
+		// began, and is started only where the calls before it answer.
+		for name, c := range map[string]struct{ line, hangs string }{
+			"gh": {"calling=$!", "repos/"}, "the reader of an answer": {"reading=$!", "no call"},
+		} {
+			t.Run(sig+", "+name, func(t *testing.T) {
+				t.Parallel()
+				g := newGate(t)
+				g.hangsAt(c.hangs)
+				g.write("event.json", g.event)
+				g.write("pull.json", g.pull)
+				g.write("approvals.json", g.approvals)
+				g.writePushes()
+				out, code := g.stoppedIn("github.sh", c.line, 1, sig, "STOP_NOTES=1")
+				if code != want || out != endedWithoutAnswer || g.read("output") != "refusal=error\n" {
+					t.Errorf("exit %d, want %d, outputs %q\n%s", code, want, g.read("output"), out)
+				}
+				pid, err := strconv.Atoi(strings.TrimSpace(g.read("started-pids")))
+				if err != nil || pid <= 1 {
+					t.Fatalf("the script noted no process: %q, %v", g.read("started-pids"), err)
+				}
+				if err := syscall.Kill(pid, 0); err == nil {
+					t.Errorf("the process %d that the script had just started still runs", pid)
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+				if left, _ := filepath.Glob(filepath.Join(g.fake, "tfbraid-approval.*")); left != nil {
+					t.Errorf("files that were left: %v", left)
+				}
+			})
+		}
 	}
 }
