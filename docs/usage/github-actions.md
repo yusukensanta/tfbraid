@@ -116,7 +116,7 @@ action builds from source at the pinned commit.
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
 | `comment-author` | plan, apply, land, comment, merge | the login that the token writes comments as; default `github-actions[bot]`, the token of a job. Only a comment of this author is replaced |
-| `approval-comment` | comment about a plan | `true` says that a comment approves the plan: the first paragraph then ends with the line to copy. Not together with `environment` or `merge-method`; default `false` |
+| `approval-comment` | comment about a plan | `true` says that a comment approves the plan: the first paragraph then ends with the line to copy. Not together with `environment`; default `false` |
 | `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
 | `pr` | comment | default: the pull request of the event |
 | `pr` | land | the pull request whose transaction lands, as `owner/repo#number`; default: the pull request of the event. A run on a push or one that a person starts has none: without `pr` the step then ends with an error and lands nothing. Land takes `pr` or `tx`, and not both |
@@ -131,7 +131,7 @@ action builds from source at the pinned commit.
 | `merge-method` | approval by a comment | the method that the workflow merges with after the apply, `merge`, `squash`, or `rebase`; nothing where it does not merge. A comment that approves a merge is an approval only with this method. The line of the apply alone is one in any case. Refused after a review |
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
 | `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main` (or `remotes/origin/main`, `refs/remotes/origin/main`), which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
-| `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
+| `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment`, or `approval-comment`: then the paragraph has a second line to copy, which approves the apply and the merge with this method |
 | `self-approval` | approval | `true` also takes the approval of who started the plan, opened the pull request, or pushed to its branch; default `false` |
 | `github-token` | approval after a review | required: a token with `actions: read`, `contents: read` for who pushed to the branch, and `pull-requests: read` |
 | `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers and for who pushed to the branch, and `pull-requests: read` |
@@ -1407,10 +1407,8 @@ approver have to be allowed.
 **For one root module in each repository.** Every comment starts every such
 workflow, and the name of the artifact, `tfbraid-plan`, is fixed.
 
-**This run applies and does not merge.** `merge-method` is refused together with
-`approval-comment`, so [merge and land in the same run](#merge-and-land-in-the-same-run)
-is for an approval by reviewers only. Merge by hand after the apply, and the workflow
-[Land](#land) runs on the push.
+**This run applies and does not merge.** After the apply, a person merges, and the
+workflow [Land](#land) runs on the push.
 
 What is said above about `concurrency` and about the merge goes for this apply, too.
 This workflow ran on GitHub in

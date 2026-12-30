@@ -234,7 +234,9 @@ inputs:
       also merges the pull request with this method after the apply, and lands: the first
       paragraph then says so, and the output merge-method is what to give to merge. Where the
       commit changes files that decide about later runs, which merge leaves to a person, it says
-      that instead, and the output is empty. For approval by a comment, the
+      that instead, and the output is empty. With approval-comment in place of environment, the
+      first paragraph has a second line to copy, which approves the apply and the merge with this
+      method; the line of the apply alone stays, and never merges. For approval by a comment, the
       method that the workflow merges with after the apply, and nothing where it does not merge:
       a comment that approves a merge is an approval only with this method. For merge it
       is required: that output, so that the run does what the comment said.
@@ -248,7 +250,8 @@ inputs:
   approval-comment:
     description: >-
       For comment about a plan, "true" says that a comment approves it: the first paragraph then
-      ends with the line to copy. Not together with environment or merge-method.
+      ends with the line to copy, which approves the apply alone. With merge-method there is a
+      second line, which approves the apply and the merge. Not together with environment.
     default: "false"
 
 outputs:

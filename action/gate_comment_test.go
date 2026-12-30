@@ -818,7 +818,6 @@ func TestCommentShowsTheLineToCopy(t *testing.T) {
 	for name, c := range map[string]struct{ input, value, want string }{
 		"about an apply":      {"INPUT_ABOUT", "apply", "approval-comment is for a comment about a plan"},
 		"with an environment": {"INPUT_ENVIRONMENT", gateEnvironment, "not both"},
-		"with a merge":        {"INPUT_MERGE_METHOD", "squash", "merge-method does not go together with approval-comment yet"},
 		"another word":        {"INPUT_APPROVAL_COMMENT", "yes", "approval-comment must be"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -969,4 +968,84 @@ func TestCommentThatApprovesAMergeHasToBeTheLine(t *testing.T) {
 	if _, err := os.Stat(mark); err == nil {
 		t.Error("the text of a comment was run")
 	}
+}
+
+// With approval-comment and merge-method, the first paragraph has two lines
+// to copy, each alone in its block: the one that approves the apply and the
+// merge with the method of the workflow, and the one of the apply alone. Each
+// is taken by the approval for what it says. Without merge-method the line of
+// a merge is never shown.
+func TestCommentShowsTheLineOfAMergeWhereTheWorkflowAsksForIt(t *testing.T) {
+	offered := func(t *testing.T, method string, files ...any) *action {
+		a := newComment(t, planReport(approvedCommit), planComment)
+		a.env["INPUT_APPROVAL_COMMENT"], a.env["INPUT_MERGE_METHOD"] = "true", method
+		changes(t, a, files...)
+		return a
+	}
+	for _, method := range mergeMethods {
+		t.Run(method, func(t *testing.T) {
+			a := offered(t, method, file("main.tf", nil))
+			out, code := a.run()
+			want := markerOfPlan + "**tfbraid plan for commit `" + approvedCommit + "`.**" + ownWords +
+				" **To approve the apply and the merge,** compare the commit with the one that you read, and write this line, and nothing else, as a new comment. " +
+				"That applies this commit with this plan digest, whatever digest stands below, and no other. " +
+				"When the apply has succeeded, the run merges this pull request at this commit into its base branch, with the method `" + method + "` and by the rules of the branch, and lands the change.\n\n" +
+				"```text\n" + mergeLine(method) + "\n```\n\n" +
+				"**To approve the apply alone,** write this line instead. Nothing is merged then: after the apply, a person merges.\n\n" +
+				"```text\n" + approvalLine + "\n```\n\n---\n\n" + planComment
+			if body := a.read("body"); code != 0 || body != want {
+				t.Errorf("exit %d\n%s\nthe comment:\n%s\nwant:\n%s", code, out, body, want)
+			}
+			if output := a.read("output"); a.read("summary") != strings.TrimPrefix(want, markerOfPlan) || !strings.Contains(output, "approvable=true\n") || !strings.Contains(output, "\nmerge-method="+method+"\n") {
+				t.Errorf("summary:\n%s\noutputs:\n%s", a.read("summary"), output)
+			}
+			// What the comment shows is what the approval takes, each line for
+			// what the words before it say.
+			g := newCommentGate(t)
+			g.says(mergeLine(method))
+			g.env["INPUT_MERGE_METHOD"] = method
+			g.mustPassWith("reviewer", method)
+			g = newCommentGate(t)
+			g.env["INPUT_MERGE_METHOD"] = method
+			g.mustPass("reviewer")
+		})
+	}
+	// A commit with files that decide about later runs is not merged by the
+	// run, so only the line of the apply alone is there, and the reason.
+	t.Run("files that a run does not merge", func(t *testing.T) {
+		a := offered(t, "squash", file(".github/workflows/ci.yml", nil))
+		out, code := a.run()
+		body := a.read("body")
+		first, _, _ := strings.Cut(body, "\n\n---\n")
+		if code != 0 || strings.Contains(body, "and merge with method") || strings.Contains(first, "To approve the apply and the merge") ||
+			!strings.Contains(first, "and nothing else. **The run will not merge this pull request,** because it changes files that decide about later runs: "+runsActions+". After the apply, a person merges it.\n\n```text\n"+approvalLine+"\n```") ||
+			!strings.Contains(a.read("output"), "\nmerge-method=\n") {
+			t.Errorf("exit %d\n%s\n%s\n%s", code, out, body, a.read("output"))
+		}
+	})
+	// Where there is nothing to approve, there is no line at all.
+	t.Run("nothing to approve", func(t *testing.T) {
+		a := newComment(t, strings.Replace(planReport(approvedCommit), `"result": "ok"`, `"result": "error"`, 1), planComment)
+		a.env["INPUT_APPROVAL_COMMENT"], a.env["INPUT_MERGE_METHOD"] = "true", "squash"
+		out, code := a.run()
+		if body := a.read("body"); code != 0 || strings.Contains(body, "tfbraid apply ") || !strings.Contains(body, "There is nothing to approve in this plan.") || !strings.Contains(a.read("output"), "\nmerge-method=\n") {
+			t.Errorf("exit %d\n%s\n%s", code, out, body)
+		}
+	})
+	// A workflow that does not ask for a merge never shows the line of one.
+	t.Run("no method", func(t *testing.T) {
+		a := newComment(t, planReport(approvedCommit), planComment)
+		a.env["INPUT_APPROVAL_COMMENT"] = "true"
+		out, code := a.run()
+		if body := a.read("body"); code != 0 || strings.Contains(body, "merge") || strings.Count(body, "```text\n") != 1 {
+			t.Errorf("exit %d\n%s\n%s", code, out, body)
+		}
+	})
+	t.Run("a method that is none", func(t *testing.T) {
+		a := newComment(t, planReport(approvedCommit), planComment)
+		a.env["INPUT_APPROVAL_COMMENT"], a.env["INPUT_MERGE_METHOD"] = "true", "octopus"
+		if out, code := a.run(); code != 1 || !strings.Contains(out, "merge-method must be merge, squash, or rebase") || a.read("gh") != "" || a.read("output") != "" {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+	})
 }
