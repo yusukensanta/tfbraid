@@ -162,7 +162,8 @@ inputs:
       where the provider looked before (STATE_DRIFT), one on each line: go on all the same. It is
       the word of a person who has looked, about one change: leave it out of a workflow that runs
       by itself, and never fill it from a report or a comment. An apply needs the same addresses
-      as the plan whose digest was approved.
+      as the plan whose digest was approved. Refused with every other command: "tfbraid reconcile
+      -accept-loss" is by hand only, for a person at a machine, and so is that of a rollback.
     default: ""
   comment:
     description: >-

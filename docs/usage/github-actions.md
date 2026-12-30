@@ -100,7 +100,7 @@ action builds from source at the pinned commit.
 | `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |
 | `isolate-file` | plan with `isolate` | files and directories that the engine can read as well, one absolute path on each line (`-isolate-file`) |
 | `isolate-credentials` | plan with `isolate` | `true` gives the engine AWS credentials of its own (`-isolate-credentials`), from the three variables `TFBRAID_ISOLATED_AWS_*` in `env` of the step. Default `false`; anything else than these two is an error |
-| `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts) |
+| `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts). For reconcile and rollback it is by hand only: the action refuses the input, and a person runs `tfbraid reconcile -accept-loss` or `tfbraid rollback -accept-loss` at a machine |
 | `github-token` | plan, apply, land | default: none, and no comment is written. With a token the job that ran tfbraid writes the comment itself: see [one job with a token](#one-job-with-a-token) |
 | `github-token` | status, reconcile, export, recover, rollback | writes nothing. As for every command that installs tfbraid, the step that downloads a release reads its attestation with it; default: the token of the job |
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
@@ -145,7 +145,8 @@ is not empty and differs from the default: `auto-approve: "false"` is no more
 than leaving it out, and so is an expression that comes out empty. Take the
 input out of the step, because a later version refuses it and the step then
 fails. The inputs of `isolate` and `accept-loss` are refused already, with any
-command that they are not for.
+command that they are not for. For reconcile the refusal of `accept-loss` says
+where it is done instead: by hand, at a machine.
 
 Outputs: `result`, `exit-code`, `digest` (for an approval by a comment, the one that
 was approved), `commit` (for plan and apply, the
@@ -1588,6 +1589,14 @@ the environment of the applies, with its reviewers:
           apply-base: "true"
           digest: ${{ inputs.digest }}
 ```
+
+One thing of reconcile is by hand only: `tfbraid reconcile -accept-loss <address>`,
+which lets the state follow what the base branch finds for a resource whose object
+may still be where the provider looked before
+([what reconcile reports](rollback-and-reconcile.md#reconcile)). Somebody has to have looked there
+first, and a run on a schedule has nobody. The action refuses the input
+`accept-loss` with `command: reconcile`, and the message says so: a person runs it
+at a machine, in a checkout of the base branch.
 
 ## Recover by hand
 

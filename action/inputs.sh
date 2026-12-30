@@ -39,6 +39,13 @@ if [ "$cmd" != plan ]; then
   if given "${INPUT_ISOLATE_FILE:-}"; then fail "isolate-file is for command plan only"; fi
 fi
 if [ "$cmd" != plan ] && [ "$cmd" != apply ] && given "${INPUT_ACCEPT_LOSS:-}"; then
+  # tfbraid reconcile has an option of that name, and the action has no input
+  # for it, which was decided: it lets the state follow what the base branch
+  # finds, for a resource whose object may still be where the provider looked
+  # before, and somebody has to have looked there. A run on a schedule has
+  # nobody. So the refusal says where it is done.
+  [ "$cmd" != reconcile ] ||
+    fail "accept-loss is for the commands plan and apply only, and nothing was run: take it out of the step. For reconcile it is by hand only: a person at a machine, who has looked where the resource is, runs tfbraid reconcile -accept-loss with the address in a checkout of the base branch. docs/usage/rollback-and-reconcile.md says what to look for"
   fail "accept-loss is for the commands plan and apply only"
 fi
 

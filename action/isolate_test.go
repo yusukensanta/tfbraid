@@ -409,3 +409,36 @@ func TestInstallTakesNoSettingsWithIsolate(t *testing.T) {
 		}
 	}
 }
+
+// tfbraid reconcile has -accept-loss, and the action has no input for it:
+// that is by hand only. The refusal says so, and where it is done. It is
+// said before anything is installed or run, and without what the input has.
+func TestInputsSayWhereReconcileAcceptsALoss(t *testing.T) {
+	const byHand = "::error title=tfbraid::accept-loss is for the commands plan and apply only, and nothing was run: take it out of the step. " +
+		"For reconcile it is by hand only: a person at a machine, who has looked where the resource is, runs tfbraid reconcile -accept-loss " +
+		"with the address in a checkout of the base branch. docs/usage/rollback-and-reconcile.md says what to look for\n"
+	for _, value := range []string{"aws_sqs_queue.jobs", "\n  aws_sqs_queue.jobs\n" + given + "\n"} {
+		for _, applies := range []string{"false", "true"} {
+			a := newInputs(t, "reconcile")
+			a.env["INPUT_ACCEPT_LOSS"], a.env["INPUT_APPLY_BASE"] = value, applies
+			if out, code := a.run(); code != 1 || out != byHand {
+				t.Errorf("reconcile with accept-loss, apply-base %s: exit %d\n%s\nwant\n%s", applies, code, out, byHand)
+			}
+		}
+		// Every other command that it is not for has no such place.
+		for _, command := range []string{"land", "status", "export", "recover", "rollback"} {
+			a := newInputs(t, command)
+			a.env["INPUT_ACCEPT_LOSS"] = value
+			if out, code := a.run(); code != 1 || out != "::error title=tfbraid::accept-loss is for the commands plan and apply only\n" {
+				t.Errorf("%s with accept-loss: exit %d\n%s", command, code, out)
+			}
+		}
+	}
+	// The step that would run tfbraid is the same script for every input, and
+	// has no word of a loss for reconcile.
+	a := newAction(t, "reconcile")
+	a.env["INPUT_ACCEPT_LOSS"], a.env["INPUT_BASE"] = "aws_sqs_queue.jobs", ""
+	if out, code := a.run(); code != 0 || strings.Contains(a.read("args"), "accept-loss") || strings.Contains(a.read("args"), "aws_sqs_queue.jobs") {
+		t.Errorf("run.sh passed the loss on for reconcile: exit %d, arguments %q\n%s", code, a.read("args"), out)
+	}
+}
