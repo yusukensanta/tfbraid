@@ -18,6 +18,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -51,6 +52,13 @@ func replans(n int) func(*coord.Attempt)            { return func(a *coord.Attem
 func kind(k string) func(*coord.Attempt)            { return func(a *coord.Attempt) { a.Kind = k } }
 func actor(k string) func(*coord.Attempt)           { return func(a *coord.Attempt) { a.ActorKind = k } }
 func ended(t time.Time) func(*coord.Attempt)        { return func(a *coord.Attempt) { a.EndedAt = t } }
+func of(id string) func(*coord.Attempt)             { return func(a *coord.Attempt) { a.TxID = id } }
+
+// wholeState gives a transaction the footprint of one that nothing could
+// run beside: a write of the whole state, with what else it claims.
+func wholeState(t *registry.Tx) {
+	t.Claims = []footprint.Claim{{Key: "addr:t.a", Mode: footprint.Write}, {Key: footprint.All, Mode: footprint.Write}}
+}
 
 // tx is a transaction of kind change that landed in the window.
 func tx(id string, released int64, set ...func(*registry.Tx)) registry.Tx {
@@ -67,10 +75,10 @@ func tx(id string, released int64, set ...func(*registry.Tx)) registry.Tx {
 // what comes out of it.
 func aLog() ([]coord.Attempt, []registry.Tx, []coord.Verification) {
 	attempts := []coord.Attempt{
-		attempt(coord.AttemptCommitted, applying(30*time.Second)),
-		attempt(coord.AttemptCommitted, applying(90*time.Second), queued(4*time.Minute), replans(1), planning(41500*time.Millisecond)),
-		attempt(coord.AttemptCommitted, applying(12250*time.Millisecond), actor("human")),
-		attempt(coord.AttemptPartial, applying(65*time.Second)),
+		attempt(coord.AttemptCommitted, applying(30*time.Second), of("A")),
+		attempt(coord.AttemptCommitted, applying(90*time.Second), queued(4*time.Minute), replans(1), planning(41500*time.Millisecond), of("B")),
+		attempt(coord.AttemptCommitted, applying(12250*time.Millisecond), actor("human"), of("C")),
+		attempt(coord.AttemptPartial, applying(65*time.Second), of("HELD")),
 		attempt(coord.AttemptNeedsAttention, applying(20*time.Second), actor("human")),
 		attempt(coord.AttemptBlocked),
 		attempt(coord.AttemptBlocked, queued(15*time.Minute)),
@@ -78,14 +86,14 @@ func aLog() ([]coord.Attempt, []registry.Tx, []coord.Verification) {
 		attempt(coord.AttemptStale, replans(2), planning(time.Minute)),
 		attempt(coord.AttemptError, queued(30*time.Second)),
 		attempt(coord.AttemptCommitted, applying(8*time.Second), kind("rollback"), actor("human")),
-		attempt(coord.AttemptBlocked, kind("repair"), actor("system")),
-		attempt(coord.AttemptBlocked, ended(from)), // the window before
+		attempt(coord.AttemptBlocked, kind("repair"), actor("system"), of("REFUSED")),
+		attempt(coord.AttemptBlocked, ended(from), of("A")), // the window before
 	}
 	txs := []registry.Tx{
-		tx("A", 4), tx("B", 6), tx("C", 8), tx("D", 12),
+		tx("A", 4, wholeState), tx("B", 6), tx("C", 8), tx("D", 12, wholeState),
 		tx("R", 9, func(t *registry.Tx) { t.Kind = "rollback" }),
 		tx("S", 10, func(t *registry.Tx) { t.Kind = "repair" }),
-		tx("HELD", 0, func(t *registry.Tx) { t.Status = registry.Committed }),
+		tx("HELD", 0, func(t *registry.Tx) { t.Status = registry.Committed }, wholeState),
 		tx("BEFORE", 2, func(t *registry.Tx) { t.UpdatedAt = from.Add(-day) }),
 	}
 	verifications := []coord.Verification{
@@ -135,6 +143,13 @@ func TestRates(t *testing.T) {
 	if want := (map[string]int{"human": 3, "agent": 7, "system": 0}); !maps.Equal(change.Actors, want) || change.Attempts != 10 {
 		t.Errorf("actors = %v of %d", change.Actors, change.Attempts)
 	}
+	// The attempts of A and of HELD, which holds the whole state and has
+	// not landed. D holds it too and has no attempt in the window; B and C
+	// hold less; and the others left no transaction, so they hold nothing.
+	check(t, "share that holds the whole state", change.WholeState, 2, 10)
+	check(t, "share of rollbacks that holds the whole state", rollback.WholeState, 0, 1)
+	// A repair that was refused has no transaction, whatever it asked for.
+	check(t, "share of repairs that holds the whole state", repair.WholeState, 0, 1)
 	// D landed after position 10, the last that was compared.
 	if change.NotReconciled != 1 || rollback.NotReconciled != 0 {
 		t.Errorf("not reconciled: %d and %d", change.NotReconciled, rollback.NotReconciled)
@@ -450,6 +465,9 @@ func TestPrometheus(t *testing.T) {
 		"tfbraid_attempts_by_actor{actor=human,kind=change}":  3,
 		"tfbraid_attempts_blocked{kind=change}":               4,
 		"tfbraid_attempts_conflicted{kind=change}":            3,
+		"tfbraid_attempts_whole_state{kind=change}":           2,
+		"tfbraid_whole_state_ratio{kind=change}":              0.2,
+		"tfbraid_whole_state_ratio{kind=rollback}":            0,
 		"tfbraid_transactions_landed{kind=change}":            4,
 		"tfbraid_transactions_drifted{kind=change}":           1,
 		"tfbraid_transactions_not_reconciled{kind=change}":    1,

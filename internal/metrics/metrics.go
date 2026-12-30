@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -105,6 +106,10 @@ type Kind struct {
 	// that reconcile has compared up to: no difference can have been put down
 	// to them yet, so they make the drift repair rate look better than it is.
 	NotReconciled int `json:"not_reconciled"`
+	// WholeState is the share of the attempts whose transaction holds, or
+	// held, the whole state (HoldsWholeState): nothing said what its change
+	// can touch, so nothing else ran beside it.
+	WholeState Rate `json:"whole_state"`
 }
 
 // Durations summarizes some durations, in seconds.
@@ -145,11 +150,23 @@ func Conflicted(a coord.Attempt) bool {
 	return a.Replans > 0 || a.Outcome == coord.AttemptStale || a.Outcome == coord.AttemptPlanChanged
 }
 
+// HoldsWholeState reports whether a transaction reserved the whole state: its
+// footprint has a write of the key of everything (DESIGN.md 13.1). It is read
+// from the transaction as the log has it, because an attempt records the size
+// of its footprint and no key. So an attempt that was refused before its
+// first reservation, which leaves no transaction, holds nothing here, whatever
+// it asked for; and a retry counts with what its transaction holds from the
+// attempts before it.
+func HoldsWholeState(tx registry.Tx) bool {
+	return slices.ContainsFunc(tx.Claims, func(c footprint.Claim) bool { return c.Key == footprint.All && c.Mode == footprint.Write })
+}
+
 // Compute returns the numbers for the time after from and up to to. What the
 // lists have outside of it does not count, but for the verifications: a
 // transaction that landed in the window counts as the cause of a difference
 // whenever that was found. So txs must have every transaction that landed in
 // the window, whenever it began, and verifications should be all of the log.
+// The attempts that hold the whole state are those whose transaction txs has.
 // The differences from outside are those of the verifications of the window.
 func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, verifications []coord.Verification) Export {
 	window := Window{From: from.UTC(), To: to.UTC(), Seconds: to.Sub(from).Seconds()}
@@ -169,6 +186,12 @@ func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, ve
 		}
 	}
 	slices.SortStableFunc(out.Reconcile.Runs, func(a, b ReconcileRun) int { return a.At.Compare(b.At) })
+	whole := map[string]bool{}
+	for _, tx := range txs {
+		if HoldsWholeState(tx) {
+			whole[tx.ID] = true
+		}
+	}
 	for _, kind := range coord.Kinds {
 		k := Kind{Outcomes: map[string]int{}, Actors: map[string]int{}}
 		for _, o := range coord.Outcomes {
@@ -177,7 +200,7 @@ func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, ve
 		for _, a := range coord.ActorKinds {
 			k.Actors[a] = 0
 		}
-		var blocked, conflicted int
+		var blocked, conflicted, holding int
 		var queue, plan, apply []time.Duration
 		for _, a := range attempts {
 			if a.Kind != kind || !window.has(a.EndedAt) {
@@ -191,6 +214,9 @@ func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, ve
 			}
 			if Conflicted(a) {
 				conflicted++
+			}
+			if whole[a.TxID] {
+				holding++
 			}
 			plan = append(plan, a.Planning)
 			if a.Queued > 0 {
@@ -207,6 +233,7 @@ func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, ve
 			}
 		}
 		k.Rates = Rates{Block: rate(blocked, k.Attempts), Conflict: rate(conflicted, k.Attempts), DriftRepair: rate(len(drifted), len(landed))}
+		k.WholeState = rate(holding, k.Attempts)
 		k.Queue, k.Plan, k.Apply = summarize(queue), summarize(plan), summarize(apply)
 		out.Kinds[kind] = k
 	}

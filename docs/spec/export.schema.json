@@ -100,6 +100,10 @@
         "not_reconciled": {
           "$ref": "#/$defs/count",
           "description": "Landed transactions that reconcile has not looked at yet, so that no difference can have been put down to them."
+        },
+        "whole_state": {
+          "$ref": "#/$defs/rate",
+          "description": "Attempts whose transaction holds or held the whole state, because nothing said what its change can touch / attempts. It is read from the transaction as the log has it: an attempt that was refused before its first reservation leaves no transaction and counts as holding nothing, and a retry counts with what its transaction holds. Absent in exports of versions that did not count it."
         }
       }
     },

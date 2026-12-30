@@ -27,6 +27,13 @@ says whether [strict mode](rollback-and-reconcile.md#strict-mode) is on now ([ex
 [schema](../spec/export.schema.json)). It prints no resource name, pull request,
 person, or ID.
 
+For each kind, `whole_state` is the share of the runs whose transaction holds
+the whole state: nothing said what its change can touch, so nothing else ran
+beside it. It has its numerator and denominator like a rate; for Prometheus
+these are `tfbraid_attempts_whole_state`, the number of such runs, and
+`tfbraid_whole_state_ratio`. A share that grows says that more changes run
+alone, and the plan of such a change says why it takes everything.
+
 `reconcile` has the differences that the runs of `tfbraid reconcile` in the
 window put down to [`outside`](rollback-and-reconcile.md#reconcile): `runs` has each run with its time
 and its number, the oldest first, and `outside` is their sum. For Prometheus
@@ -46,6 +53,11 @@ What to know when you read the numbers:
   measurements` and names the kind and the outcome of the run: look for it in
   the logs of your jobs if the numbers seem too small.
 - Applies are counted from the version of tfbraid on that records them.
+- `whole_state` is read from the transaction of a run, as the log has it. A
+  run that was refused before it reserved anything leaves no transaction, so
+  it counts as holding nothing, whatever it asked for: the share is of the
+  runs that got their reservation and held everything, over all runs. A
+  retry counts with what its transaction holds from the attempts before.
 - The drift repair rate can be lower than with v0.2.8 and older, which also
   counted a transaction whose pull request was merged, when another one was
   merged on top of it and never applied.

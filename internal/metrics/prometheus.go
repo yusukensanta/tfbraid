@@ -69,6 +69,10 @@ func (e Export) Prometheus() string {
 		count(func(k Kind) int { return k.Rates.Block.Numerator })...)
 	family("tfbraid_attempts_conflicted", "Attempts whose plan was invalidated after it was made.",
 		count(func(k Kind) int { return k.Rates.Conflict.Numerator })...)
+	family("tfbraid_attempts_whole_state", "Attempts whose transaction holds or held the whole state.",
+		count(func(k Kind) int { return k.WholeState.Numerator })...)
+	family("tfbraid_whole_state_ratio", "Attempts whose transaction holds or held the whole state / attempts.",
+		one(func(k Kind) *float64 { return k.WholeState.Rate })...)
 	family("tfbraid_transactions_landed", "Transactions that landed.",
 		count(func(k Kind) int { return k.Rates.DriftRepair.Denominator })...)
 	family("tfbraid_transactions_drifted", "Landed transactions that reconcile found at fault for a difference.",

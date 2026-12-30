@@ -6730,6 +6730,16 @@ comes with its numerator and denominator, and there is none, neither 0 nor 1,
 if the denominator is 0. The export also says which mode there is now. The window begins after its first moment and includes
 its last, so windows that follow each other count nothing twice.
 
+**The whole state.** For each kind the export also has the share of the
+attempts whose transaction holds, or held, the whole state: its footprint has
+a write of the key `*` (13.1). It is no fourth rate and nothing decides by it.
+It is read from the transactions of the log and not from the attempts, which
+record the size of a footprint and no key: an attempt that was refused before
+its first reservation leaves no transaction, and counts as holding nothing.
+Recording the key with the attempt would count those too, and needs a new
+schema version of the SQLite log (13.3, "What a new word takes"); that is not
+done.
+
 **Differences from outside.** The export also has, for each verification that
 was recorded in the window, its time and the number of instances whose
 difference it put down to `outside` (the record of step 7), and the sum of
@@ -7166,7 +7176,8 @@ nothing, and together with `-format prometheus` it is an error.
   are over the attempts that waited, applies over those that started the
   engine. `reconcile` has the differences from outside of 13.9: `runs`, with
   the time and the number of each verification of the window, the oldest
-  first, and `outside`, their sum.
+  first, and `outside`, their sum. Each kind has `whole_state`, the share of
+  its attempts whose transaction holds the whole state (13.9).
 - For Prometheus every metric is a gauge with the prefix `tfbraid_`, in seconds
   or as a ratio, with the label `kind`: a window moves, so no number only
   grows. A rate or a percentile of nothing has no sample. No server runs in
@@ -7174,7 +7185,9 @@ nothing, and together with `-format prometheus` it is an error.
   `tfbraid_reconcile_runs` and `tfbraid_reconcile_differences_outside` have no
   label and are the number of verifications of the window and the sum of their
   differences from outside; the single runs are in the JSON only.
-- The sizes of footprints are in the attempts and not in the export.
+- The sizes of footprints are in the attempts and not in the export. For
+  Prometheus the share that holds the whole state is
+  `tfbraid_whole_state_ratio`, and its numerator `tfbraid_attempts_whole_state`.
 
 The action has `command: export`: the output `report` is the JSON of the last
 28 days, and the step summary has the three rates. It writes no comment, since

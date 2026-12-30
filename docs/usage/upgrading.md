@@ -13,6 +13,10 @@ next action `recover` with its command. Before, each ended with an error and exi
 transaction is in the way of a plan or an apply, the next action of the conflict is
 `recover` for it, where it was `wait`.
 
+Upgrading from v0.5.0 or older: `tfbraid export` has a new property for each kind,
+`whole_state`, and two new metrics for Prometheus, `tfbraid_attempts_whole_state` and
+`tfbraid_whole_state_ratio`. Nothing that was there changed.
+
 Upgrading from v0.5.0 or older: every finding `UNSUPPORTED` now has the next action
 `ask_human`. Before, those of a configuration, an engine, or a state that tfbraid does
 not support had no next action. A program that took a finding without one for something
