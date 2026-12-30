@@ -27,13 +27,18 @@ import (
 func TestSpan(t *testing.T) {
 	for text, want := range map[string]time.Duration{
 		"28d": 28 * day, "72h": 72 * time.Hour, "1d12h": 36 * time.Hour, "90m": 90 * time.Minute, "1d": day,
+		// What docs/usage/upgrading.md says is still taken: a sign at the
+		// very front of a time without days, and the most days.
+		"+5m": 5 * time.Minute, "65535d": 65535 * day, "1d1h": 25 * time.Hour,
 	} {
 		var s span
 		if err := s.Set(text); err != nil || time.Duration(s) != want {
 			t.Errorf("%s = %s, %v", text, time.Duration(s), err)
 		}
 	}
-	for _, text := range []string{"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "0", "0d", "1w"} {
+	// And what it says is refused: a sign after the days, which v0.5.0 took
+	// for -since ("1d+1h" was 25 hours), a sign before them, and more days.
+	for _, text := range []string{"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "0", "0d", "1w", "1d+1h", "+1d", "65536d", "65535d2562047h"} {
 		s := span(5)
 		if err := s.Set(text); err == nil || s != 5 {
 			t.Errorf("%q was taken as %s", text, time.Duration(s))
