@@ -1036,3 +1036,70 @@ func TestCorrectAndForgetTheRecordedCommit(t *testing.T) {
 		t.Errorf("landings %+v", got)
 	}
 }
+
+// Only a PARTIAL transaction reserves again. One that is QUARANTINED does
+// not: its apply was cut off, nobody knows what it changed, and a second
+// attempt would plan that again. That is so for one that the registry has as
+// QUARANTINED and for one whose lease ran out, which this reservation
+// quarantines. The same holds for every other status; the registry is as
+// the reservation saw it, with the claims and the epoch of the transaction,
+// and no ticket.
+func TestOnlyAPartialTransactionReservesAgain(t *testing.T) {
+	late := t0.Add(opt.Lease + time.Second)
+	for _, tt := range []struct {
+		name  string
+		steps []Status
+		at    time.Time
+		is    Status // as the reservation sees it
+	}{
+		{"reserved", nil, t0, Reserved},
+		{"applying", []Status{Applying}, t0, Applying},
+		{"applied", []Status{Applying, Applied}, t0, Applied},
+		{"committed", []Status{Applying, Applied, Committed}, t0, Committed},
+		{"quarantined", []Status{Applying, Applied, Quarantined}, t0, Quarantined},
+		{"quarantined long ago", []Status{Applying, Applied, Quarantined}, late, Quarantined},
+		{"applying, and the lease has run out", []Status{Applying}, late, Quarantined},
+		{"applied, and the lease has run out", []Status{Applying, Applied}, late, Quarantined},
+		{"reserved, and the lease has run out", nil, late, Aborted},
+		{"landed", []Status{Applying, Applied, Committed, Landed}, t0, Landed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reg, _ := reserve(t, New(), newTx("A", 0, write("a")), t0, Granted)
+			for _, to := range tt.steps {
+				if to == Landed {
+					var err error
+					if reg, err = Land(reg, "A", 1, "", t0, opt); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				reg = advance(t, reg, "A", t0, to)
+			}
+			status(t, Expire(reg, tt.at), "A", tt.is)
+			for _, queue := range []bool{false, true} {
+				got, d, err := Reserve(reg, after(reg, newTx("A", reg.Seq, write("a", "b"))), queue, tt.at, opt)
+				if !errors.Is(err, ErrTransition) || d.Outcome != "" || !strings.Contains(err.Error(), "reserve A in "+string(tt.is)) {
+					t.Fatalf("queue %t: Reserve = %+v, %v, want ErrTransition for %s", queue, d, err, tt.is)
+				}
+				before, _ := json.Marshal(Expire(reg, tt.at))
+				if now, _ := json.Marshal(got); string(now) != string(before) {
+					t.Errorf("queue %t: the registry changed:\n%s\nwas\n%s", queue, now, before)
+				}
+			}
+		})
+	}
+	// The one that may: PARTIAL, and it keeps what it held.
+	reg, _ := reserve(t, New(), newTx("A", 0, write("a")), t0, Granted)
+	reg = advance(t, reg, "A", t0, Applying, Partial)
+	reg, _ = reserve(t, reg, after(reg, newTx("A", reg.Seq, write("b"))), late, Granted)
+	if tx := status(t, reg, "A", Reserved); tx.Epoch != 2 || len(tx.Claims) != 2 {
+		t.Errorf("the retry: %+v", tx)
+	}
+	// And a QUARANTINED one holds: another transaction is blocked by it, at
+	// any time.
+	cut := advance(t, func() Registry { r, _ := reserve(t, New(), newTx("A", 0, write("a")), t0, Granted); return r }(), "A", t0, Applying, Applied, Quarantined)
+	_, d := reserve(t, cut, newTx("B", cut.Seq, write("a")), late.Add(24*time.Hour), Blocked)
+	if len(d.Blockers) != 1 || d.Blockers[0].TxID != "A" || d.Blockers[0].Status != Quarantined {
+		t.Errorf("%+v", d)
+	}
+}
