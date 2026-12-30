@@ -17,7 +17,8 @@ var errSpan = errors.New("want a duration such as 28d or 72h")
 
 // parseSpan reads a duration that can also be given in days, as in 28d or
 // 1d12h: Go has no unit above the hour. It is the one parser of every option
-// that takes a time: -since, -wait, and -lease. Nothing below zero is one,
+// that takes a time: -since, -wait, and -lease. The parts are written one
+// after the other, with no sign between them. Nothing below zero is one,
 // and nothing that is more than a duration can hold, about 292 years: the
 // sum of the days and the rest would wrap around to a time below zero.
 func parseSpan(text string) (time.Duration, error) {
@@ -25,6 +26,10 @@ func parseSpan(text string) (time.Duration, error) {
 	if days, after, ok := strings.Cut(text, "d"); ok {
 		n, err := strconv.ParseUint(days, 10, 16) // up to 179 years, which a duration holds
 		if err != nil {
+			return 0, errSpan
+		}
+		// A sign after the days is none of a time: 1d+1h is not 25h.
+		if strings.HasPrefix(after, "+") || strings.HasPrefix(after, "-") {
 			return 0, errSpan
 		}
 		rest, total = after, time.Duration(n)*day

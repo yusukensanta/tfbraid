@@ -57,7 +57,17 @@ func TestSpanOfAnOption(t *testing.T) {
 			t.Errorf("parseSpan(%s) = %s, %v", text, parsed, err)
 		}
 	}
-	for _, text := range []string{"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "1w", "soon"} {
+	for _, text := range []string{
+		"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "1w", "soon",
+		"1d+1h", "1d-1h", "0d+0s", "0d-0s", "1d+", "1d-", "+1d", "1d +1h", "1h+1m", "1h-1m",
+	} {
+		if parsed, err := parseSpan(text); err == nil || parsed != 0 {
+			t.Errorf("parseSpan(%q) = %s, %v", text, parsed, err)
+		}
+		since := span(5)
+		if err := since.Set(text); err == nil || since != 5 {
+			t.Errorf("a window of %q was taken as %s", text, time.Duration(since))
+		}
 		for _, orNone := range []bool{true, false} {
 			got := time.Duration(5)
 			if err := (spanOf{&got, orNone}).Set(text); err == nil || got != 5 {

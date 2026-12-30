@@ -24,7 +24,10 @@ tfbraid was tested with takes the block.
 
 Upgrading from v0.5.0 or older: `-wait` and `-lease` take days, as `-since` does
 (`-wait 1d`, `-lease 1d12h`), and refuse a time below zero, such as `-wait -5m`, which
-was taken as no wait before. Their help names the value `time`, not `duration`.
+was taken as no wait before. `-lease 0` is refused as well, with "must be more than
+nothing"; `-wait 0` still is not to queue. The parts of a time stand one after the other
+without a sign, so `-wait 1d+1h` is refused, and `-wait 1d1h` is 25 hours. A time of more than about 292 years is refused. Their help names the value
+`time`, not `duration`.
 
 Upgrading from v0.5.0 or older: `tfbraid export` has a new property for each kind,
 `whole_state`, and two new metrics for Prometheus, `tfbraid_attempts_whole_state` and
