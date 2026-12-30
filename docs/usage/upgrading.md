@@ -53,7 +53,7 @@ setting said. The file has every attribute, secrets included, and is not encrypt
 that the job of reconcile has the protected place that the job of the apply has, or the
 place is made on its runner. `reconcile -apply` also takes `-keep-state` now.
 
- who landed to the journal of
+Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
 thing before the release, so a transaction that has landed is the only one that has it
 as a rule, and older versions read those as before; their `show` prints the event
