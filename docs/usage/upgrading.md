@@ -31,8 +31,8 @@ Upgrading from v0.5.0 or older, if a job for a pull request (`pull_request` or
 rollback, or reconcile without `-base`: these commands now read `.tfbraid/config.yaml`
 from the base of the pull request, as `origin/` has it, and no longer from the commit
 that is checked out. So the coordinator, the mode, and the other settings are those of
-the base branch there, and a pull request that changes the file no longer changes what
-these commands do in its own job. The clone has to have the base branch. The action
+the base branch there, and a change to the file counts in these jobs once it is on the
+base branch. The clone has to have the base branch. The action
 fetches it before these commands, as it does before a plan, and the step fails where
 that fetch fails and the clone has no such branch. A job that runs `tfbraid` itself
 has to fetch the branch first (`fetch-depth: 0` on `actions/checkout`, or a fetch of
