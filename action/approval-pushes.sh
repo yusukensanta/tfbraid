@@ -20,20 +20,26 @@ common='
 most_pushes=1000
 most_answer=8388608 # bytes, several times what so many entries have
 
-# who_pushed BRANCH HEAD: "ok" with the IDs of everyone who pushed to BRANCH,
-# given as it stands in a URL. Else one word for why the list does not say it:
-# unknown, late, long, none, who, head, part, or unreadable. late is a list
-# that GitHub did not give in time.
+# who_pushed BRANCH HEAD: sets pushed, to "ok" with the IDs of everyone who
+# pushed to BRANCH, given as it stands in a URL. Else to one word for why the
+# list does not say it: unknown, late, long, none, who, head, part, fault, or
+# unreadable. late is a list that GitHub did not give in time, and fault a
+# machine that does not say how long the answer is. It prints nothing, and is
+# not called in $( ): the script that is told to end can then end the call.
 who_pushed() {
-  local branch=$1 head=$2 pushed=""
-  limit=$all_pages call --paginate "repos/$GITHUB_REPOSITORY/activity?ref=refs%2Fheads%2F$branch&per_page=100" |
-    head -c $((most_answer + 1)) >"$answer" ||
-    case ${PIPESTATUS[0]} in 124) pushed=late ;; *) pushed=unknown ;; esac
-  [ "$pushed" = late ] || [ "$(wc -c <"$answer")" -le "$most_answer" ] || pushed=long
-  if [ -n "$pushed" ]; then
-    echo "$pushed"
-    return 0
+  local branch=$1 head=$2 code=0 size
+  pushed=""
+  limit=$all_pages take "$most_answer" "$answer" --paginate "repos/$GITHUB_REPOSITORY/activity?ref=refs%2Fheads%2F$branch&per_page=100" || code=$?
+  if [ "$code" = 124 ]; then
+    pushed=late
+  elif ! size=$(size_of "$answer"); then
+    pushed=fault
+  elif [ "$size" -gt "$most_answer" ]; then
+    pushed=long
+  elif [ "$code" != 0 ]; then
+    pushed=unknown
   fi
+  [ -z "$pushed" ] || return 0
   pushed=$(jq -rs --arg head "$head" --arg ref "refs%2Fheads%2F$branch" --argjson most "$most_pushes" "$common"'
     def commit: type == "string" and test("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z");
     def nothing: test("\\A0+\\z");
@@ -49,5 +55,4 @@ who_pushed() {
       else "ok " + (map(select(.activity_type != "branch_deletion") | .actor.id | tostring) | unique | join(" ")) end
     end
   ' "$answer" 2>/dev/null) || pushed=unreadable
-  echo "$pushed"
 }

@@ -31,7 +31,7 @@ approved=no
 refusal=error
 answer=""
 ended() {
-  [ -z "$answer" ] || rm -f "$answer"
+  [ -z "$answer" ] || rm -f "$answer" "$answer.pipe"
   if [ "$approved" != yes ]; then
     [ "$approved" = refused ] || echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied"
     # Where the output cannot be written, it is a refusal all the same.
@@ -189,11 +189,12 @@ else
   # that something was pushed onto the entry that brought it. This does not need
   # the order of the list. Who only deleted the branch pushed nothing.
   [ -n "$branch" ] || refuse unreadable "what GitHub says about the pull request cannot be read: it names no branch"
-  pushed=$(who_pushed "$branch" "$head")
+  who_pushed "$branch" "$head"
   unsure="so nobody can tell whether the approver is one of them"
   case $pushed in
     "ok "*) approver=$(someone_else "$starters $author ${pushed#ok }") ;;
     late) late ;;
+    fault) refuse runner "this machine does not say how long the answer of GitHub is, and an answer without an end is not read" ;;
     unknown) refuse unavailable "GitHub did not say who pushed to the branch of the pull request (permission contents: read?), $unsure" ;;
     long) refuse pushes-long "the branch of the pull request has more than $most_pushes pushes, also counting earlier branches of that name, and no more are read, $unsure. Open a pull request from a new branch" ;;
     none) refuse pushes-incomplete "GitHub has no list of who pushed to the branch of the pull request, $unsure. If the push was just now, $again" ;;

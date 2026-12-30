@@ -198,14 +198,17 @@ esac
 
 # The artifact is a zip that the change could have made. Its size is bounded
 # before and after it is unpacked, one entry of it is read, by its whole name,
-# and it is read as a stream: nothing of it becomes a file.
+# and it is read as a stream: nothing of it becomes a file. The download is
+# read through take, which stops at the bound.
 unzip() { env -u UNZIP -u UNZIPOPT -u ZIPINFO -u ZIPINFOOPT unzip "$@" 2>/dev/null </dev/null; }
 type -P unzip >/dev/null || refuse runner "command approval needs unzip to read the plan"
-limit=$all_pages call "repos/$GITHUB_REPOSITORY/actions/artifacts/$made/zip" | head -c $((most_packed + 1)) >"$answer" || {
-  [ "${PIPESTATUS[0]}" != 124 ] || late
-  refuse unavailable "GitHub did not give the artifact of the plan, or it is larger than a report is"
-}
-[ "$(wc -c <"$answer")" -le "$most_packed" ] || refuse plan-report "the artifact of the plan is larger than a report is"
+code=0
+limit=$all_pages take "$most_packed" "$answer" "repos/$GITHUB_REPOSITORY/actions/artifacts/$made/zip" || code=$?
+[ "$code" != 124 ] || late
+size=$(size_of "$answer") || refuse runner "this machine does not say how long the artifact of the plan is, and one without an end is not read"
+# Before what gh said of its end: it ends badly where the rest is not read.
+[ "$size" -le "$most_packed" ] || refuse plan-report "the artifact of the plan is larger than a report is"
+[ "$code" = 0 ] || refuse unavailable "GitHub did not give the artifact of the plan"
 bad_zip="the artifact of the plan cannot be read: it has to have the report as one plain file, $entry, at its top"
 names=$(unzip -Z1 "$answer") || refuse plan-report "$bad_zip"
 [ "$(grep -cxF -e "$entry" <<<"$names")" = 1 ] || refuse plan-report "$bad_zip"

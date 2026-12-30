@@ -32,13 +32,13 @@ var approvalRefusals = map[string][]string{
 		"only a new comment is an approval", "the comment is on an issue",
 	},
 	"again":   {"this run is started again"},
-	"runner":  {"GITHUB_RUN_ID is not the ID of a run", "GITHUB_REPOSITORY_ID is not the ID of a repository", "command approval needs unzip"},
+	"runner":  {"GITHUB_RUN_ID is not the ID of a run", "GITHUB_REPOSITORY_ID is not the ID of a repository", "command approval needs unzip", "this machine does not say how long"},
 	"timeout": {"GitHub did not answer in time"},
 	"unavailable": {
 		"GitHub did not say what the pull request is now", "GitHub did not say who pushed to the branch", "GitHub did not say who approved this run",
 		"there is no list of approvers", "GitHub did not give the comment again", "GitHub did not give the runs of the workflow",
 		"GitHub did not give all runs of the plan", "GitHub did not say what the plan left", "GitHub did not give the whole list of what the plan left",
-		"GitHub did not give the artifact of the plan, or it is larger",
+		"GitHub did not give the artifact of the plan",
 	},
 	"unreadable": {
 		"what GitHub says about the pull request cannot be read", "what GitHub says about who pushed to the branch of the pull request cannot be read",

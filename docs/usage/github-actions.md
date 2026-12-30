@@ -385,7 +385,7 @@ with a comment, to write the line as a new comment.
 | `unreadable` | an answer of GitHub, or the event of the run, has a form that is not known | approve again; if it stays so, it is a fault to report |
 | `event` | the run is on an event that the command does not work on, or the comment is on an issue, or it was not new | correct the workflow: `workflow_run`, or `issue_comment` with `types: [created]` |
 | `input` | an input is missing, has another form, is not for this way of approving, or does not fit the event of the run | correct the workflow, as the error says |
-| `runner` | the runner lacks what the command needs: `unzip`, or the ID of the run or of the repository | use a runner of GitHub, or install what the error names |
+| `runner` | the runner lacks what the command needs: `unzip`, the ID of the run or of the repository, or a `wc` that says how long an answer of GitHub is | use a runner of GitHub, or install what the error names |
 | `error` | the script ended without an answer | it is a fault to report; nothing was approved |
 
 **`command: merge`** merges the pull request whose change was applied, at that

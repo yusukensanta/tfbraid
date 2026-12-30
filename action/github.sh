@@ -19,27 +19,81 @@ all_files=60
 # one_call, or than limit where the caller sets it, is ended, and the code is
 # 124 then. macOS has no timeout, so the script looks at the clock itself. Only
 # gh is given the token.
+#
+# Only gh is ended, and not what gh started: such a program can go on, and
+# hold what gh wrote to. So no caller reads the answer through a pipe, which
+# would wait for it. The answer goes to a file (ask, take).
 call() {
-  local pid code=0 until=$((SECONDS + ${limit:-$one_call}))
+  local code=0 until=$((SECONDS + ${limit:-$one_call}))
   GH_TOKEN=$token gh api "$@" <&0 2>/dev/null &
-  pid=$!
-  while kill -0 "$pid" 2>/dev/null; do
+  calling=$!
+  while kill -0 "$calling" 2>/dev/null; do
     if [ "$SECONDS" -ge "$until" ]; then
-      # Asked to end, and ended a second later if it has not: a program that
-      # does not listen must not hold the script either.
-      kill "$pid" 2>/dev/null || true
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 0.1
-      done
-      kill -9 "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
+      end_process "$calling"
+      calling=""
       return 124
     fi
     sleep 0.1
   done
-  wait "$pid" 2>/dev/null || code=$?
+  wait "$calling" 2>/dev/null || code=$?
+  calling=""
   return "$code"
+}
+# The processes that a call waits for now: gh, and what reads its answer.
+calling=""
+reading=""
+
+# end_process ID: the process is asked to end, and ended a second later if it
+# has not: a program that does not listen must not hold the script either.
+end_process() {
+  kill "$1" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$1" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -9 "$1" 2>/dev/null || true
+  wait "$1" 2>/dev/null || true
+}
+
+# take MOST FILE ARGUMENTS: call, with the answer in FILE, of which no more
+# than MOST bytes and one are read: the rest is not fetched. For an answer
+# whose size someone else decides. The caller compares the size of FILE.
+#
+# The answer is read from a named pipe by a process of its own, which this
+# function can end. Where gh has ended and something that it started still
+# holds the pipe, nobody can tell that the answer is whole: the reader is
+# ended when the time of the call is over, and the code is 124 as well.
+take() {
+  local most=$1 file=$2 pipe=$2.pipe code=0 until=$((SECONDS + ${limit:-$one_call} + 1))
+  shift 2
+  rm -f "$pipe"
+  mkfifo -m 600 "$pipe" 2>/dev/null || return 1
+  head -c "$((most + 1))" <"$pipe" >"$file" 2>/dev/null &
+  reading=$!
+  call "$@" >"$pipe" || code=$?
+  if [ "$code" != 124 ]; then
+    while kill -0 "$reading" 2>/dev/null; do
+      if [ "$SECONDS" -ge "$until" ]; then
+        code=124
+        break
+      fi
+      sleep 0.1
+    done
+  fi
+  if [ "$code" = 124 ]; then end_process "$reading"; else wait "$reading" 2>/dev/null || true; fi
+  reading=""
+  rm -f "$pipe"
+  return "$code"
+}
+
+# size_of FILE: how many bytes it has, as digits. It fails where the machine
+# does not say.
+size_of() {
+  local size
+  size=$(wc -c <"$1" 2>/dev/null) || return 1
+  size=${size//[[:space:]]/}
+  matches "$size" '^[0-9]+$' || return 1
+  printf '%s\n' "$size"
 }
 
 # ask ARGUMENTS: what GitHub answers, as text. It is read from a file, so that
@@ -153,10 +207,10 @@ post_comment() {
   fi
   if [ -n "$id" ]; then
     how="could not update the comment"
-    printf '%s\n' "$body" | call -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent || code=$?
+    printf '%s\n' "$body" | call -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent >/dev/null || code=$?
   else
     how="could not write the comment"
-    printf '%s\n' "$body" | call -X POST "$comments" -F "body=@-" --silent || code=$?
+    printf '%s\n' "$body" | call -X POST "$comments" -F "body=@-" --silent >/dev/null || code=$?
   fi
   case $code in
     0) return 0 ;;

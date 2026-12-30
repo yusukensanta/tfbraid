@@ -20,17 +20,64 @@ import (
 // hangingGh stands before the stand-in of the test: a call that has one of the
 // lines of the file hangs in its arguments never answers.
 // With a file deaf it does not end when it is asked to, either.
+//
+// With a file holds, it has started a program that goes on after it and has
+// what gh writes to: gh is ended, and that program is not. With a file leaves,
+// gh answers and ends, and leaves such a program behind.
 const hangingGh = `#!/usr/bin/env bash
 while IFS= read -r part; do
   case "$*" in *"$part"*)
     echo "$*" >>"$FAKE/hung"
+    if [ -e "$FAKE/leaves" ]; then
+      sleep 600 &
+      echo "$!" >>"$FAKE/left-pids"
+      exec "$FAKE/bin/gh-answers" "$@"
+    fi
     echo "$$" >>"$FAKE/hung-pids"
+    if [ -e "$FAKE/holds" ]; then
+      sleep 600 &
+      echo "$!" >>"$FAKE/left-pids"
+      wait
+    fi
     if [ -e "$FAKE/deaf" ]; then trap '' TERM; fi
     exec sleep 600 ;;
   esac
 done <"$FAKE/hangs"
 exec "$FAKE/bin/gh-answers" "$@"
 `
+
+// leftBehind says that the program that gh started was there and still runs:
+// the script ended the call, and waited for nothing that held its answer. The
+// scripts end gh alone, so the test ends that program, by its ID.
+func (a *action) leftBehind() {
+	a.t.Helper()
+	pids := strings.Fields(a.read("left-pids"))
+	if len(pids) == 0 {
+		a.t.Error("gh started no program: the test shows nothing")
+	}
+	for _, pid := range pids {
+		n, err := strconv.Atoi(pid)
+		if err != nil {
+			a.t.Fatal(err)
+		}
+		if err := syscall.Kill(n, 0); err != nil {
+			a.t.Errorf("the program that gh started, process %d, does not run any more: %v", n, err)
+		}
+	}
+}
+
+// endsWhatWasLeft ends the programs that the stand-in of gh started, when the
+// test is over, each by its ID.
+func (a *action) endsWhatWasLeft() {
+	a.t.Cleanup(func() {
+		data, _ := os.ReadFile(filepath.Join(a.fake, "left-pids"))
+		for _, pid := range strings.Fields(string(data)) {
+			if n, err := strconv.Atoi(pid); err == nil && n > 1 {
+				_ = syscall.Kill(n, syscall.SIGKILL)
+			}
+		}
+	})
+}
 
 // hangsAt has gh hang at every call with one of the parts in its arguments,
 // and the script of the test run with limits of two seconds.
@@ -76,6 +123,7 @@ func (a *action) hangsAt(parts ...string) {
 		}
 	}
 	a.script = filepath.Join(scripts, a.script)
+	a.endsWhatWasLeft()
 }
 
 // mustEndSoon runs what ask does, and says how it ended: in time, with the
@@ -115,38 +163,109 @@ const notInTime = "GitHub did not answer in time, and the question was ended. No
 // GitHub does not answer is a refusal, with one error that says so, and
 // nothing is approved.
 func TestApprovalRefusesWhereGitHubHangs(t *testing.T) {
-	for name, part := range map[string]string{
-		"at the approvals": "/approvals", "at the pull request": "/pulls/7", "at who pushed": "/activity?",
+	// A call that hangs, and one that has started a program which holds what gh
+	// wrote to: the script ends gh, and must not wait for the other.
+	for _, holds := range []bool{false, true} {
+		how := map[bool]string{false: "", true: ", with a program that holds the answer"}[holds]
+		for name, part := range map[string]string{
+			"at the approvals": "/approvals", "at the pull request": "/pulls/7", "at who pushed": "/activity?",
+		} {
+			t.Run("after a review, "+name+how, func(t *testing.T) {
+				t.Parallel()
+				g := newGate(t)
+				g.hangsAt(part)
+				if holds {
+					g.write("holds", "")
+				}
+				out, code := g.mustEndSoon(g.ask)
+				if code != 1 || out != "::error title=tfbraid::"+notInTime+"run the plan again, which makes a new run to approve\n" {
+					t.Errorf("exit %d\n%s", code, out)
+				}
+				if output := g.read("output"); output != "refusal=timeout\n" {
+					t.Errorf("outputs: %q", output)
+				}
+				if holds {
+					g.leftBehind()
+				}
+			})
+		}
+		for name, part := range map[string]string{
+			"at the list": asksList, "at the comment": asksComment, "at the runs": asksRuns, "at the artifacts": asksArtifacts,
+			"at the plan": asksZip, "at the pull request": asksPull, "at who pushed": asksPushes,
+		} {
+			t.Run("by a comment, "+name+how, func(t *testing.T) {
+				t.Parallel()
+				g := newCommentGate(t)
+				g.hangsAt(part)
+				if holds {
+					g.write("holds", "")
+				}
+				out, code := g.mustEndSoon(g.ask)
+				if code != 1 || out != "::error title=tfbraid::"+notInTime+"write a new comment\n" {
+					t.Errorf("exit %d\n%s", code, out)
+				}
+				if output := g.read("output"); output != "refusal=timeout\n" {
+					t.Errorf("outputs: %q", output)
+				}
+				g.mustLeaveNothing()
+				if holds {
+					g.leftBehind()
+				}
+			})
+		}
+	}
+}
+
+// gh answers and ends, and a program that it started goes on and holds what
+// gh wrote to. An answer that went to a file is whole, and the approval goes
+// on. An answer that is read up to a bound comes through a pipe, which that
+// program keeps open: nobody can tell that it is whole, so it is a refusal
+// when the time of the call is over, and not a step that waits for the program.
+func TestApprovalDoesNotWaitForWhatGhLeft(t *testing.T) {
+	for name, c := range map[string]struct {
+		part   string
+		passes bool
+	}{
+		"at the approvals": {"/approvals", true}, "at the pull request": {"/pulls/7", true}, "at who pushed": {"/activity?", false},
 	} {
 		t.Run("after a review, "+name, func(t *testing.T) {
 			t.Parallel()
 			g := newGate(t)
-			g.hangsAt(part)
+			g.hangsAt(c.part)
+			g.write("leaves", "")
 			out, code := g.mustEndSoon(g.ask)
-			if code != 1 || out != "::error title=tfbraid::"+notInTime+"run the plan again, which makes a new run to approve\n" {
-				t.Errorf("exit %d\n%s", code, out)
+			want, outputs := "tfbraid: reviewer approved commit "+approvedCommit+" for pull request 7\n", "approver=reviewer\ncommit="+approvedCommit+"\n"
+			if !c.passes {
+				want, outputs = "::error title=tfbraid::"+notInTime+"run the plan again, which makes a new run to approve\n", "refusal=timeout\n"
 			}
-			if output := g.read("output"); output != "refusal=timeout\n" {
-				t.Errorf("outputs: %q", output)
+			if passed := code == 0; passed != c.passes || out != want || g.read("output") != outputs {
+				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
 			}
+			g.leftBehind()
 		})
 	}
-	for name, part := range map[string]string{
-		"at the list": asksList, "at the comment": asksComment, "at the runs": asksRuns, "at the artifacts": asksArtifacts,
-		"at the plan": asksZip, "at the pull request": asksPull, "at who pushed": asksPushes,
+	for name, c := range map[string]struct {
+		part   string
+		passes bool
+	}{
+		"at the list": {asksList, true}, "at the comment": {asksComment, true}, "at the runs": {asksRuns, true}, "at the artifacts": {asksArtifacts, true},
+		"at the plan": {asksZip, false}, "at the pull request": {asksPull, true}, "at who pushed": {asksPushes, false},
 	} {
 		t.Run("by a comment, "+name, func(t *testing.T) {
 			t.Parallel()
 			g := newCommentGate(t)
-			g.hangsAt(part)
+			g.hangsAt(c.part)
+			g.write("leaves", "")
 			out, code := g.mustEndSoon(g.ask)
-			if code != 1 || out != "::error title=tfbraid::"+notInTime+"write a new comment\n" {
-				t.Errorf("exit %d\n%s", code, out)
+			want, outputs := "tfbraid: reviewer approved commit "+approvedCommit+" for pull request 7\n", "approver=reviewer\ncommit="+approvedCommit+"\ndigest="+approvedDigest+"\n"
+			if !c.passes {
+				want, outputs = "::error title=tfbraid::"+notInTime+"write a new comment\n", "refusal=timeout\n"
 			}
-			if output := g.read("output"); output != "refusal=timeout\n" {
-				t.Errorf("outputs: %q", output)
+			if passed := code == 0; passed != c.passes || out != want || g.read("output") != outputs {
+				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
 			}
 			g.mustLeaveNothing()
+			g.leftBehind()
 		})
 	}
 }
@@ -166,46 +285,69 @@ func TestApprovalEndsACallThatDoesNotListen(t *testing.T) {
 // there are, it writes a new one; where GitHub does not take the comment, the
 // step fails and says that it was the time.
 func TestCommentEndsWhereGitHubHangs(t *testing.T) {
-	t.Run("at the list", func(t *testing.T) {
+	for _, holds := range []bool{false, true} {
+		commentEndsWhereGitHubHangs(t, holds)
+	}
+}
+
+func commentEndsWhereGitHubHangs(t *testing.T, holds bool) {
+	how := map[bool]string{false: "", true: ", with a program that holds the answer"}[holds]
+	// held has the stand-in of gh start a program that goes on after it.
+	held := func(a *action) func() {
+		if !holds {
+			return func() {}
+		}
+		if err := os.WriteFile(filepath.Join(a.fake, "holds"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return a.leftBehind
+	}
+	t.Run("at the list"+how, func(t *testing.T) {
 		t.Parallel()
 		a := newComment(t, planReport(approvedCommit), planComment)
 		a.comments([3]string{"4711", bot, markerOfPlan + "of an earlier run"})
 		a.hangsAt("--paginate")
+		left := held(a)
 		out, code := a.mustEndSoon(a.run)
 		if code != 0 || !strings.Contains(a.read("gh"), "-X POST repos/o/r/issues/7/comments") || !strings.HasPrefix(a.read("body"), markerOfPlan) {
 			t.Errorf("exit %d, calls %s\n%s", code, a.read("gh"), out)
 		}
+		left()
 	})
 	for name, c := range map[string]struct{ method, want string }{
 		"at a new comment":     {"POST", "could not write the comment: GitHub did not answer in time, and the call was ended"},
 		"at one that is there": {"PATCH", "could not update the comment: GitHub did not answer in time, and the call was ended"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(name+how, func(t *testing.T) {
 			t.Parallel()
 			a := newComment(t, planReport(approvedCommit), planComment)
 			if c.method == "PATCH" {
 				a.comments([3]string{"4711", bot, markerOfPlan + "of an earlier run"})
 			}
 			a.hangsAt("-X " + c.method)
+			left := held(a)
 			out, code := a.mustEndSoon(a.run)
 			if code != 1 || !strings.Contains(out, "::error title=tfbraid::"+c.want+"\n") || a.read("body") != "" {
 				t.Errorf("exit %d\n%s", code, out)
 			}
+			left()
 		})
 	}
 	// The files that the promise of a merge depends on: without the list, the
 	// comment does not say that the run merges.
-	t.Run("at the files of the pull request", func(t *testing.T) {
+	t.Run("at the files of the pull request"+how, func(t *testing.T) {
 		t.Parallel()
 		a := newComment(t, planReport(approvedCommit), planComment)
 		changes(t, a, file("main.tf", nil))
 		a.env["INPUT_ENVIRONMENT"], a.env["INPUT_MERGE_METHOD"] = "tfbraid-apply", "squash"
 		a.env["GITHUB_SERVER_URL"], a.env["GITHUB_RUN_ID"] = "https://github.com", "4242"
 		a.hangsAt("/files?")
+		left := held(a)
 		out, code := a.mustEndSoon(a.run)
 		if code != 0 || !strings.Contains(a.read("body"), "**The run will not merge this pull request,**") || !strings.Contains(a.read("output"), "merge-method=\n") {
 			t.Errorf("exit %d, outputs %q, the comment:\n%s\n%s", code, a.read("output"), a.read("body"), out)
 		}
+		left()
 	})
 }
 
@@ -222,25 +364,35 @@ func TestRunEndsWhereGitHubHangs(t *testing.T) {
 		"at a new comment":     {"-X POST", "tfbraid: warning: could not write the comment: GitHub did not answer in time, and the call was ended.", false},
 		"at one that is there": {"-X PATCH", "tfbraid: warning: could not update the comment: GitHub did not answer in time, and the call was ended.", false},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			a := newAction(t, "apply")
-			a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_HEAD"], a.env["INPUT_DIGEST"] = ".", approvedCommit, approvedDigest
-			a.report(blocked)
-			if err := os.WriteFile(filepath.Join(a.fake, "tfbraid"), []byte(strings.Replace(a.standIn(), `cat "$FAKE/report"`, `cat "$FAKE/report"; exit 3`, 1)), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if c.part == "-X PATCH" {
-				a.comments([3]string{"4711", bot, "<!-- tfbraid:apply:cdb4ee2aea69 -->\nof an earlier run"})
-			}
-			a.hangsAt(c.part)
-			out, code := a.mustEndSoon(a.run)
-			if code != 3 || !strings.Contains(out, c.want) || !strings.Contains(a.read("output"), "result=blocked\nexit-code=3\n") {
-				t.Errorf("exit %d, outputs %q\n%s", code, a.read("output"), out)
-			}
-			if posted := strings.HasPrefix(a.read("body"), "<!-- tfbraid:apply:cdb4ee2aea69 -->\n"); posted != c.posted {
-				t.Errorf("posted: %t, want %t\n%s", posted, c.posted, out)
-			}
-		})
+		for _, holds := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "", true: ", with a program that holds the answer"}[holds], func(t *testing.T) {
+				t.Parallel()
+				a := newAction(t, "apply")
+				a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_HEAD"], a.env["INPUT_DIGEST"] = ".", approvedCommit, approvedDigest
+				a.report(blocked)
+				if err := os.WriteFile(filepath.Join(a.fake, "tfbraid"), []byte(strings.Replace(a.standIn(), `cat "$FAKE/report"`, `cat "$FAKE/report"; exit 3`, 1)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if c.part == "-X PATCH" {
+					a.comments([3]string{"4711", bot, "<!-- tfbraid:apply:cdb4ee2aea69 -->\nof an earlier run"})
+				}
+				a.hangsAt(c.part)
+				if holds {
+					if err := os.WriteFile(filepath.Join(a.fake, "holds"), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				out, code := a.mustEndSoon(a.run)
+				if holds {
+					a.leftBehind()
+				}
+				if code != 3 || !strings.Contains(out, c.want) || !strings.Contains(a.read("output"), "result=blocked\nexit-code=3\n") {
+					t.Errorf("exit %d, outputs %q\n%s", code, a.read("output"), out)
+				}
+				if posted := strings.HasPrefix(a.read("body"), "<!-- tfbraid:apply:cdb4ee2aea69 -->\n"); posted != c.posted {
+					t.Errorf("posted: %t, want %t\n%s", posted, c.posted, out)
+				}
+			})
+		}
 	}
 }
