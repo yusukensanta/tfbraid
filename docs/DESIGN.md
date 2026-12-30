@@ -7694,7 +7694,10 @@ signal of the runner to the step reaches it. An approval that the runner stops
 and ends with 143 or 130. A step of an approval has `approver` and `commit` and
 ends with 0, or it has `refusal` alone and ends with another code, and never
 both or a part: from the moment it writes what it found, and while it ends, the
-script ignores the signals. A report that is cut for a comment keeps its end
+script ignores the signals. `refusal` is written wherever the script can write
+it: not where a signal ends the process before the first lines of the script
+have set up how it ends, nor where the signal is KILL. Such a step fails by the
+signal and has no output, of an approval or of a refusal. A report that is cut for a comment keeps its end
 only where the script can follow the whole text to it and the end is outside of
 every block there. An end that is inside a block of code, a `<details>`, or a
 comment of HTML in the whole report is left out, and so is one below something

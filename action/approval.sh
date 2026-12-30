@@ -21,7 +21,9 @@
 # (TERM, INT): then, too, the output refusal is written and nothing is left.
 # A step has the outputs of an approval and ends with 0, or it has the output
 # refusal alone and ends with another code: once the script comes to write
-# what it found, and while it ends, it is not stopped any more. What GitHub
+# what it found, and while it ends, it is not stopped any more. Only a
+# process that a signal ends before the lines below have set this up, or that
+# KILL ends, leaves no output at all, and fails by the signal. What GitHub
 # answers is compared as data, and none of it is printed but the login of the
 # approver, after its form was checked.
 #
@@ -35,10 +37,9 @@ approved=no
 refusal=error
 answer=""
 ends_with=1
-# The log of the step, under a number of its own: the line of a script that
-# is ended goes there, wherever the output of the command went that it was
-# ended in. gh is started without it (call, github.sh).
-exec 9>&1
+# Where the log of the step is: the standard output, until the script has it
+# under a number of its own (below).
+log=1
 # own: whether this is the process of the script itself. A process that the
 # script has just started, for gh, is for a moment a copy of the script, with
 # what the script does when it is told to end; told to end in that moment, it
@@ -67,9 +68,9 @@ ended() {
   own || return 0
   [ -z "$answer" ] || rm -f "$answer" "$answer.pipe"
   if [ "$approved" != yes ]; then
-    [ "$approved" = refused ] || echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied" >&9
-    # Where the output cannot be written, it is a refusal all the same, and
-    # what the shell says about the file is not shown.
+    # Where the log cannot be written to, or the output, it is a refusal all
+    # the same, and what the shell says about either is not shown.
+    [ "$approved" = refused ] || { echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied" >&"$log"; } 2>/dev/null || true
     [ -z "${GITHUB_OUTPUT:-}" ] || { echo "refusal=$refusal" >>"$GITHUB_OUTPUT"; } 2>/dev/null || true
     exit "$ends_with"
   fi
@@ -93,6 +94,17 @@ stopped() {
 }
 trap 'stopped 143' TERM
 trap 'stopped 130' INT
+# From here on the script ends with the output refusal whatever ends it but a
+# signal that cannot be caught (KILL). Before this line it is a process that
+# has only begun: a signal ends it as it ends any process, with no output, and
+# the step fails by the signal.
+
+# The log of the step, under a number of its own: the line of a script that
+# is ended goes there, wherever the output of the command went that it was
+# ended in. gh is started without it (call, github.sh). A script without a
+# standard output ends here, as a refusal.
+exec 9>&1
+log=9
 
 # refuse WORD WHY: the step fails with the error WHY, and the output refusal is
 # WORD. The words are this script's own: input, event, again, runner, timeout,

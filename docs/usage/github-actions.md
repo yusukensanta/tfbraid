@@ -350,8 +350,13 @@ ends its question to GitHub, gives the output `refusal` with `error`, and ends
 with exit code 143 or 130. Whatever ends the step, it has the outputs of an
 approval and exit code 0, or `refusal` alone and another code, and never both
 or a part of them: once it writes the outputs of an approval, it is not stopped
-any more. The tests of this send the signals themselves, on Linux. It has not
-run on macOS, whose bash is 3.2, or in a run that a runner of GitHub cancelled.
+any more. One case has no output at all: a signal that ends the process before
+the script has said how it ends, which its first lines do, and a signal that
+no script can catch (KILL). The step then fails by the signal, so a workflow
+takes a failed step without `refusal` for a refusal as well. A step without a
+standard output approves nothing and gives `refusal` with `error`. The tests
+of this send the signals themselves, on Linux. It has not run on macOS, whose
+bash is 3.2, or in a run that a runner of GitHub cancelled.
 
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly

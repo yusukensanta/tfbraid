@@ -390,6 +390,46 @@ func TestCopyOfAnApprovalThatEndsLeavesTheApprovalAlone(t *testing.T) {
 	}
 }
 
+// A step whose standard output is closed has no log to write to. The script
+// approves nothing there, and the output refusal is written all the same: it
+// is in place for whatever ends the script before the script opens anything.
+func TestApprovalWithoutAStandardOutputIsARefusal(t *testing.T) {
+	g := newGate(t)
+	g.write("event.json", g.event)
+	g.write("pull.json", g.pull)
+	g.write("approvals.json", g.approvals)
+	g.writePushes()
+	cmd := exec.Command("bash", "-c", `exec bash "$0" >&-`, g.script)
+	for name, value := range g.env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	out, err := cmd.CombinedOutput()
+	exit, failed := err.(*exec.ExitError)
+	if !failed || exit.ExitCode() != 1 || g.read("output") != "refusal=error\n" {
+		t.Errorf("%v, outputs %q\n%s", err, g.read("output"), out)
+	}
+	if strings.Contains(string(out), "approved") {
+		t.Errorf("the script says that it approved:\n%s", out)
+	}
+}
+
+// A signal that comes when the script can end as a refusal, and has not yet
+// put the log of its step under a number of its own: the error goes to the
+// standard output, which is the log there.
+func TestApprovalThatIsStoppedBeforeItHasItsLogSaysSo(t *testing.T) {
+	for sig, want := range map[string]int{"TERM": 143, "INT": 130} {
+		t.Run(sig, func(t *testing.T) {
+			t.Parallel()
+			g := newGate(t)
+			g.write("event.json", g.event)
+			out, code := g.stoppedAt(`exec 9>&1`, 1, sig)
+			if code != want || out != endedWithoutAnswer || g.read("output") != "refusal=error\n" {
+				t.Errorf("exit %d, want %d, outputs %q\n%s", code, want, g.read("output"), out)
+			}
+		})
+	}
+}
+
 // Under a bash that does not say which process it is, the script asks sh.
 // Where sh does not say it either, the script takes itself for the script: a
 // stop is a refusal that is written, and not one that nobody wrote.
