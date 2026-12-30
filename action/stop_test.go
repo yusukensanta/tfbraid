@@ -134,6 +134,17 @@ func (a *action) saysNotWhichProcess() {
 // the file stop-sent.
 func (a *action) runsToTheLine(begins string, more ...string) (string, int) {
 	a.t.Helper()
+	out, code, by := a.runsTheCopy(begins, more...)
+	if by != 0 {
+		a.t.Errorf("the script was ended by the signal %v itself", by)
+	}
+	return out, code
+}
+
+// runsTheCopy is runsToTheLine, and says as well which signal ended the script
+// itself, if one did: the script did not take it.
+func (a *action) runsTheCopy(begins string, more ...string) (string, int, syscall.Signal) {
+	a.t.Helper()
 	cmd := exec.Command("bash", a.script)
 	for name, value := range a.env {
 		cmd.Env = append(cmd.Env, name+"="+value)
@@ -157,16 +168,16 @@ func (a *action) runsToTheLine(begins string, more ...string) (string, int) {
 	if a.read("stop-sent") == "" {
 		a.t.Fatalf("no signal was sent: the script did not come to the line %q\n%s", begins, out.String())
 	}
-	code := 0
+	code, by := 0, syscall.Signal(0)
 	if exit, ok := err.(*exec.ExitError); ok {
 		code = exit.ExitCode()
 		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			a.t.Errorf("the script was ended by the signal %v itself", status.Signal())
+			by = status.Signal()
 		}
 	} else if err != nil {
 		a.t.Fatal(err)
 	}
-	return out.String(), code
+	return out.String(), code, by
 }
 
 const (

@@ -1039,6 +1039,35 @@ func TestMergeThatIsStoppedAroundTheCheckMergesNothing(t *testing.T) {
 	}
 }
 
+// Once the check has ended and its answer is read, the job is stopped as it
+// is after a review: a signal ends it at once, and the step fails by the
+// signal. What the job says and writes when it is stopped during the check
+// would be false from here on, where it has begun to ask for the merge, so
+// nothing of it is there.
+func TestMergeThatIsStoppedAfterTheCheckSaysNothingOfTheCheck(t *testing.T) {
+	for sig, want := range map[string]syscall.Signal{"TERM": syscall.SIGTERM, "INT": syscall.SIGINT} {
+		for name, line := range map[string]string{
+			"before the list of the files": "control=$(control_files",
+			"before the request to merge":  "answer=$(ask -X PUT",
+		} {
+			t.Run(sig+" "+name, func(t *testing.T) {
+				t.Parallel()
+				c := newCommentMerge(t, mergeLine("squash"), "squash")
+				c.writeAnswers()
+				c.stopsBefore("merge.sh", line, 1)
+				out, _, by := c.runsTheCopy(line, "STOP_SIG="+sig)
+				if by != want || out != approvedLine {
+					t.Errorf("ended by the signal %v, want %v\n%s", by, want, out)
+				}
+				if c.read("output") != "" || c.m.requests() != 0 || c.read("body") != "" {
+					t.Errorf("outputs %q, %d requests to merge, and the comment %q", c.read("output"), c.m.requests(), c.read("body"))
+				}
+				c.mustLeaveNothing()
+			})
+		}
+	}
+}
+
 // What the job has just started is a copy of the job for a moment, with what
 // the job does when it is told to end. A copy that is told to end in that
 // moment says and writes nothing, and ends no check: the job goes on, and a
