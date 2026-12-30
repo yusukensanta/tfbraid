@@ -59,6 +59,11 @@ What to know when you read the numbers:
   runs that got their reservation and held everything, over all runs. A
   retry counts with what its transaction holds from the attempts before,
   also where the transaction changed its status last before the window.
+  The log keeps the footprint of a transaction as it is now, and not what it
+  held at the time of each run. So a transaction that took the whole state
+  in a later attempt counts with every run of it, and a run on a transaction
+  that has landed counts with what that one held, also where it landed
+  before the window and the coordinator still lists it.
 - The drift repair rate can be lower than with v0.2.8 and older, which also
   counted a transaction whose pull request was merged, when another one was
   merged on top of it and never applied.

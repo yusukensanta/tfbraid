@@ -6781,6 +6781,10 @@ a write of the key `*` (13.1). It is no fourth rate and nothing decides by it.
 It is read from the transactions of the log and not from the attempts, which
 record the size of a footprint and no key: an attempt that was refused before
 its first reservation leaves no transaction, and counts as holding nothing.
+The footprint is the one that the transaction has now, since the log does
+not keep what it held at the time of an attempt: a transaction that took the
+whole state in a later attempt counts with all its attempts, and an attempt
+on a transaction that has landed counts with what that one held.
 Recording the key with the attempt would count those too, and needs a new
 schema version of the SQLite log (13.3, "What a new word takes"); that is not
 done.

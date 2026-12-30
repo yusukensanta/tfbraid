@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"slices"
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
@@ -102,15 +101,20 @@ times but no name, address, or ID.`, stdout, stderr)
 // They are taken from the registry: a transaction that holds anything is
 // there, and one that has ended changed its status when it did, after every
 // attempt that went on with it, so the window has it if it has the attempt.
-// A transaction that landed before the window counts for no rate, so adding
-// one changes nothing else.
+// One that ended before the window and that the registry has not forgotten
+// yet is added as well, where a later run named it, as an apply that was
+// told to continue it: it counts with the footprint that it had, like a
+// transaction of the window that has landed. A transaction that landed
+// before the window counts for no rate, so adding one changes nothing else.
+//
+// The registry is read for every export, which is one read more. Asking
+// first whether every attempt names a transaction of the window would save
+// it almost never: a run that was refused before it reserved has an ID that
+// no transaction got, and nearly every window has such a run.
 func withHolders(ctx context.Context, store coord.Coordinator, attempts []coord.Attempt, txs []registry.Tx) ([]registry.Tx, error) {
 	known := map[string]bool{}
 	for _, tx := range txs {
 		known[tx.ID] = true
-	}
-	if !slices.ContainsFunc(attempts, func(a coord.Attempt) bool { return !known[a.TxID] }) {
-		return txs, nil
 	}
 	reg, _, err := store.Load(ctx)
 	if err != nil {

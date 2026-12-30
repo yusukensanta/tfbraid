@@ -358,6 +358,104 @@ func TestExportCountsARetryWithWhatItsTransactionHolds(t *testing.T) {
 	}
 }
 
+// A run of the window names a transaction that landed before the window,
+// which the registry has not forgotten yet: an apply that was told to
+// continue it, and was refused. The run counts with the footprint that the
+// transaction had, as a run does whose transaction landed in the window:
+// "holds, or held". The log does not say what a transaction held at the time
+// of a run, only what its footprint is now. Such a transaction counts for no
+// rate. The registry is read also where every run of the window names a
+// transaction of the window.
+func TestExportCountsARunOnATransactionThatLandedBeforeTheWindow(t *testing.T) {
+	now := time.Now()
+	at, opt := now.Add(-35*day), registry.DefaultOptions()
+	onWhole, onPart, refused := coordtest.Attempt(now.Add(-time.Hour), 1), coordtest.Attempt(now.Add(-2*time.Hour), 2), coordtest.Attempt(now.Add(-3*time.Hour), 3)
+	onWhole.Outcome, onPart.Outcome, refused.Outcome = coord.AttemptError, coord.AttemptError, coord.AttemptBlocked
+	whole, part := coordtest.Tx(onWhole.TxID, "aws_instance.a"), coordtest.Tx(onPart.TxID, "aws_instance.b")
+	whole.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write}}
+	reg := registry.New()
+	// One after the other: nothing is reserved beside the whole state.
+	for _, tx := range []registry.Tx{whole, part} {
+		tx.SnapshotSeq = reg.Seq
+		var d registry.Decision
+		var err error
+		if reg, d, err = registry.Reserve(reg, tx, false, at, opt); err != nil || d.Outcome != registry.Granted {
+			t.Fatalf("%+v, %v", d, err)
+		}
+		for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed} {
+			if reg, err = registry.Advance(reg, tx.ID, 1, to, at, opt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if reg, err = registry.Land(reg, tx.ID, 1, "", at, opt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "log.db")
+	c, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	attempts := []coord.Attempt{onWhole, onPart, refused}
+	for _, a := range attempts {
+		if err := c.RecordAttempt(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := coord.Update(t.Context(), c, func(registry.Registry) (registry.Registry, error) { return reg, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if txs, err := c.Transactions(t.Context(), now.Add(-28*day)); err != nil || len(txs) != 0 {
+		t.Fatalf("transactions of the window: %+v, %v", txs, err)
+	}
+	txs, err := withHolders(t.Context(), c, attempts, nil)
+	if err != nil || len(txs) != 2 || txs[0].ID != whole.ID || txs[0].Status != registry.Landed || !metrics.HoldsWholeState(txs[0]) ||
+		txs[1].ID != part.ID || metrics.HoldsWholeState(txs[1]) {
+		t.Fatalf("%+v, %v", txs, err)
+	}
+	// A window whose runs all name a transaction that it has: the registry
+	// is read all the same, once, and nothing is added. The run that was
+	// refused before it reserved has an ID that no transaction got.
+	inWindow := []registry.Tx{{ID: whole.ID, Kind: "change"}, {ID: part.ID, Kind: "change"}, {ID: refused.TxID, Kind: "change"}}
+	reads := &countingLoads{Coordinator: c}
+	if kept, err := withHolders(t.Context(), reads, attempts, inWindow); err != nil || !reflect.DeepEqual(kept, inWindow) || reads.n != 1 {
+		t.Fatalf("%+v, %v, the registry was read %d times", kept, err, reads.n)
+	}
+	if kept, err := withHolders(t.Context(), reads, nil, nil); err != nil || len(kept) != 0 || reads.n != 2 {
+		t.Fatalf("no runs: %+v, %v, the registry was read %d times", kept, err, reads.n)
+	}
+	var out bytes.Buffer
+	var said lockedBuffer
+	if code := run(context.Background(), []string{"export", "-coordinator", "sqlite:" + path}, &out, &said); code != exitOK {
+		t.Fatalf("exit code %d\n%s%s", code, out.String(), said.String())
+	}
+	var e metrics.Export
+	if err := json.Unmarshal(out.Bytes(), &e); err != nil {
+		t.Fatal(err)
+	}
+	// Of the three runs, the one on the transaction that held everything.
+	change := e.Kinds["change"]
+	if got := change.WholeState; got.Numerator != 1 || got.Denominator != 3 {
+		t.Errorf("whole_state: %+v", got)
+	}
+	// What landed before the window landed in no window of this export.
+	if got := e.Rates.DriftRepair; got.Denominator != 0 || change.NotReconciled != 0 {
+		t.Errorf("drift repair rate: %+v, not reconciled %d", got, change.NotReconciled)
+	}
+}
+
+// countingLoads counts how often the registry is read.
+type countingLoads struct {
+	coord.Coordinator
+	n int
+}
+
+func (c *countingLoads) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
+	c.n++
+	return c.Coordinator.Load(ctx)
+}
+
 // An export finds the coordinator as status does, and goes on where a list
 // may. Where nothing was ever recorded it has nothing to count, and says so
 // instead of printing rates of nothing (DESIGN.md 13.6).
