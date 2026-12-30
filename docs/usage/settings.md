@@ -97,6 +97,18 @@ the input `base`. Run status, show, export, and mode in a checkout of the base b
 What is said here of the three events is from GitHub's documentation of the variable
 and of the events; none of them was tried with tfbraid.
 
+**A root module in a checkout of another repository.** Where `-dir`, or
+`working-directory` of the action, is in a clone of another repository than the one of
+the pull request, the name is still that of the pull request: the file is read from
+`origin/` and the name of the base branch of the pull request, in that clone. If that
+clone has a branch of the name, as where both repositories call it `main`, its file
+is read. If it has none, the command ends with the error that says to fetch the branch,
+and the action fails the step when it has tried that fetch. Then give `-base` and a
+branch of that clone, such as `origin/main`, to the commands that take it. Status, show,
+export, and mode take none: run them in a job of another event, or, in a step that
+starts tfbraid itself, without the variable, as `env -u GITHUB_BASE_REF tfbraid status`,
+which reads what is checked out there.
+
 Only the name `HEAD` is replaced so, given or not. Every other value of `-base` is what
 the command was told, and the file is read from that commit: a branch, the ID of a
 commit, and also `@` or `HEAD~0`, which name the commit that is checked out.

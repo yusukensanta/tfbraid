@@ -38,6 +38,11 @@ The same goes for `plan -base HEAD` and `apply -base HEAD` in such a job: they p
 against `HEAD` as before, and now take `.tfbraid/config.yaml` from the base of the pull
 request. Only the name `HEAD` is read so: `-base @`, `-base HEAD~0`, and the ID of a
 commit are read as that commit.
+If the root module of such a job is in a checkout of another repository, the base is
+looked for in that clone under the same name, `origin/` and the base branch of the pull
+request: a clone without that branch ends these commands with the error. Give them
+`-base` and a branch of that clone; for the commands that take none, see
+[Settings in the repository](settings.md#settings-in-the-repository).
 `tfbraid show` reads `.tfbraid/policy.yaml` from that commit as well: in such a job, the
 types whose IDs it writes in keys are those that the policy of the base branch names.
 
