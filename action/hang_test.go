@@ -126,7 +126,7 @@ func TestApprovalRefusesWhereGitHubHangs(t *testing.T) {
 			if code != 1 || out != "::error title=tfbraid::"+notInTime+"run the plan again, which makes a new run to approve\n" {
 				t.Errorf("exit %d\n%s", code, out)
 			}
-			if output := g.read("output"); strings.Contains(output, "approver=") || strings.Contains(output, "commit=") {
+			if output := g.read("output"); output != "refusal=timeout\n" {
 				t.Errorf("outputs: %q", output)
 			}
 		})
@@ -143,7 +143,7 @@ func TestApprovalRefusesWhereGitHubHangs(t *testing.T) {
 			if code != 1 || out != "::error title=tfbraid::"+notInTime+"write a new comment\n" {
 				t.Errorf("exit %d\n%s", code, out)
 			}
-			if output := g.read("output"); strings.Contains(output, "approver=") || strings.Contains(output, "commit=") || strings.Contains(output, "digest=") {
+			if output := g.read("output"); output != "refusal=timeout\n" {
 				t.Errorf("outputs: %q", output)
 			}
 			g.mustLeaveNothing()
@@ -157,7 +157,7 @@ func TestApprovalEndsACallThatDoesNotListen(t *testing.T) {
 	g.hangsAt("/pulls/7")
 	g.write("deaf", "")
 	out, code := g.mustEndSoon(g.ask)
-	if code != 1 || out != "::error title=tfbraid::"+notInTime+"run the plan again, which makes a new run to approve\n" || g.read("output") != "" {
+	if code != 1 || out != "::error title=tfbraid::"+notInTime+"run the plan again, which makes a new run to approve\n" || g.read("output") != "refusal=timeout\n" {
 		t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
 	}
 }

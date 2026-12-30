@@ -171,6 +171,7 @@ func (g *commentGate) ask() (string, int) {
 		}
 	}
 	g.writePushes()
+	g.newStep()
 	return g.run()
 }
 
@@ -202,8 +203,8 @@ func (g *commentGate) mustRefuse(want, last string) {
 	if strings.Contains(out, "::warning::") || strings.Contains(out, "forged") {
 		g.t.Errorf("text from outside in the log:\n%s", out)
 	}
-	if output := g.read("output"); output != "" {
-		g.t.Errorf("outputs of a refusal: %q", output)
+	if output, want := g.read("output"), refusalOf(g.t, out); output != want {
+		g.t.Errorf("outputs of a refusal: %q, want %q", output, want)
 	}
 	calls := strings.Split(strings.TrimSuffix(g.read("gh"), "\n"), "\n")
 	if at := calls[len(calls)-1]; last == "" && at != "" || !strings.Contains(at, last) {
@@ -740,7 +741,7 @@ func TestCommentApprovalFailsClosed(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(g.fake, "bin", tool), []byte("#!/bin/bash\n"+script+"\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if out, code := g.ask(); code != 1 || !strings.Contains(out, "::error title=tfbraid::") || g.read("output") != "" {
+				if out, code := g.ask(); code != 1 || !strings.Contains(out, "::error title=tfbraid::") || g.read("output") != refusalOf(t, out) {
 					t.Errorf("exit %d\n%s", code, out)
 				}
 			})

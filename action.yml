@@ -310,10 +310,16 @@ outputs:
   refusal:
     description: >-
       For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
-      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base
-    value: ${{ steps.merge.outputs.refusal }}
+      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base.
+      For approval, why nothing is approved, in one word: input, event, again, runner, timeout,
+      unavailable, unreadable, closed, fork, base, moved, who, job, self, pushes-long,
+      pushes-incomplete, not-approved, rejected, skipped, undecided, form, app, approvers,
+      not-listed, edited, no-plan, running, plan-report, plan-result, digest, or error
+    value: ${{ steps.merge.outputs.refusal || steps.approval.outputs.refusal }}
   approver:
-    description: For approval, the login of who approved. Empty if nobody did, and the step has failed then.
+    description: >-
+      For approval, the login of who approved. Empty if nobody did: the step has failed then,
+      and the output refusal says why.
     value: ${{ steps.approval.outputs.approver }}
   comment-file:
     description: Path of the report as Markdown

@@ -199,7 +199,10 @@ see [roll back by hand](#roll-back-by-hand)), `transaction`, `report` (path of t
 `approval-comment`: whether there is something to approve), `merge-method` (for a
 comment that says that the run merges: how), `committed` (for a comment about an
 apply: whether the change is applied), `approver` (for approval: the login of who
-approved), and for merge `merged`, `merge-commit`, and, after a refusal, `refusal`.
+approved), for merge `merged` and `merge-commit`, and, after a refusal of a merge or
+of an approval, `refusal`: why, in one word. The words of a merge are under
+[merge and land in the same run](#merge-and-land-in-the-same-run), and those of an
+approval are with `command: approval` below.
 
 **What a job is given.** Code of the pull request runs in every job that
 plans or applies it: its providers, its `external` programs, its modules, and
@@ -322,7 +325,7 @@ person, and nothing tells the two apart. So give such a token to no agent and to
 no job.
 
 Otherwise, and also if GitHub gives no answer, or one that it cannot read, it
-fails with exit code 1 and gives no output, and the steps after it do not
+fails with exit code 1 and gives no output but `refusal`, and the steps after it do not
 run: do not give it `continue-on-error`, and no later step an `if` with
 `always()`. A question that GitHub does not answer within 30 seconds, or within
 120 where it is a list of several pages or the plan of an approval by a comment,
@@ -342,6 +345,48 @@ none, and have to be the same again. Its outputs are `approver`, `commit`, and
 In a run on another event, such as `workflow_dispatch`, it refuses. The workflow under
 [Comment and apply](#comment-and-apply) uses it after a review, and
 [ADR 0009](../adr/0009-approval-on-github.md) has the reasons.
+
+**If it does not approve,** the step fails with one error, which says why in a
+sentence, and the output `refusal` has the same in one word, for both ways of
+approving. The word is for a workflow or an agent that decides what to do next;
+it changes nothing about the refusal. To read it, give the step an `id` and a
+later step `if: failure()`: that step must not apply anything. "Approve again"
+is, after a review, to run the plan again, which makes a new run to approve, and
+with a comment, to write the line as a new comment.
+
+| Word | Why | What to do |
+|---|---|---|
+| `not-approved` | after a review: GitHub started the job and has no approval of the run for the environment. It has no required reviewers, was never made, or is named in another way | set the reviewers and plan again; where there can be none, [apply by hand](#apply-by-hand) or [approve with a comment](#approve-with-a-comment) |
+| `rejected` | after a review: a reviewer rejected the run | plan again when the change is ready |
+| `skipped` | after a review: an administrator started the job past the rules of the environment | plan again, and let a reviewer approve |
+| `undecided` | after a review: GitHub has an entry for the environment that is neither an approval nor a rejection | plan again |
+| `self` | the approver started the plan, opened the pull request, or pushed to its branch | someone else approves; `self-approval: "true"` where one person works alone |
+| `job` | the plan was started, or the pull request opened, by `github-actions[bot]`, and nobody can tell who is behind it | let a person push or open the pull request; or `self-approval: "true"` |
+| `who` | GitHub names no person where one is needed: as the approver, the author of the comment, who started the plan, who opened the pull request, or who made a push | for a push, open a pull request from a new branch; otherwise a person approves, as a user and not through an app |
+| `moved` | the approved commit is not the last one of the pull request any more | approve the plan of the last commit |
+| `closed` | the pull request is not open | nothing is applied before a merge of a closed pull request |
+| `fork` | the pull request or its plan is from another repository | a fork is not applied |
+| `base` | the pull request is not for the branch that `base` names | give `base` the branch, or point the pull request at it |
+| `pushes-long` | the branch has more than 1000 pushes, with earlier branches of its name | open a pull request from a new branch |
+| `pushes-incomplete` | the list of who pushed to the branch is empty, lacks the approved commit, or lacks a part | approve again if the push was just now; if it stays so, open a pull request from a new branch |
+| `form` | by a comment: the comment is not exactly the line that the comment of the plan shows | copy the line, and write it alone as a new comment |
+| `app` | by a comment: the comment was written through an app that acts for its author | write it in the browser |
+| `not-listed` | by a comment: the author is not on `.tfbraid/approvers.json` of the default branch, or is there under another login | someone on the list approves, or the list is corrected by a pull request |
+| `approvers` | by a comment: the list is empty, has a key twice, or cannot be read | correct the list on the default branch |
+| `edited` | by a comment: the comment was edited after it was written | write a new comment |
+| `no-plan` | by a comment: GitHub has no plan of this commit for the pull request by the workflow of `plan-workflow`, or the plan left no report that GitHub still keeps | plan again, and approve that plan |
+| `running` | by a comment: a plan of the commit has not ended | wait for it, read it, and write a new comment |
+| `digest` | by a comment: the digest is not that of the last plan of the commit | read that plan, and write the line of its comment |
+| `plan-result` | by a comment: the last plan of the commit ended with nothing that can be applied | see the comment of the plan |
+| `plan-report` | by a comment: the artifact of the plan is not the report of tfbraid for this commit, or is larger than one | plan again; see that the workflow uploads the report as the example does |
+| `again` | the run was started again, and an approval counts for one attempt | approve again |
+| `timeout` | GitHub did not answer a question in time, and it was ended | approve again |
+| `unavailable` | GitHub gave no answer, or not all of a list: the token may lack a permission, or the list of approvers is not there | see the permissions of the job (`actions: read`, `contents: read`, `pull-requests: read`), then approve again |
+| `unreadable` | an answer of GitHub, or the event of the run, has a form that is not known | approve again; if it stays so, it is a fault to report |
+| `event` | the run is on an event that the command does not work on, or the comment is on an issue, or it was not new | correct the workflow: `workflow_run`, or `issue_comment` with `types: [created]` |
+| `input` | an input is missing, has another form, is not for this way of approving, or does not fit the event of the run | correct the workflow, as the error says |
+| `runner` | the runner lacks what the command needs: `unzip`, or the ID of the run or of the repository | use a runner of GitHub, or install what the error names |
+| `error` | the script ended without an answer | it is a fault to report; nothing was approved |
 
 **`command: merge`** merges the pull request whose change was applied, at that
 very commit or not at all, by the rules of the branch. It installs nothing,
@@ -1278,7 +1323,9 @@ the line starts nothing. See `command: approval` under
 
 A refusal is no answer on the pull request: it is a failed run under "Actions", with
 the reason under "Annotations", and GitHub notifies whoever wrote the comment, if
-their settings say so. After a refusal write a new comment.
+their settings say so. The output `refusal` of the step has the reason in one word:
+the table is with `command: approval` under [GitHub Actions](#github-actions). After a
+refusal write a new comment.
 
 **After an apply that was blocked, waited too long, or failed**, do not run it again:
 that is refused. Write the line once more as a new comment. If the answer was

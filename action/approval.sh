@@ -15,26 +15,43 @@
 # it checks out anything or takes a cloud role.
 #
 # It fails closed. Every answer that is missing, has another form, or cannot
-# be had is a refusal, with exit code 1. The outputs, which the next steps
-# need, are written as the last thing, and whatever else ends the script ends
-# it with 1 as well. What GitHub answers is compared as data, and none of it
-# is printed but the login of the approver, after its form was checked.
+# be had is a refusal, with exit code 1. The outputs of an approval, which the
+# next steps need, are written as the last thing, and whatever else ends the
+# script ends it with 1 as well. What GitHub answers is compared as data, and
+# none of it is printed but the login of the approver, after its form was
+# checked.
+#
+# A refusal has one output, refusal: why, in one word of this script, for a
+# workflow or an agent that decides what to do next. action.yml and
+# docs/usage/github-actions.md list the words, and a test holds the three
+# lists together. The word decides nothing here.
 set -euo pipefail
 
 approved=no
+refusal=error
 answer=""
 ended() {
   [ -z "$answer" ] || rm -f "$answer"
   if [ "$approved" != yes ]; then
     [ "$approved" = refused ] || echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied"
+    # Where the output cannot be written, it is a refusal all the same.
+    [ -z "${GITHUB_OUTPUT:-}" ] || echo "refusal=$refusal" >>"$GITHUB_OUTPUT" 2>/dev/null || true
     exit 1
   fi
 }
 trap ended EXIT
 
-fail() {
-  echo "::error title=tfbraid::$1"
+# refuse WORD WHY: the step fails with the error WHY, and the output refusal is
+# WORD. The words are this script's own: input, event, again, runner, timeout,
+# unavailable, unreadable, closed, fork, base, moved, who, job, self,
+# pushes-long, pushes-incomplete, not-approved, rejected, skipped, undecided,
+# form, app, approvers, not-listed, edited, no-plan, running, plan-report,
+# plan-result, digest, and error, which is also what a script that ended
+# without an answer leaves.
+refuse() {
+  echo "::error title=tfbraid::$2"
   approved=refused
+  refusal=$1
   exit 1
 }
 
@@ -50,28 +67,28 @@ jq() { HOME=/dev/null command jq "$@"; }
 . "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
 base=${INPUT_BASE:-}
-[ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
+[ -n "$base" ] || refuse input "set base to the name of the branch that pull requests are applied for, such as main"
 # The branch by its bare name, such as main, or as plan, apply, and land name
 # it, origin/main with or without remotes/ or refs/remotes/ before it.
 base=$(branch_of_origin "$base")
-[ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
+[ -n "$base" ] || refuse input "set base to the name of the branch that pull requests are applied for, such as main"
 case ${INPUT_SELF_APPROVAL:-false} in
   true | false) self=${INPUT_SELF_APPROVAL:-false} ;;
-  *) fail "self-approval must be \"true\" or \"false\"" ;;
+  *) refuse input "self-approval must be \"true\" or \"false\"" ;;
 esac
-[ -n "$token" ] || fail "command approval needs github-token: a token that may read (permissions actions: read, contents: read, and pull-requests: read)"
+[ -n "$token" ] || refuse input "command approval needs github-token: a token that may read (permissions actions: read, contents: read, and pull-requests: read)"
 
 # 1. Which approval this can be is said by the event. A second attempt could
 # find the approval of the first one.
 case ${GITHUB_EVENT_NAME:-} in
   workflow_run) again="run the plan again, which makes a new run to approve" ;;
   issue_comment) again="write a new comment" ;;
-  *) fail "command approval works in a run on workflow_run only, or on issue_comment for an approval by a comment: there the workflow file is the one of the default branch, and GitHub names what the run answers" ;;
+  *) refuse event "command approval works in a run on workflow_run only, or on issue_comment for an approval by a comment: there the workflow file is the one of the default branch, and GitHub names what the run answers" ;;
 esac
 [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] ||
-  fail "this run is started again, and an approval counts for one attempt: $again"
-matches "${GITHUB_RUN_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_RUN_ID is not the ID of a run"
-matches "${GITHUB_REPOSITORY_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
+  refuse again "this run is started again, and an approval counts for one attempt: $again"
+matches "${GITHUB_RUN_ID:-}" '^[1-9][0-9]*$' || refuse runner "GITHUB_RUN_ID is not the ID of a run"
+matches "${GITHUB_REPOSITORY_ID:-}" '^[1-9][0-9]*$' || refuse runner "GITHUB_REPOSITORY_ID is not the ID of a repository"
 
 # What the programs below share, who pushed, and call, which asks GitHub and
 # ends a call that hangs (github.sh).
@@ -84,7 +101,7 @@ nobody="is counted to github-actions[bot], the token of a job, and nobody can te
 # of this script is one that the approval depends on, so each such end is a
 # refusal.
 late() {
-  fail "GitHub did not answer in time, and the question was ended. Nothing is approved without the answer: $again"
+  refuse timeout "GitHub did not answer in time, and the question was ended. Nothing is approved without the answer: $again"
 }
 
 # fetch PATH...: what GitHub answers, in the file $answer, byte for byte. What
@@ -114,7 +131,7 @@ fi
 # commit is the approved one. Another base branch would bring a .tfbraid/ of
 # its own. The branch is compared whole, by its bare name: a branch that is
 # itself called "origin/main" is another one than main.
-fetch "repos/$GITHUB_REPOSITORY/pulls/$number" || fail "GitHub did not say what the pull request is now (permission pull-requests: read?)"
+fetch "repos/$GITHUB_REPOSITORY/pulls/$number" || refuse unavailable "GitHub did not say what the pull request is now (permission pull-requests: read?)"
 now=$(jq -rs --arg number "$number" --arg head "$head" --arg base "$base" --arg repo "$GITHUB_REPOSITORY_ID" --arg self "$self" "$common"'
   if length != 1 or (.[0] | type) != "object" then "unreadable" else
     .[0] |
@@ -132,13 +149,13 @@ case $now in
   # The name of the branch is text from outside. It comes as it stands in a URL,
   # and is compared in that form.
   "ok "*) read -r _ author branch <<<"$now" ;;
-  closed) fail "the pull request is not open any more: there is nothing to apply before a merge" ;;
-  fork) fail "the pull request is from another repository, or GitHub does not say from which: a fork is not applied" ;;
-  base) fail "the pull request is not for the branch that base names. Give base the name of the branch, such as main, or origin/main, which is the same branch" ;;
-  moved) fail "the approved commit $head is not the last one of the pull request any more: approve the plan of the last commit" ;;
-  job) fail "the pull request $nobody. Otherwise close it, and let a person open one of the same branch" ;;
-  who) fail "GitHub does not say who opened the pull request, so nobody can tell whether the approver is someone else" ;;
-  *) fail "what GitHub says about the pull request cannot be read" ;;
+  closed) refuse closed "the pull request is not open any more: there is nothing to apply before a merge" ;;
+  fork) refuse fork "the pull request is from another repository, or GitHub does not say from which: a fork is not applied" ;;
+  base) refuse base "the pull request is not for the branch that base names. Give base the name of the branch, such as main, or origin/main, which is the same branch" ;;
+  moved) refuse moved "the approved commit $head is not the last one of the pull request any more: approve the plan of the last commit" ;;
+  job) refuse job "the pull request $nobody. Otherwise close it, and let a person open one of the same branch" ;;
+  who) refuse who "GitHub does not say who opened the pull request, so nobody can tell whether the approver is someone else" ;;
+  *) refuse unreadable "what GitHub says about the pull request cannot be read" ;;
 esac
 
 # Who approved is someone else than who started the plan, who opened the pull
@@ -162,7 +179,7 @@ approver=$(someone_else "$starters $author")
 if [ "$self" = true ]; then
   [ -n "$approver" ] || approver=$(someone_else "")
 else
-  [ -n "$approver" ] || fail "the approver started the plan or opened the pull request: $alone"
+  [ -n "$approver" ] || refuse self "the approver started the plan or opened the pull request: $alone"
 
   # 5. Everyone who pushed to that branch, whether or not the commit is still in
   # it. An entry is a push, a push by force, a merge into the branch, or its
@@ -171,24 +188,24 @@ else
   # it has the approved commit, a creation of the branch, and for each commit
   # that something was pushed onto the entry that brought it. This does not need
   # the order of the list. Who only deleted the branch pushed nothing.
-  [ -n "$branch" ] || fail "what GitHub says about the pull request cannot be read: it names no branch"
+  [ -n "$branch" ] || refuse unreadable "what GitHub says about the pull request cannot be read: it names no branch"
   pushed=$(who_pushed "$branch" "$head")
   unsure="so nobody can tell whether the approver is one of them"
   case $pushed in
     "ok "*) approver=$(someone_else "$starters $author ${pushed#ok }") ;;
     late) late ;;
-    unknown) fail "GitHub did not say who pushed to the branch of the pull request (permission contents: read?), $unsure" ;;
-    long) fail "the branch of the pull request has more than $most_pushes pushes, also counting earlier branches of that name, and no more are read, $unsure. Open a pull request from a new branch" ;;
-    none) fail "GitHub has no list of who pushed to the branch of the pull request, $unsure. If the push was just now, $again" ;;
-    who) fail "GitHub does not say of every push to the branch of the pull request who made it, $unsure. Open a pull request from a new branch" ;;
-    head) fail "the list of who pushed to the branch of the pull request does not have the approved commit $head, $unsure. If the push was just now, $again" ;;
-    part) fail "the list of who pushed to the branch of the pull request lacks a part, $unsure. If this stays so, open a pull request from a new branch" ;;
-    *) fail "what GitHub says about who pushed to the branch of the pull request cannot be read" ;;
+    unknown) refuse unavailable "GitHub did not say who pushed to the branch of the pull request (permission contents: read?), $unsure" ;;
+    long) refuse pushes-long "the branch of the pull request has more than $most_pushes pushes, also counting earlier branches of that name, and no more are read, $unsure. Open a pull request from a new branch" ;;
+    none) refuse pushes-incomplete "GitHub has no list of who pushed to the branch of the pull request, $unsure. If the push was just now, $again" ;;
+    who) refuse who "GitHub does not say of every push to the branch of the pull request who made it, $unsure. Open a pull request from a new branch" ;;
+    head) refuse pushes-incomplete "the list of who pushed to the branch of the pull request does not have the approved commit $head, $unsure. If the push was just now, $again" ;;
+    part) refuse pushes-incomplete "the list of who pushed to the branch of the pull request lacks a part, $unsure. If this stays so, open a pull request from a new branch" ;;
+    *) refuse unreadable "what GitHub says about who pushed to the branch of the pull request cannot be read" ;;
   esac
-  [ -n "$approver" ] || fail "the approver pushed to the branch of the pull request, and this counts also if the commit is not in it any more: $alone"
+  [ -n "$approver" ] || refuse self "the approver pushed to the branch of the pull request, and this counts also if the commit is not in it any more: $alone"
 fi
 # Nothing above leaves this empty. If something did, it would be no approval.
-[ -n "$approver" ] || fail "nobody is left who approved"
+[ -n "$approver" ] || refuse error "nobody is left who approved"
 
 echo "tfbraid: $approver approved commit $head for pull request $number"
 {
