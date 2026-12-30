@@ -435,6 +435,145 @@ func TestMergeAfterACommentRefusesWhatTheApprovalRefuses(t *testing.T) {
 	})
 }
 
+// A comment that approves the merge takes none of the checks of a merge away:
+// each of them refuses after the line of a merge as it does after the review
+// of an environment, with its own word, and GitHub is asked for no merge. The
+// approval of a comment is asked about resources as well, and its plan shows
+// no file that decides about later runs.
+func TestMergeAfterACommentKeepsEveryCheckOfAMerge(t *testing.T) {
+	other := strings.Repeat("e", 40)
+	pull := func(change func(object)) object {
+		return openPull(func(p object) {
+			pullOfBoth(p)
+			if change != nil {
+				change(p)
+			}
+		})
+	}
+	// As the job finds it first, before it asks about the approval.
+	first := func(change func(object)) func(*commentMerge) {
+		return func(c *commentMerge) { c.pulls(pull(change)) }
+	}
+	files := func(list ...any) func(*commentMerge) {
+		return func(c *commentMerge) {
+			c.pulls(pull(func(p object) { p["changed_files"] = len(list) }))
+			c.m.answers("files", list)
+		}
+	}
+	moved := pull(func(p object) { at(p, "head")["sha"] = other })
+	// Two pages of files, of which the second has one.
+	pages := func(c *commentMerge, last object, then ...object) {
+		many := pull(func(p object) { p["changed_files"] = 101 })
+		c.pulls(append([]object{many, many, many}, then...)...)
+		page := make([]any, 100)
+		for i := range page {
+			page[i] = file("modules/"+strconv.Itoa(i)+".tf", nil)
+		}
+		c.m.each("files", page, []any{last})
+	}
+	const (
+		workflows  = "files in `.github/`, which say what GitHub Actions runs"
+		codeowners = "a `CODEOWNERS` file, which says who has to review"
+		settings   = "files in `.tfbraid/`, which say what tfbraid checks by"
+	)
+	for name, tc := range map[string]struct {
+		change func(*commentMerge)
+		// word is the refusal of the job, and check what the check of the
+		// approval did before it: "approved", or "not asked".
+		word, check string
+		// says is what the comment of the refusal has as well.
+		says string
+	}{
+		// The pull request, as the job finds it.
+		"closed":                      {first(func(p object) { p["state"] = "closed" }), "closed", "not asked", ""},
+		"a draft":                     {first(func(p object) { p["draft"] = true }), "draft", "not asked", ""},
+		"in a stack":                  {first(func(p object) { p["stack"] = object{"id": 1} }), "stack", "not asked", ""},
+		"of a fork":                   {first(func(p object) { at(p, "head", "repo")["id"] = 100 }), "fork", "not asked", ""},
+		"of a fork that is gone":      {first(func(p object) { at(p, "head")["repo"] = nil }), "fork", "not asked", ""},
+		"for another branch":          {first(func(p object) { at(p, "base")["ref"] = "release" }), "base", "not asked", ""},
+		"for the branch of a fork":    {first(func(p object) { at(p, "base", "repo")["id"] = 100 }), "base", "not asked", ""},
+		"with a later commit":         {first(func(p object) { at(p, "head")["sha"] = other }), "moved", "not asked", ""},
+		"that GitHub does not give":   {func(c *commentMerge) { c.m.each("pull", failing{object{"message": "forged"}}) }, "unreadable", "not asked", ""},
+		"in a form that is not known": {func(c *commentMerge) { c.m.each("pull", "forged") }, "unreadable", "not asked", ""},
+		"of another number":           {first(func(p object) { p["number"] = 8 }), "unreadable", "not asked", ""},
+		// A second attempt of the run.
+		"a second attempt": {func(c *commentMerge) { c.env["GITHUB_RUN_ATTEMPT"] = "2" }, "again", "not asked", ""},
+		// Files that decide about later runs. The comment of a plan shows no
+		// line of a merge for such a commit, so this line was written by hand.
+		"a merge line written by hand for a commit that changes .github/": {files(file("main.tf", nil), file(".github/workflows/apply.yml", nil)), "control-files", "approved", workflows},
+		"only a file in .github/":             {files(file(".github/dependabot.yml", nil)), "control-files", "approved", workflows},
+		".GitHub/ in other letters":           {files(file(".GitHub/workflows/apply.yml", nil)), "control-files", "approved", workflows},
+		"a file in .tfbraid/":                 {files(file(".tfbraid/approvers.json", nil)), "control-files", "approved", settings},
+		"the settings of tfbraid":             {files(file(".tfbraid/config.yaml", nil)), "control-files", "approved", settings},
+		"a file that was in .tfbraid/ before": {files(file("old.json", func(f object) { f["status"], f["previous_filename"] = "renamed", ".tfbraid/approvers.json" })), "control-files", "approved", settings},
+		"a file of .github/ that is removed":  {files(file(".github/workflows/plan.yml", func(f object) { f["status"] = "removed"; delete(f, "contents_url") })), "control-files", "approved", workflows},
+		"CODEOWNERS":                          {files(file("CODEOWNERS", nil)), "control-files", "approved", codeowners},
+		"docs/CODEOWNERS":                     {files(file("docs/CODEOWNERS", nil)), "control-files", "approved", codeowners},
+		".github/CODEOWNERS":                  {files(file(".github/CODEOWNERS", nil)), "control-files", "approved", codeowners},
+		"all three kinds":                     {files(file(".github/x", nil), file("CODEOWNERS", nil), file(".tfbraid/x", nil)), "control-files", "approved", workflows + "; " + codeowners + "; " + settings},
+		"such a file on the second page":      {func(c *commentMerge) { pages(c, file(".github/workflows/apply.yml", nil)) }, "control-files", "approved", workflows},
+		// The list of the files.
+		"files that GitHub does not give":       {func(c *commentMerge) { c.m.answers("files", failing{object{"message": "forged"}}) }, "unreadable", "approved", "whole list of the files"},
+		"files in a form that is not known":     {func(c *commentMerge) { c.m.answers("files", "forged") }, "unreadable", "approved", "whole list of the files"},
+		"fewer files than the pull request has": {func(c *commentMerge) { c.pulls(pull(func(p object) { p["changed_files"] = 2 })) }, "unreadable", "approved", "whole list of the files"},
+		"3000 files":                            {func(c *commentMerge) { c.pulls(pull(func(p object) { p["changed_files"] = 3000 })) }, "unreadable", "approved", "whole list of the files"},
+		"a file of another commit": {files(file("main.tf", func(f object) {
+			f["contents_url"] = "https://api.github.com/repos/o/r/contents/main.tf?ref=" + other
+		})), "unreadable", "approved", "whole list of the files"},
+		// A push while the job runs: after the check of the approval, which saw
+		// the approved commit, and before or while the files are listed.
+		"the head moved after the check":             {func(c *commentMerge) { c.pulls(pull(nil), pull(nil), moved) }, "unreadable", "approved", "whole list of the files"},
+		"the head moved while the files were listed": {func(c *commentMerge) { c.pulls(pull(nil), pull(nil), pull(nil), moved) }, "unreadable", "approved", "whole list of the files"},
+		"the head moved between two pages of files": {func(c *commentMerge) {
+			pages(c, file("last.tf", func(f object) {
+				f["contents_url"] = "https://api.github.com/repos/o/r/contents/last.tf?ref=" + other
+			}))
+		}, "unreadable", "approved", "whole list of the files"},
+		"the head moved after the last page": {func(c *commentMerge) {
+			pages(c, file("last.tf", nil), pull(func(p object) { p["changed_files"] = 101; at(p, "head")["sha"] = other }))
+		}, "unreadable", "approved", "whole list of the files"},
+		"a file more after the last page": {func(c *commentMerge) {
+			pages(c, file("last.tf", nil), pull(func(p object) { p["changed_files"] = 102 }))
+		}, "unreadable", "approved", "whole list of the files"},
+		// The rules of the branch.
+		"a merge queue": {func(c *commentMerge) {
+			c.m.answers("rules", []any{object{"type": "pull_request"}, object{"type": "merge_queue"}})
+		}, "queue", "approved", "has a merge queue"},
+		"rules that GitHub does not give":   {func(c *commentMerge) { c.m.answers("rules", failing{object{"message": "forged"}}) }, "unreadable", "approved", "which rules `main` has"},
+		"rules in a form that is not known": {func(c *commentMerge) { c.m.answers("rules", object{"type": "merge_queue"}) }, "unreadable", "approved", "which rules `main` has"},
+		"a full page of rules": {func(c *commentMerge) {
+			rules := make([]any, 100)
+			for i := range rules {
+				rules[i] = object{"type": "pull_request"}
+			}
+			c.m.answers("rules", rules)
+		}, "unreadable", "approved", "which rules `main` has"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			tc.change(c)
+			c.mustRefuse(tc.word, tc.check)
+			if body := c.read("body"); !strings.Contains(body, tc.says) {
+				t.Errorf("the comment lacks %q:\n%s", tc.says, body)
+			}
+			// Nothing above is a refusal of the approval: the same job merges
+			// when the check of the merge is not in its way.
+			if strings.Contains(c.read("output"), "refusal=approval") || strings.Contains(c.read("output"), "refusal=apply-only") {
+				t.Errorf("outputs: %q", c.read("output"))
+			}
+		})
+	}
+	// Two pages of files of which none decides about later runs are merged.
+	c := newCommentMerge(t, mergeLine("squash"), "squash")
+	pages(c, file("last.tf", nil))
+	c.mustMerge("squash")
+	// And with self-approval, which is about who approves and no more.
+	c = newCommentMerge(t, mergeLine("squash"), "squash")
+	c.env["INPUT_SELF_APPROVAL"] = "true"
+	files(file(".github/workflows/apply.yml", nil))(c)
+	c.mustRefuse("control-files", "approved")
+}
+
 // What is merged is what the comment names and what was applied: the commit,
 // the plan digest, and the pull request of the job are those of the comment.
 func TestMergeAfterACommentIsOfWhatWasApproved(t *testing.T) {
