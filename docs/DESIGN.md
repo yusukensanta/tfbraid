@@ -7514,7 +7514,11 @@ whatever is not supported: a file or a name in the commit, a backend that the
 change touches, a pointer of Git LFS, an engine that tfbraid was not tested
 with, a state of another format. A person changes the repository, the job,
 or a setting, and the message says which; no program goes on by itself. A
-test reads the code for a finding that blocks and is made without one.
+test reads the code for a finding that blocks and is made without one. What
+that test cannot see is caught where a report leaves a command: a finding
+that blocks and has no next action there gets `ask_human`, and the log says
+that this is an error of tfbraid. The tests fail if that ever happens in
+them.
 
 A finding blocks or does not (`blocking`). `OPAQUE_EFFECT` is both: the
 conflict of two changes that run what no plan shows (13.4), and a note on a

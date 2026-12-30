@@ -94,7 +94,8 @@ func (opt RollbackOptions) apply() ApplyOptions {
 //     reports what is not as it was.
 //
 // The rollback keeps its reservation until Land, like an apply.
-func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
+func Rollback(ctx context.Context, opt RollbackOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	if opt.Coordinator == nil {
 		return report.Report{}, errors.New("rollback needs a coordinator")
 	}

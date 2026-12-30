@@ -850,7 +850,8 @@ func pendingMoves(ctx context.Context, dir *engine.Dir, file string) (map[string
 // With the state that the apply kept (State), nothing is read again and
 // nothing is imported: the file has what the apply wrote, and it is committed
 // as the apply would have committed it (keptState).
-func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
+func Recover(ctx context.Context, opt RecoverOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	plan := PlanOptions{Now: opt.Now, Log: opt.Log}
 	now, logf, c := plan.now(), plan.logf, opt.Coordinator
 	if opt.State != "" && (opt.Show || opt.Release) {

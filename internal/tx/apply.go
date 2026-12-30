@@ -67,7 +67,8 @@ const maxStale = 3
 // Apply runs steps 1 to 6 of DESIGN.md 3.0: it plans, reserves the footprint,
 // applies in a private workspace, and merges what it wrote into the shared
 // state. The reservation stays until Land.
-func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
+func Apply(ctx context.Context, opt ApplyOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	if opt.Coordinator == nil {
 		return report.Report{}, errors.New("apply needs a coordinator")
 	}

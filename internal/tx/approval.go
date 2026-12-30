@@ -198,7 +198,8 @@ func (opt ApplyOptions) approvesACommit() bool { return opt.Digest != "" && !opt
 // more where it resolves the head for use (exactHead), which is the answer
 // that counts. A head that git cannot resolve is left to the plan, which
 // ends with the error of git.
-func (opt ApplyOptions) RefuseHead(ctx context.Context) (report.Report, bool) {
+func (opt ApplyOptions) RefuseHead(ctx context.Context) (out report.Report, _ bool) {
+	defer finish(&out, opt.Log)
 	if !opt.approvesACommit() {
 		return report.Report{}, false
 	}

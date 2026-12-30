@@ -115,7 +115,8 @@ var reconcileActor = registry.Actor{Kind: "system", Name: "tfbraid reconcile"}
 // down to a transaction that touched the address since the last verified
 // position of the log, else to a change from outside. At the end the position
 // that was read first is recorded as verified, with what was found.
-func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error) {
+func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	plan := PlanOptions{Coordinator: opt.Coordinator, LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log}
 	logf, c := plan.logf, opt.Coordinator
 	rep := report.New("reconcile", plan.now())

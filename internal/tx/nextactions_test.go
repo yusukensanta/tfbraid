@@ -133,7 +133,10 @@ var madeElsewhere = map[string]string{
 //
 // This reads the source, since no one place makes the findings. It does not
 // follow every path: a function that sets the next actions in one branch only
-// passes. The tests of each finding say what its actions are.
+// passes, and so do actions that are filtered down to none, or that a
+// function returns as nothing. The tests of each finding say what its actions
+// are, and what leaves the package without any is mended and counted in the
+// one place that every report passes (finish), which fails the tests.
 func TestNoBlockingFindingIsMadeWithoutNextActions(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -496,4 +499,161 @@ func rootName(e ast.Expr) string {
 			return ""
 		}
 	}
+}
+
+// A finding that blocks and has no next action does not leave the package
+// so: it gets ask_human, and the log says that this is an error of tfbraid.
+// These are the ways past the scan of the source: actions that were
+// filtered down to none, and a function that returned none. A note, and a
+// finding with its actions, are left as they are, and so is the list that
+// was given.
+func TestABlockingFindingLeavesWithANextAction(t *testing.T) {
+	filtered := report.Finding{Code: "WRITE_WRITE", Blocking: true, NextActions: []report.Action{{Action: "wait", AfterTx: []string{"A"}}}}
+	filtered.NextActions = slices.DeleteFunc(filtered.NextActions, func(a report.Action) bool { return a.Action == "wait" })
+	none := report.Finding{Code: "NOT_SETTLED", Blocking: true, NextActions: afterHolders(nil, nil, nil)}
+	note := report.Finding{Code: "NOT_MERGED"}
+	whole := report.Finding{Code: "IN_DOUBT", Blocking: true, NextActions: []report.Action{{Action: "recover", Command: recoverCommand("A")}}}
+	given := []report.Finding{note, filtered, whole, none}
+	before := slices.Clone(given)
+	var said lockedBuffer
+	got, n := withNextActions(given, PlanOptions{Log: &said}.logf)
+	want := []report.Finding{note, filtered, whole, none}
+	want[1].NextActions, want[3].NextActions = askHuman(), askHuman()
+	if n != 2 || !reflect.DeepEqual(got, want) {
+		t.Errorf("%d: %+v", n, got)
+	}
+	if !reflect.DeepEqual(given, before) || len(given[1].NextActions) != 0 {
+		t.Errorf("the list that was given was written to: %+v", given)
+	}
+	const line = "tfbraid: warning: the finding %s blocks and named nothing to do next, which is an error of tfbraid: please report it. " +
+		"The report has ask_human for it: a person reads the finding\n"
+	if want := fmt.Sprintf(line, "WRITE_WRITE") + fmt.Sprintf(line, "NOT_SETTLED"); said.String() != want {
+		t.Errorf("the log:\n%s", said.String())
+	}
+	// Nothing to mend: the same list, and nothing is said.
+	said = lockedBuffer{}
+	fine := []report.Finding{note, whole}
+	if got, n := withNextActions(fine, PlanOptions{Log: &said}.logf); n != 0 || &got[0] != &fine[0] || said.String() != "" {
+		t.Errorf("%d: %+v, %q", n, got, said.String())
+	}
+	if got, n := withNextActions(nil, PlanOptions{}.logf); n != 0 || got != nil {
+		t.Errorf("no findings: %d, %+v", n, got)
+	}
+	// finish does that for a report, and counts it, which fails the tests
+	// of the package at their end (TestMain). This one takes back what it
+	// counted itself.
+	rep := report.Report{Result: report.Blocked, Findings: []report.Finding{filtered}}
+	finish(&rep, nil)
+	if leftWithoutActions.Add(-1) < 0 || !reflect.DeepEqual(rep.Findings[0].NextActions, askHuman()) || rep.Result != report.Blocked {
+		t.Errorf("finish: %+v, and it did not count", rep)
+	}
+	rep = report.Report{Findings: []report.Finding{note, whole}}
+	if finish(&rep, nil); !reflect.DeepEqual(rep.Findings, []report.Finding{note, whole}) {
+		t.Errorf("finish: %+v", rep)
+	}
+}
+
+// Every report leaves this package through finish: each exported function
+// or method that returns one names the report among its results and defers
+// finish for it as the first thing that it does, so that no way out of the
+// function passes it by.
+func TestEveryReportLeavesThroughFinish(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var found []string
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !fn.Name.IsExported() || fn.Type.Results == nil || fn.Body == nil {
+				continue
+			}
+			for _, result := range fn.Type.Results.List {
+				if !isReport(result.Type) {
+					continue
+				}
+				found = append(found, fn.Name.Name)
+				if problem := defersFinish(fn, result); problem != "" {
+					t.Errorf("%s: %s %s", fset.Position(fn.Pos()), fn.Name.Name, problem)
+				}
+			}
+		}
+	}
+	slices.Sort(found)
+	// The functions are there to be read: if they move, this follows.
+	want := []string{"Apply", "ForgetBase", "Land", "List", "Plan", "Reconcile", "Recover", "RefuseHead", "Rollback", "ShowMode", "Status", "SwitchBack"}
+	if !slices.Equal(found, want) {
+		t.Errorf("the exported functions that return a report are %q, and the test knows %q", found, want)
+	}
+	// What the check is for: each of these is refused.
+	for name, tt := range map[string]struct{ source, want string }{
+		"no defer":           {`func Do() (out report.Report, _ error) { return work() }`, "does not defer finish as its first statement"},
+		"not first":          {`func Do() (out report.Report, _ error) { if early() { return out, nil }; defer finish(&out, nil); return work() }`, "does not defer finish as its first statement"},
+		"no name":            {`func Do() (report.Report, error) { var out report.Report; defer finish(&out, nil); return work() }`, "does not name the report that it returns"},
+		"another report":     {`func Do(rep report.Report) (out report.Report, _ error) { defer finish(&rep, nil); return work() }`, "defers finish for something else than the report that it returns"},
+		"a pointer":          {`func Do(rep *report.Report) (out report.Report, _ error) { defer finish(rep, nil); return work() }`, "defers finish for something else than the report that it returns"},
+		"a field":            {`func Do() (out struct{ r report.Report }, _ error) { defer finish(&out.r, nil); return work() }`, "defers finish for something else than the report that it returns"},
+		"a copy":             {`func Do() (out report.Report, _ error) { rep := out; defer finish(&rep, nil); return work() }`, "does not defer finish as its first statement"},
+		"another function":   {`func Do() (out report.Report, _ error) { defer finished(&out, nil); return work() }`, "does not defer finish as its first statement"},
+		"called, not defer":  {`func Do() (out report.Report, _ error) { finish(&out, nil); return work() }`, "does not defer finish as its first statement"},
+		"as it should be":    {`func Do() (out report.Report, _ error) { defer finish(&out, opt.Log); return work() }`, ""},
+		"a method, a second": {`func (o T) Do() (out report.Report, _ bool) { defer finish(&out, nil); return work() }`, ""},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "x.go", "package tx\n"+tt.source, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		fn := file.Decls[0].(*ast.FuncDecl)
+		if got := defersFinish(fn, fn.Type.Results.List[0]); got != tt.want {
+			t.Errorf("%s: %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
+// isReport reports whether a type is written as report.Report.
+func isReport(e ast.Expr) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Report" {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == "report"
+}
+
+// defersFinish says what is wrong with a function that returns a report in
+// the given result, or "": the result has a name, and the first statement
+// of the function is "defer finish(&name, ...)".
+func defersFinish(fn *ast.FuncDecl, result *ast.Field) string {
+	if len(result.Names) != 1 || result.Names[0].Name == "_" {
+		return "does not name the report that it returns"
+	}
+	const notFirst = "does not defer finish as its first statement"
+	if len(fn.Body.List) == 0 {
+		return notFirst
+	}
+	deferred, ok := fn.Body.List[0].(*ast.DeferStmt)
+	if !ok {
+		return notFirst
+	}
+	if called, ok := deferred.Call.Fun.(*ast.Ident); !ok || called.Name != "finish" || len(deferred.Call.Args) != 2 {
+		return notFirst
+	}
+	const other = "defers finish for something else than the report that it returns"
+	arg, ok := deferred.Call.Args[0].(*ast.UnaryExpr)
+	if !ok || arg.Op != token.AND {
+		return other
+	}
+	if name, ok := arg.X.(*ast.Ident); !ok || name.Name != result.Names[0].Name {
+		return other
+	}
+	return ""
 }

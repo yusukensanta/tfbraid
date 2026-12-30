@@ -115,7 +115,8 @@ type baseBranch struct{ name, sha string }
 // Plan computes what a change would write, what its plan depends on, and
 // whether another transaction is in the way. It reserves nothing and changes
 // nothing outside a temporary directory.
-func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
+func Plan(ctx context.Context, opt PlanOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	// The state holds secrets: keep it in a directory of our own and delete it.
 	tmp, err := os.MkdirTemp("", "tfbraid-")
 	if err != nil {

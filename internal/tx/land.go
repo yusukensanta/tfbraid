@@ -97,7 +97,8 @@ func txReport(command string, now time.Time, tx registry.Tx) report.Report {
 // one whose change is certainly not in the base branch (check). With the release it records the commit of the base branch
 // that has the change. For a transaction that has landed already, it only
 // puts that record right, if this run would record another commit.
-func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
+func Land(ctx context.Context, opt LandOptions) (out report.Report, _ error) {
+	defer finish(&out, opt.Log)
 	// One says that nothing lands unless the merge was checked, and the other
 	// that it lands whatever the check says. A caller that gives both gets
 	// neither: nothing guesses which of the two was meant.
@@ -666,7 +667,8 @@ func outputsLeft() report.Finding {
 }
 
 // Status lists the transactions that hold or wait for a footprint.
-func Status(ctx context.Context, c coord.Coordinator, strict bool, now time.Time) (report.Report, error) {
+func Status(ctx context.Context, c coord.Coordinator, strict bool, now time.Time) (out report.Report, _ error) {
+	defer finish(&out, nil) // it has no log, and makes no finding that blocks
 	rep := report.New("status", now)
 	reg, _, err := c.Load(ctx)
 	if err != nil {
