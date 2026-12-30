@@ -829,12 +829,12 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan has this `digest`, as printed by plan: the plan that was approved. "+
 		"It is the digest of one commit, which -head has to name by its full ID")
 	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now, of whatever commit -head stands for")
-	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
+	spanVar(c.flags, &opt.Wait, "wait", true, "how long to queue while another transaction is in the way, as a `time` such as 15m or 1d (default: not at all)")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")
 	c.keep(&opt.KeepState)
 	opt.Registry = registry.DefaultOptions()
-	c.flags.DurationVar(&opt.Registry.Lease, "lease", opt.Registry.Lease, "how long this process may be silent before others take it for dead and it needs recover")
+	spanVar(c.flags, &opt.Registry.Lease, "lease", false, "how long this process may be silent before others take it for dead and it needs recover, as a `time` such as 5m or 1d")
 	actor := c.actor("who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		if err := checkChange(&opt.PlanOptions); err != nil {
@@ -1089,7 +1089,7 @@ in the repository.`, stdout, stderr)
 		opt.AcceptLoss = append(opt.AcceptLoss, address)
 		return nil
 	})
-	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
+	spanVar(c.flags, &opt.Wait, "wait", true, "how long to queue while another transaction is in the way, as a `time` such as 15m or 1d (default: not at all)")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.keep(&opt.KeepState)
 	actor := c.actor("who asks, as `kind:name` with kind human, agent, or system")

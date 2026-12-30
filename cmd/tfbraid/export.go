@@ -7,51 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/metrics"
 	"github.com/yusukensanta/tfbraid/internal/tx"
 )
-
-// span is a duration that can also be given in days, as in 28d or 1d12h: Go
-// has no unit above the hour.
-type span time.Duration
-
-const day = 24 * time.Hour
-
-func (s *span) String() string {
-	d := time.Duration(*s)
-	if d%day == 0 {
-		return fmt.Sprintf("%dd", d/day)
-	}
-	return d.String()
-}
-
-func (s *span) Set(text string) error {
-	rest, total := text, time.Duration(0)
-	if days, after, ok := strings.Cut(text, "d"); ok {
-		n, err := strconv.ParseUint(days, 10, 16) // up to 179 years
-		if err != nil {
-			return errors.New("want a duration such as 28d or 72h")
-		}
-		rest, total = after, time.Duration(n)*day
-	}
-	if rest != "" {
-		d, err := time.ParseDuration(rest)
-		if err != nil || d < 0 {
-			return errors.New("want a duration such as 28d or 72h")
-		}
-		total += d
-	}
-	if total <= 0 {
-		return errors.New("must be more than nothing")
-	}
-	*s = span(total)
-	return nil
-}
 
 func export(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := bareCommand("export", `export [options]

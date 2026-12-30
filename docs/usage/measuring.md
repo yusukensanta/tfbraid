@@ -86,7 +86,7 @@ What to know when you read the numbers:
   for a position, so a run that found the log where an earlier run had left it
   is not there, and neither is a run with `-dry-run`.
 
-`-since` takes hours, minutes, and days (`d`). `-json` is another word for
+`-since` takes hours, minutes, and days (`d`), as `-wait` and `-lease` of an apply do. `-json` is another word for
 `-format json`, the default: export takes it because every other command has
 it, and refuses it together with `-format prometheus`. `-coordinator` and `-dir` are as
 for `tfbraid status`. Export only reads, so in a bucket or a container read access to the

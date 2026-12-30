@@ -7133,6 +7133,12 @@ transactions. `-state file` takes what the transaction wrote from the state
 that its apply kept (13.7), and goes with neither of the two. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
+Every option that takes a time is read by one parser: `-since` of `status`
+and `export`, `-wait` of `apply` and `rollback`, and `-lease` of `apply`. It
+takes what a duration of Go has and days before it, as in `15m`, `72h`,
+`28d`, or `1d12h`, and nothing below zero. `-wait 0` is not to queue; a
+window and a lease have to be more than nothing.
+
 `tfbraid rollback <tx>` (13.8) runs in the initialized root module, whose
 repository must have the commits of the transaction. `-base` is the base
 branch as it is now, by default `HEAD`: run it in a checkout of the base
@@ -7162,7 +7168,8 @@ standard output. `-format` is `json`, the default, which follows
 [spec/export.schema.json](spec/export.schema.json)
 ([example](spec/examples/export.json)), or `prometheus`, the text exposition
 format 0.0.4. `-since` is the window up to now, such as `28d`, the default, or
-`72h`; Go has no unit for days, so `d` is added to what its durations know. It
+`72h`; Go has no unit for days, so `d` is added to what its durations know, for every
+option that takes a time. It
 finds the coordinator as `status` does, with `-coordinator` and `-dir`, only
 reads it, and needs no engine. For a place without a log it prints no numbers
 and ends with 1 (13.6, "Commands that only read"). It is no report, so it has no

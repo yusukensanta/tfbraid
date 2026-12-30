@@ -39,6 +39,50 @@ func TestSpan(t *testing.T) {
 	}
 }
 
+// The options that set a duration of a command, -wait and -lease, read a time
+// as -since does, days included, and by the same parser. -wait takes nothing
+// as well, which is not to queue; -lease does not.
+func TestSpanOfAnOption(t *testing.T) {
+	for text, want := range map[string]time.Duration{
+		"28d": 28 * day, "72h": 72 * time.Hour, "1d12h": 36 * time.Hour, "90m": 90 * time.Minute, "15m": 15 * time.Minute, "1s": time.Second,
+	} {
+		for _, orNone := range []bool{true, false} {
+			got := time.Duration(5)
+			if err := (spanOf{&got, orNone}).Set(text); err != nil || got != want {
+				t.Errorf("%s = %s, %v", text, got, err)
+			}
+		}
+		if parsed, err := parseSpan(text); err != nil || parsed != want {
+			t.Errorf("parseSpan(%s) = %s, %v", text, parsed, err)
+		}
+	}
+	for _, text := range []string{"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "1w", "soon"} {
+		for _, orNone := range []bool{true, false} {
+			got := time.Duration(5)
+			if err := (spanOf{&got, orNone}).Set(text); err == nil || got != 5 {
+				t.Errorf("%q was taken as %s", text, got)
+			}
+		}
+	}
+	for _, text := range []string{"0", "0d", "0s", "0d0h"} {
+		wait, lease := time.Duration(5), time.Duration(5)
+		if err := (spanOf{&wait, true}).Set(text); err != nil || wait != 0 {
+			t.Errorf("a wait of %q = %s, %v", text, wait, err)
+		}
+		if err := (spanOf{&lease, false}).Set(text); err == nil || lease != 5 {
+			t.Errorf("a lease of %q was taken as %s", text, lease)
+		}
+	}
+	// What the help shows as the default: none for a wait of nothing.
+	wait, lease := time.Duration(0), 5*time.Minute
+	if got := (spanOf{to: &wait, orNone: true}).String(); got != (spanOf{}).String() {
+		t.Errorf("the default of a wait reads %q", got)
+	}
+	if got := (spanOf{to: &lease}).String(); got != "5m0s" {
+		t.Errorf("the default of a lease reads %q", got)
+	}
+}
+
 // aHistory returns what a scope recorded: an attempt that was committed, one
 // that waited and gave up, and one of 40 days ago, and the transaction of the
 // first, which landed and was found to have caused a difference, by a run of

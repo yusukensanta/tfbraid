@@ -13,6 +13,10 @@ next action `recover` with its command. Before, each ended with an error and exi
 transaction is in the way of a plan or an apply, the next action of the conflict is
 `recover` for it, where it was `wait`.
 
+Upgrading from v0.5.0 or older: `-wait` and `-lease` take days, as `-since` does
+(`-wait 1d`, `-lease 1d12h`), and refuse a time below zero, such as `-wait -5m`, which
+was taken as no wait before. Their help names the value `time`, not `duration`.
+
 Upgrading from v0.5.0 or older: `tfbraid export` has a new property for each kind,
 `whole_state`, and two new metrics for Prometheus, `tfbraid_attempts_whole_state` and
 `tfbraid_whole_state_ratio`. Nothing that was there changed.

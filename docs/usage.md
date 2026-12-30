@@ -145,7 +145,8 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    [Rules to keep](usage/rules-to-keep.md#rules-to-keep). It reserves
    what the change writes and reads, applies in a private copy, and merges only
    what it wrote into the shared state, with what its plan read again of data
-   sources. `-wait` queues instead of giving up; `rollback` takes it too, and
+   sources. `-wait` queues instead of giving up, for a time such as `15m`, `2h`,
+   or `1d`; `rollback` takes it too, and
    `reconcile -apply` does not, because its schedule runs it again. An apply that is still
    blocked when its wait is over ends with 3 and the result `blocked`; its
    report gives the transaction the status `ABORTED`, because it reserved
