@@ -297,6 +297,7 @@ func TestExportCommand(t *testing.T) {
 // the whole state. The list of the window does not have such a transaction,
 // and the registry does.
 func TestExportCountsARetryWithWhatItsTransactionHolds(t *testing.T) {
+	plainEnvironment(t)
 	now := time.Now()
 	retry, refused, again := coordtest.Attempt(now.Add(-time.Hour), 1), coordtest.Attempt(now.Add(-2*time.Hour), 2), coordtest.Attempt(now.Add(-3*time.Hour), 3)
 	retry.Outcome, refused.Outcome, again.Outcome = coord.AttemptBlocked, coord.AttemptBlocked, coord.AttemptBlocked
@@ -372,6 +373,7 @@ func TestExportCountsARetryWithWhatItsTransactionHolds(t *testing.T) {
 // rate. The registry is read also where every run of the window names a
 // transaction of the window.
 func TestExportCountsARunOnATransactionThatLandedBeforeTheWindow(t *testing.T) {
+	plainEnvironment(t)
 	now := time.Now()
 	at, opt := now.Add(-35*day), registry.DefaultOptions()
 	onWhole, onPart, refused := coordtest.Attempt(now.Add(-time.Hour), 1), coordtest.Attempt(now.Add(-2*time.Hour), 2), coordtest.Attempt(now.Add(-3*time.Hour), 3)
