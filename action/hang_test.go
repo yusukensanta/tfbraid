@@ -328,6 +328,75 @@ func TestApprovalEndsACallThatDoesNotListen(t *testing.T) {
 	}
 }
 
+// notesTheLog stands before gh and before head: it notes that it was started,
+// and whether it has the log of the step, which the script keeps under the
+// number 9. A head that writes to no file is not the reader of an answer: the
+// script waits for that one, in a row of programs, and it may have the log.
+const notesTheLog = `#!/usr/bin/env bash
+[ NAME != head ] || [ -f /dev/stdout ] || exec "REAL" "$@"
+echo NAME >>"$FAKE/started"
+if { : >&9; } 2>/dev/null; then echo NAME >>"$FAKE/has-the-log"; fi
+exec "REAL" "$@"
+`
+
+// The script keeps the log of its step under a number of its own, and starts
+// neither gh nor the reader of an answer with it. A program that gh leaves
+// behind would hold the log, and the runner waits for a step until its log is
+// closed: the step would not end when the script does.
+func TestApprovalStartsNothingWithTheLogOfItsStep(t *testing.T) {
+	head, err := exec.LookPath("head")
+	if err != nil {
+		t.Skip("head is not installed")
+	}
+	for _, way := range []string{"after a review", "by a comment"} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			g := newGate(t)
+			ask := g.ask
+			if way == "by a comment" {
+				c := newCommentGate(t)
+				g, ask = c.gate, c.ask
+			}
+			bin := filepath.Join(g.fake, "bin")
+			if err := os.Rename(filepath.Join(bin, "gh"), filepath.Join(bin, "gh-answers")); err != nil {
+				t.Fatal(err)
+			}
+			for name, real := range map[string]string{"gh": filepath.Join(bin, "gh-answers"), "head": head} {
+				script := strings.NewReplacer("NAME", name, "REAL", real).Replace(notesTheLog)
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, code := ask(); code != 0 {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			started := g.read("started")
+			if !strings.Contains(started, "gh\n") || !strings.Contains(started, "head\n") {
+				t.Errorf("the script started %q, and the test wants gh and head: it shows nothing", started)
+			}
+			// A call whose answer goes to the standard output, as the one
+			// that writes a comment: no approval makes one, so the test does.
+			github, err := filepath.Abs("github.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-c", `exec 9>&1; token=none; . "$0"; echo direct >>"$FAKE/started"; call repos/none >/dev/null || true`, github)
+			for name, value := range g.env {
+				cmd.Env = append(cmd.Env, name+"="+value)
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if _, after, _ := strings.Cut(g.read("started"), "direct\n"); after != "gh\n" {
+				t.Errorf("after the call of the test, %q was started, and the test wants gh: it shows nothing", after)
+			}
+			if has := g.read("has-the-log"); has != "" {
+				t.Errorf("started with the log of the step:\n%s", has)
+			}
+		})
+	}
+}
+
 // Command comment is there to post. Where GitHub does not say which comments
 // there are, it writes a new one; where GitHub does not take the comment, the
 // step fails and says that it was the time.
