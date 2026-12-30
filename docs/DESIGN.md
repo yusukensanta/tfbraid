@@ -7142,7 +7142,9 @@ the state and the coordinator, and read access to the resources; a dry run
 only reads the coordinator, and unlike a plan does not even create the digest
 key (13.6). `-apply` applies the base branch where a resource is not as it wants it, and takes `-digest` or `-auto-approve`,
 `-actor`, `-keep-state`, and `-allow-untested-engine` like an apply, but no `-wait`; it needs the right to
-change resources, and excludes `-dry-run`. `-digest`, `-auto-approve`, and `-keep-state`
+change resources, and excludes `-dry-run`. That it has no `-wait` is decided (29 December 2026): a repair
+that another transaction is in the way of ends `blocked`, and the schedule that runs reconcile runs it
+again (13.9). A queue would keep a place for a plan that the next run makes anew anyway. `-digest`, `-auto-approve`, and `-keep-state`
 without `-apply` are an error.
 
 `tfbraid export` prints the rates of 13.9 with the numbers behind them to

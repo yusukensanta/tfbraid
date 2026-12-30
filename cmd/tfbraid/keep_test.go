@@ -222,3 +222,17 @@ func TestReconcileKeepsStateWithApplyOnly(t *testing.T) {
 		t.Errorf("exit code %d\n%s", code, stderr.String())
 	}
 }
+
+// The repair of "reconcile -apply" does not queue, by decision (DESIGN.md
+// 13.11): a schedule runs it again. So the command has no -wait, with -apply
+// or without, and says so before it does anything.
+func TestReconcileHasNoWait(t *testing.T) {
+	plainEnvironment(t)
+	t.Chdir(t.TempDir())
+	for _, args := range [][]string{{"reconcile", "-apply", "-auto-approve", "-wait", "15m"}, {"reconcile", "-wait", "15m"}} {
+		code, stdout, stderr := runCommand(t, append(args, "-coordinator", "redis://x")...)
+		if code != exitError || stdout != "" || !strings.Contains(stderr, "flag provided but not defined: -wait") {
+			t.Errorf("%v: exit code %d\n%s", args, code, stderr)
+		}
+	}
+}
