@@ -137,7 +137,7 @@ action builds from source at the pinned commit.
 | `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers and for who pushed to the branch, and `pull-requests: read` |
 | `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, as for approval |
 | `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval. After an approval by a comment, the method that the workflow names, which the comment has to name as well |
-| `digest`, `plan-workflow`, `self-approval` | merge after an approval by a comment | `digest` is required: the plan digest that was applied, the output `digest` of the comment about the apply. The other two are as for the approval, which the command asks about again. All three are refused after a review, in a run on `workflow_run` or `workflow_dispatch` |
+| `digest`, `plan-workflow`, `self-approval` | merge after an approval by a comment | `digest` is required: the plan digest that was applied, the output `digest` of the comment about the apply. The other two are as for the approval, which the command asks about again. After a review, in a run on `workflow_run` or `workflow_dispatch`, the first two are refused, and so is every value of `self-approval` but `false` |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
 | `fail-on-blocked` | plan, apply, land, status, reconcile, export, rollback | default: `false` for plan, `true` otherwise. A rollback without `digest` whose plan waits for its approval does not fail the step by default: see [roll back by hand](#roll-back-by-hand) |
 
@@ -393,6 +393,10 @@ cancel is what it got before the steps were their scripts: the signal is for
 the process of the step. One step does more: `command: merge` in a run on
 `issue_comment`, while it asks about the approval again, see
 [approve the merge with the comment](#approve-the-merge-with-the-comment).
+Outside of that check, and on every other event, `command: merge` is stopped as the
+other steps are: a signal that ends the script at once (TERM) while it waits for GitHub
+to answer the request to merge can leave the step without outputs and the pull request
+merged. An attempt of the job after it finds the merge and says so.
 
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly
@@ -1213,7 +1217,10 @@ that comment. The word is also the output `refusal`:
 three events. On `workflow_run`, as in the workflow above, and on `workflow_dispatch`,
 as in a workflow to [apply by hand](#apply-by-hand) that names an environment, the
 approval was the review of the environment, and the command merges as this section
-says. On `issue_comment` it merges only where the comment of the run
+says. There it checks no comment and no approval itself: the review of the environment
+is the approval, so a job that merges on these events must come after a job that an
+environment with required reviewers holds back, as `merge` comes after `apply` in the
+workflow above. On `issue_comment` it merges only where the comment of the run
 [approves the merge](#approve-the-merge-with-the-comment). On every other event, such as
 `pull_request`, `pull_request_target`, `pull_request_review`,
 `pull_request_review_comment`, `discussion_comment`, or `push`, and where the runner
@@ -1690,8 +1697,12 @@ run is cancelled or its time is over (TERM, INT), the step ends that check and i
 question to GitHub, removes its file, and has `merged` `false` and `refusal` `error`,
 with exit code 143 or 130. It has asked for no merge then, and writes no comment.
 Outside of that check the step is stopped as the other steps are: it ends at once,
-without the outputs that it had not yet written. The tests of this send the signals
-themselves, on Linux.
+without the outputs that it had not yet written. Under a bash before version 4 whose
+`sh` does not say which process started it, the step cannot tell itself from a copy
+that it has just started: stopped during the check, it then ends with the code of the
+signal and does nothing else: it has no outputs, the check ends by itself, and the
+file of its answer stays in `RUNNER_TEMP`. The
+tests of this send the signals themselves, on Linux.
 
 **The method is in four places**, and they have to agree: the step `comment` of the
 plan's comment, both steps `approval`, and the step `merge`. If you change it, a line

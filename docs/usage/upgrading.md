@@ -197,9 +197,9 @@ merged there on its own design, which no example had, fails until it is set up a
 [approve the merge with the comment](github-actions.md#approve-the-merge-with-the-comment)
 has it. A merge after a review of an environment, in a run on `workflow_run` or
 `workflow_dispatch`, is as it was, with one difference: given `digest`,
-`plan-workflow`, or `self-approval: "true"`, which were ignored there, the step now
-ends with an error and merges nothing, since nothing is compared with them. Take them
-out of that step. A step `approval` after a
+`plan-workflow`, or `self-approval` with any value but `false`, which were ignored
+there, the step now ends with an error and merges nothing, since nothing is compared
+with them. Take them out of that step. A step `approval` after a
 review that is given `merge-method`, which was a warning, is refused: the method there
 comes from the comment of the plan.
 
