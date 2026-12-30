@@ -6571,7 +6571,8 @@ Limits of what is built:
 - A repair of the state changes what a plan in flight was made from. If that
   plan reads or writes a repaired address, the reservation of its change is
   refused as stale, and it is planned again (13.2).
-- **The repair with `-apply` keeps its state like an apply.** Where its changes
+- **The repair with `-apply` keeps its state like an apply** (decided on 29
+  December 2026). Where its changes
   are made and the backend refuses the state, it is STATE_NOT_COMMITTED, not
   landed, and its state is kept where `-keep-state` or `keep_state` names a
   place (13.7): a refused push of a repair loses what that of an apply loses.
@@ -6642,7 +6643,7 @@ what is stored: a merge would then undo a switch without a word about it.
   is refused, and so is what is no actor: by the command, before it reads a setting
   or opens the coordinator, and by the registry, for whoever calls it, in the same
   words (`registry.ErrNotAPerson`). A switch that the registry has on record for
-  another kind is read as it is. That is a statement and no proof, and what protects the mode is
+  another kind is read as it is (decided on 29 December 2026). That is a statement and no proof, and what protects the mode is
   who may write the coordinator (13.10). Where the stored mode is aggressive
   already, nothing is written.
 - *The count starts anew* at the position of the switch back: only transactions
@@ -6837,7 +6838,7 @@ while the backend block stays the same. So:
   is derived from, and these settings are all read from it, so a change chooses neither
   the coordinator nor the mode of a command that was given no base. A clone without that
   branch is an error that says to fetch it, and no command falls back to what is checked
-  out. Elsewhere such a command compares with what is checked out, and protects in
+  out (decided on 29 December 2026). Elsewhere such a command compares with what is checked out, and protects in
   a checkout of the base only. Each link of the repository on the way to the file has to
   be the same link in the base. And where another commit than the base is checked out, a
   file that the repository tracks and that names a program is refused as the base has
@@ -7317,7 +7318,11 @@ and `export` holds counts only and no name, which a list would end.
   name, but for a login of GitHub that ends in `[bot]`, which is `agent:` and the
   login. The binary and the action make this default alike, and `mode aggressive`,
   which only a person runs, has none for a bot. On a runner of GitHub Actions
-  without a login the name is `unknown`, and not who is logged in there. Whoever can write the
+  without a login the name is `unknown`, and not who is logged in there (decided on
+  29 December 2026). The script of the action keeps the rule and passes `-actor`
+  always: the tfbraid of a job can be older than the default of the binary, and
+  would record a bot as a person. So the rule is written twice, and a test holds
+  the two against each other (decided on 30 December 2026). Whoever can write the
   coordinator can write any name. What says more is the approval: the event
   `approval_checked` names the commit and the digest that were approved, which
   can be held against the reviews of the pull request (13.10).
@@ -7489,7 +7494,8 @@ One case is taken from them: in a job of GitHub Actions for a pull request
 from the base of the pull request, `refs/remotes/origin/` and that name, which is
 the commit that the settings of AWS are compared with (13.10). Without that ref in
 the clone the command ends with an error that says to fetch it. A `-base` that
-names another commit is the base, there as anywhere. The action fetches that
+names another commit is the base, there as anywhere (decided on 29 December
+2026). The action fetches that
 branch before every command that it passes no other base to, since the checkout
 of a pull request has no branch of origin by default; the rule stays that of
 tfbraid, and the script only knows that a command without a base in such a job
@@ -7595,7 +7601,17 @@ the name of the input and of the command and never with what was given. One tabl
 script reads it, and a test compares it with `action.yml` and with the examples. Given
 is what is not empty and differs from the default. A later version refuses such an
 input (decided on 27 December 2026); the step has every input but the token, which
-every command uses.
+every command uses. The table has no condition, and one input has one: `actor` counts
+for `reconcile` only with `apply-base`, and without it nothing records who asked. The
+table stays as it is, and the step has one check of its own for this case, which warns
+as well and promises no refusal (decided on 29 December 2026).
+
+`tfbraid reconcile -accept-loss` has no input, and the input `accept-loss` stays
+refused with `command: reconcile` (decided on 29 December 2026): the option lets the
+state follow what the base branch finds for a resource whose object may still be where
+the provider looked before, somebody has to have looked there, and a run on a schedule
+has nobody. The refusal says that it is by hand only, and where: at a machine, in a
+checkout of the base branch.
 
 Where a step does not fail for a blocked result, but for `land`, its log names the codes of the
 findings that block, and nothing else of the report.

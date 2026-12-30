@@ -51,7 +51,29 @@ state of the repair in that directory where its changes are applied and the back
 refuses the state, as an apply does. Before, nothing was kept there, whatever the
 setting said. The file has every attribute, secrets included, and is not encrypted: see
 that the job of reconcile has the protected place that the job of the apply has, or the
-place is made on its runner. `reconcile -apply` also takes `-keep-state` now.
+place is made on its runner. `reconcile -apply` also takes `-keep-state` now. Without
+`-apply` the option is an error, and the setting of the file is passed over: such a run
+applies nothing.
+
+Upgrading from v0.5.0 or older, if a step gives the action `actor` with
+`command: reconcile` and without `apply-base`: the step now warns that the input is not
+used, since nothing records who asked for such a run. It goes on as before. Take the
+input out, or leave it where `apply-base` is set by an expression.
+
+Upgrading from v0.5.0 or older, if a step gives the action `accept-loss` with
+`command: reconcile`: it is refused as before, and the message now says that
+`tfbraid reconcile -accept-loss` is by hand only, at a machine.
+
+Upgrading from v0.5.0 or older, if a rollback of a change that was not merged is landed
+with `-checked`, as `command: land` with `tx` does: where the transaction that was rolled
+back changed no file, the landing no longer has the note `NOT_MERGED` that said "git
+could not read the change". And the message for a shallow clone names the fetch as
+`git fetch --unshallow origin`, as its next action does.
+
+Upgrading from v0.5.0 or older, if you copied the job that pushes the commit of a
+rollback from [roll back by hand](github-actions.md#roll-back-by-hand): it has one line more, which
+refuses a `GITHUB_SERVER_URL` that is not the address of a server before git is given
+the token for it. Copy the job again.
 
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
