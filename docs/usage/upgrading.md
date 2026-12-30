@@ -189,7 +189,10 @@ digest. Before, a job that wrote its comment itself sent all of it, GitHub refus
 and the comment of the run before stayed; command comment cut the end off, with the
 digest that tfbraid wrote there. The log line of a comment that could not be written
 now ends with where the report is, and a merge says "could not update the comment"
-where it could not replace one.
+where it could not replace one. The count is on the safe side: the action counts bytes,
+and two more for each line, and cuts at 64000, where GitHub takes 65536 characters. So a
+comment of many short lines, or in letters of several bytes, that GitHub took before
+can be cut now, though it is shorter than GitHub allows.
 
 Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
 older version reserved is met by what this version plans, but it lacks the claims
