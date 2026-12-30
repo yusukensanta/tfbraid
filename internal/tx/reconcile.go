@@ -1018,7 +1018,7 @@ func notSettled(skipped map[string][]report.TxRef) report.Finding {
 		Message: "A transaction holds these resources, waits for them, or released them while reconcile ran. " +
 			"What differs here is not settled yet and was left alone. The next run looks at it again.",
 	}
-	var holding []string
+	var holding []report.TxRef
 	for a, refs := range skipped {
 		f.Addresses = append(f.Addresses, a)
 		for _, ref := range refs {
@@ -1026,17 +1026,17 @@ func notSettled(skipped map[string][]report.TxRef) report.Finding {
 				f.ConflictsWith = append(f.ConflictsWith, ref)
 				// A waiting one is no transaction of the log yet.
 				if status := registry.Status(ref.Status); status.Holds() && ref.Status != "WAITING" {
-					holding = append(holding, ref.Tx)
+					holding = append(holding, ref)
 				}
 			}
 		}
 	}
 	slices.Sort(f.Addresses)
 	slices.SortFunc(f.ConflictsWith, func(a, b report.TxRef) int { return strings.Compare(a.Tx, b.Tx) })
-	slices.Sort(holding)
+	slices.SortFunc(holding, func(a, b report.TxRef) int { return strings.Compare(a.Tx, b.Tx) })
 	again := []string{"tfbraid", "reconcile"}
 	if len(holding) > 0 {
-		f.NextActions = []report.Action{{Action: "wait", AfterTx: holding, Command: again}}
+		f.NextActions = afterHolders(holding, again)
 	} else {
 		f.NextActions = []report.Action{{Action: "retry", Command: again}}
 	}

@@ -3,6 +3,7 @@ package tx
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -119,5 +120,89 @@ func TestForecastNamesRecoverForAQuarantinedBlocker(t *testing.T) {
 		{Action: "recover", Command: []string{"tfbraid", "recover", "CUT"}}, {Action: "wait", AfterTx: []string{"BUSY"}},
 	}) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// The next actions for transactions in the way come from one place: recover
+// with its command for each one that is QUARANTINED, and one wait for the
+// others, in the order given and each transaction once.
+func TestAfterHolders(t *testing.T) {
+	cut, cut2 := report.TxRef{Tx: "CUT", Status: "QUARANTINED"}, report.TxRef{Tx: "CUT2", Status: "QUARANTINED", PRRef: "o/r#2"}
+	busy, queued := report.TxRef{Tx: "BUSY", Status: "APPLYING"}, report.TxRef{Tx: "QUEUED", Status: "WAITING"}
+	recoverOf := func(id string) report.Action {
+		return report.Action{Action: "recover", Command: []string{"tfbraid", "recover", id}}
+	}
+	again := []string{"tfbraid", "reconcile"}
+	for name, tt := range map[string]struct {
+		holders []report.TxRef
+		again   []string
+		want    []report.Action
+	}{
+		"none":             {nil, nil, nil},
+		"moving":           {[]report.TxRef{busy, queued}, nil, []report.Action{{Action: "wait", AfterTx: []string{"BUSY", "QUEUED"}}}},
+		"quarantined":      {[]report.TxRef{cut}, nil, []report.Action{recoverOf("CUT")}},
+		"two quarantined":  {[]report.TxRef{cut, cut2, cut}, nil, []report.Action{recoverOf("CUT"), recoverOf("CUT2")}},
+		"mixed":            {[]report.TxRef{busy, cut, busy}, nil, []report.Action{recoverOf("CUT"), {Action: "wait", AfterTx: []string{"BUSY"}}}},
+		"mixed, a command": {[]report.TxRef{cut, busy}, again, []report.Action{recoverOf("CUT"), {Action: "wait", AfterTx: []string{"BUSY"}, Command: again}}},
+	} {
+		if got := afterHolders(tt.holders, tt.again); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// Every finding that names the transactions in the way answers a QUARANTINED
+// one with recover: the conflict of a reservation (above), the whole state
+// that is held while a plan cannot be made, the resources that a plan does
+// not find, and what reconcile leaves alone.
+func TestEveryFindingNamesRecoverForAQuarantinedHolder(t *testing.T) {
+	now := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	recoverCut := report.Action{Action: "recover", Command: []string{"tfbraid", "recover", "CUT"}}
+	cut := registry.Tx{ID: "CUT", PRRef: "o/r#1", Status: registry.Quarantined, Claims: []footprint.Claim{claim("w", "*")}}
+	busy := registry.Tx{ID: "BUSY", PRRef: "o/r#2", Status: registry.Applying, LeaseUntil: now.Add(time.Hour), Claims: []footprint.Claim{claim("w", "*")}}
+	for name, tt := range map[string]struct {
+		txs  []registry.Tx
+		want []report.Action
+	}{
+		"quarantined": {[]registry.Tx{cut}, []report.Action{recoverCut}},
+		"mixed":       {[]registry.Tx{busy, cut}, []report.Action{recoverCut, {Action: "wait", AfterTx: []string{"BUSY"}}}},
+		"moving":      {[]registry.Tx{busy}, []report.Action{{Action: "wait", AfterTx: []string{"BUSY"}}}},
+	} {
+		reg := registry.Registry{Txs: tt.txs}
+		opt := PlanOptions{Now: func() time.Time { return now }}
+		for _, command := range []string{"plan", "apply"} {
+			f, ok := opt.wholeStateHeld(reg, command)
+			if !ok || f.Code != "EXCLUSIVE_CHANGE" || !f.Blocking || len(f.ConflictsWith) != len(tt.txs) || !reflect.DeepEqual(f.NextActions, tt.want) {
+				t.Errorf("%s, %s, the whole state: %+v", name, command, f)
+			}
+		}
+		fs, err := (&prepared{}).mayBeElsewhere(opt, reg, []string{"t.a"}, nil)
+		if err != nil || len(fs) != 1 || fs[0].Code != "STATE_DRIFT" || !fs[0].Blocking ||
+			!reflect.DeepEqual(fs[0].NextActions, append(slices.Clone(tt.want), report.Action{Action: "ask_human"})) {
+			t.Errorf("%s, not found: %+v, %v", name, fs, err)
+		}
+		var refs []report.TxRef
+		for _, tx := range tt.txs {
+			refs = append(refs, report.TxRef{Tx: tx.ID, Status: string(tx.Status), PRRef: tx.PRRef})
+		}
+		want := slices.Clone(tt.want)
+		if last := &want[len(want)-1]; last.Action == "wait" {
+			last.Command = []string{"tfbraid", "reconcile"}
+		}
+		if f := notSettled(map[string][]report.TxRef{"t.a": refs, "t.b": refs}); f.Code != "NOT_SETTLED" || !reflect.DeepEqual(f.NextActions, want) {
+			t.Errorf("%s, not settled: %+v", name, f)
+		}
+	}
+	// A QUARANTINED transaction of the same pull request is in the way all
+	// the same: it is recovered, where a moving one of it is not waited for.
+	opt := PlanOptions{Now: func() time.Time { return now }, PRRef: "o/r#1"}
+	fs, err := (&prepared{}).mayBeElsewhere(opt, registry.Registry{Txs: []registry.Tx{cut}}, []string{"t.a"}, nil)
+	if err != nil || len(fs) != 1 || !reflect.DeepEqual(fs[0].NextActions, []report.Action{recoverCut, {Action: "ask_human"}}) {
+		t.Errorf("of the same pull request: %+v, %v", fs, err)
+	}
+	busy.PRRef = "o/r#1"
+	fs, err = (&prepared{}).mayBeElsewhere(opt, registry.Registry{Txs: []registry.Tx{busy}}, []string{"t.a"}, nil)
+	if err != nil || len(fs) != 1 || !reflect.DeepEqual(fs[0].NextActions, []report.Action{{Action: "ask_human"}}) {
+		t.Errorf("a moving one of the same pull request: %+v, %v", fs, err)
 	}
 }

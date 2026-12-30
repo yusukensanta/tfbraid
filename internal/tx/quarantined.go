@@ -3,6 +3,7 @@ package tx
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -10,6 +11,31 @@ import (
 
 // recoverCommand is the command of the next action "recover".
 func recoverCommand(id string) []string { return []string{"tfbraid", "recover", id} }
+
+// afterHolders returns the next actions that the transactions in the way of
+// a command call for, in the order in which they are given: recover with its
+// command for each one that is QUARANTINED, which no waiting ends, and one
+// wait for all that move by themselves. again is the command to run after
+// the wait, where it is not the command of the report. Every finding that
+// names holders takes its next actions from here, so that they answer alike.
+func afterHolders(holders []report.TxRef, again []string) []report.Action {
+	var out []report.Action
+	var wait []string
+	for _, ref := range holders {
+		switch {
+		case ref.Status != string(registry.Quarantined):
+			if !slices.Contains(wait, ref.Tx) {
+				wait = append(wait, ref.Tx)
+			}
+		case !slices.ContainsFunc(out, func(a report.Action) bool { return slices.Equal(a.Command, recoverCommand(ref.Tx)) }):
+			out = append(out, report.Action{Action: "recover", Command: recoverCommand(ref.Tx)})
+		}
+	}
+	if len(wait) > 0 {
+		out = append(out, report.Action{Action: "wait", AfterTx: wait, Command: again})
+	}
+	return out
+}
 
 // quarantined is the answer of a command that is told to go on with a
 // transaction that is QUARANTINED: an apply that continues it, a rollback of

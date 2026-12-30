@@ -208,16 +208,15 @@ func (opt PlanOptions) wholeStateHeld(reg registry.Registry, command string) (re
 	if command == "rollback" || len(opt.repair) > 0 {
 		return f, false // it may be the very transaction that is rolled back
 	}
-	var after []string
 	for _, tx := range registry.Expire(reg, opt.now()).Txs {
 		ref := report.TxRef{Tx: tx.ID, Status: string(tx.Status), PRRef: tx.PRRef}
 		whole := slices.ContainsFunc(tx.Claims, func(c footprint.Claim) bool { return c.Key == footprint.All && c.Mode == footprint.Write })
 		if tx.Status.Holds() && whole && !opt.own(ref) {
-			f.ConflictsWith, after = append(f.ConflictsWith, ref), append(after, tx.ID)
+			f.ConflictsWith = append(f.ConflictsWith, ref)
 		}
 	}
-	f.NextActions = []report.Action{{Action: "wait", AfterTx: after}}
-	return f, len(after) > 0
+	f.NextActions = afterHolders(f.ConflictsWith, nil)
+	return f, len(f.ConflictsWith) > 0
 }
 
 // providerSettings reports whether the configuration of a plan has settings for

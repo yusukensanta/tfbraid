@@ -1431,17 +1431,7 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 			}
 			// A transaction that is QUARANTINED ends by recover, and never
 			// by waiting.
-			var wait []string
-			for _, ref := range f.ConflictsWith {
-				if ref.Status == string(registry.Quarantined) {
-					f.NextActions = append(f.NextActions, report.Action{Action: "recover", Command: recoverCommand(ref.Tx)})
-				} else {
-					wait = append(wait, ref.Tx)
-				}
-			}
-			if len(wait) > 0 {
-				f.NextActions = append(f.NextActions, report.Action{Action: "wait", AfterTx: wait})
-			}
+			f.NextActions = append(f.NextActions, afterHolders(f.ConflictsWith, nil)...)
 		}
 		out = append(out, *f)
 	}
