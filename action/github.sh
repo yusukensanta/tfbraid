@@ -25,13 +25,15 @@ all_files=60
 #
 # Only gh is ended, and not what gh started: such a program can go on, and
 # hold what gh wrote to. So no caller reads the answer through a pipe, which
-# would wait for it. The answer goes to a file (ask, take).
+# would wait for it. The answer goes to a file (ask, take). A script that
+# keeps the log of its step under the number 9 (approval.sh) has gh started
+# without it, for the same reason.
 call() {
   local code=0 until=$((SECONDS + ${limit:-$one_call}))
   if [ -n "${into:-}" ]; then
-    GH_TOKEN=$token gh api "$@" <&0 >"$into" 2>/dev/null &
+    GH_TOKEN=$token gh api "$@" <&0 >"$into" 2>/dev/null 9>&- &
   else
-    GH_TOKEN=$token gh api "$@" <&0 2>/dev/null &
+    GH_TOKEN=$token gh api "$@" <&0 2>/dev/null 9>&- &
   fi
   calling=$!
   while kill -0 "$calling" 2>/dev/null; do
@@ -99,7 +101,7 @@ take() {
   shift 2
   rm -f "$pipe"
   mkfifo -m 600 "$pipe" 2>/dev/null || return 1
-  head -c "$((most + 1))" <"$pipe" >"$file" 2>/dev/null &
+  head -c "$((most + 1))" <"$pipe" >"$file" 2>/dev/null 9>&- &
   reading=$!
   into=$pipe call "$@" || code=$?
   if [ "$code" != 124 ]; then

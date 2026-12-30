@@ -18,9 +18,12 @@
 # be had is a refusal, with exit code 1. The outputs of an approval, which the
 # next steps need, are written as the last thing, and whatever else ends the
 # script ends it with 1 as well, or with 143 or 130 where the runner ended it
-# (TERM, INT): then, too, the output refusal is written and nothing is left. What GitHub answers is compared as data, and
-# none of it is printed but the login of the approver, after its form was
-# checked.
+# (TERM, INT): then, too, the output refusal is written and nothing is left.
+# A step has the outputs of an approval and ends with 0, or it has the output
+# refusal alone and ends with another code: once the script comes to write
+# what it found, and while it ends, it is not stopped any more. What GitHub
+# answers is compared as data, and none of it is printed but the login of the
+# approver, after its form was checked.
 #
 # A refusal has one output, refusal: why, in one word of this script, for a
 # workflow or an agent that decides what to do next. action.yml and
@@ -32,10 +35,18 @@ approved=no
 refusal=error
 answer=""
 ends_with=1
+# The log of the step, under a number of its own: the line of a script that
+# is ended goes there, wherever the output of the command went that it was
+# ended in. gh is started without it (call, github.sh).
+exec 9>&1
+# ended: how the script ends, whatever ends it. It is not stopped while it
+# does this, and does it once.
 ended() {
+  trap '' TERM INT
+  trap - EXIT
   [ -z "$answer" ] || rm -f "$answer" "$answer.pipe"
   if [ "$approved" != yes ]; then
-    [ "$approved" = refused ] || echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied"
+    [ "$approved" = refused ] || echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied" >&9
     # Where the output cannot be written, it is a refusal all the same, and
     # what the shell says about the file is not shown.
     [ -z "${GITHUB_OUTPUT:-}" ] || { echo "refusal=$refusal" >>"$GITHUB_OUTPUT"; } 2>/dev/null || true
@@ -48,11 +59,14 @@ trap ended EXIT
 # cancelled or its time is over. The call that the script waits for is ended
 # as well, since gh is a process of its own and would go on. Then the script
 # ends as every refusal does, with the output and without its files, and with
-# the code of the signal, so that the runner sees what ended it.
+# the code of the signal, so that the runner sees what ended it. It calls
+# ended itself: a signal can come when the script has just begun to end, and
+# an exit from there would end it without the output.
 stopped() {
   trap '' TERM INT
   if declare -F end_call >/dev/null; then end_call; fi
   ends_with=$1
+  ended
   exit "$1"
 }
 trap 'stopped 143' TERM
@@ -64,8 +78,10 @@ trap 'stopped 130' INT
 # pushes-long, pushes-incomplete, not-approved, rejected, skipped, undecided,
 # form, app, approvers, not-listed, edited, no-plan, running, plan-report,
 # plan-result, digest, and error, which is also what a script that ended
-# without an answer leaves.
+# without an answer leaves. Once it has begun, it is not stopped: the error
+# and the word are of one refusal.
 refuse() {
+  trap '' TERM INT
   echo "::error title=tfbraid::$2"
   approved=refused
   refusal=$1
@@ -225,10 +241,14 @@ fi
 # Nothing above leaves this empty. If something did, it would be no approval.
 [ -n "$approver" ] || refuse error "nobody is left who approved"
 
+# From here on the script is not stopped any more: a signal that came between
+# the outputs of an approval and the end would leave them beside the output
+# refusal, and a code that says no. The outputs are written at once, as one
+# text, so that a step has all of them or none.
+trap '' TERM INT
 echo "tfbraid: $approver approved commit $head for pull request $number"
-{
-  echo "approver=$approver"
-  echo "commit=$head"
-  [ -z "$digest" ] || echo "digest=$digest"
-} >>"${GITHUB_OUTPUT:?}"
+outputs="approver=$approver"$'\n'"commit=$head"$'\n'
+[ -z "$digest" ] || outputs+="digest=$digest"$'\n'
+: "${GITHUB_OUTPUT:?}"
+printf '%s' "$outputs" >>"$GITHUB_OUTPUT" || exit 1
 approved=yes
