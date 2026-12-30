@@ -46,6 +46,10 @@ type command struct {
 	// commit is the base commit, or nil, and workspace the one that is selected.
 	commit    *config.Commit
 	workspace string
+	// settings is the commit that configure read the settings from, as git
+	// is asked for it: whatever else of the repository says how the command
+	// works, as its policy, is read from the same one.
+	settings string
 	// underived says why no coordinator follows from the backend.
 	underived error
 	// mayNotWrite says that there is no directory for a SQLite log and that
@@ -262,6 +266,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	if err != nil {
 		return err
 	}
+	c.settings = rev
 	file, commit, err := config.Load(ctx, dir, rev)
 	switch {
 	case errors.Is(err, config.ErrNoRepository):

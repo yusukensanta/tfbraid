@@ -28,6 +28,8 @@ that fetch fails and the clone has no such branch. A job that runs `tfbraid` its
 has to fetch the branch first (`fetch-depth: 0` on `actions/checkout`, or a fetch of
 that branch): without it each of these commands ends with an error, where before only
 a repository with settings of AWS in it did. See [Settings in the repository](settings.md#settings-in-the-repository).
+`tfbraid show` reads `.tfbraid/policy.yaml` from that commit as well: in such a job, the
+types whose IDs it writes in keys are those that the policy of the base branch names.
 
 Upgrading from v0.5.0 or older: `tfbraid mode aggressive` refuses an `-actor` that is
 not `human:name` before it opens the coordinator, and in one wording: "only a person

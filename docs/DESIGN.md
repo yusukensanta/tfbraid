@@ -7495,7 +7495,9 @@ from the base of the pull request, `refs/remotes/origin/` and that name, which i
 the commit that the settings of AWS are compared with (13.10). Without that ref in
 the clone the command ends with an error that says to fetch it. A `-base` that
 names another commit is the base, there as anywhere (decided on 29 December
-2026). The action fetches that
+2026). `show` reads the policy by which it writes keys (13.5) from the commit
+that it reads the file from, so there from the base of the pull request, too
+(decided on 30 December 2026). The action fetches that
 branch before every command that it passes no other base to, since the checkout
 of a pull request has no branch of origin by default; the rule stays that of
 tfbraid, and the script only knows that a command without a base in such a job

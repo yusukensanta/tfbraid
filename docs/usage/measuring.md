@@ -361,6 +361,9 @@ How to read it:
   the journal unless you give `-object-ids`. A key on a real object reads as in
   a report: with the ID for a type that the rules of the policy name, and with
   a keyed digest, `hmac:...`, for any other, the same in the report and here.
+  The policy is that of the commit that `.tfbraid/config.yaml` is read from
+  (see [Settings in the repository](settings.md#settings-in-the-repository)): `HEAD`, and in a job
+  for a pull request the base of the pull request.
   You need `-object-ids` to find an object that an apply created, for instance
   to import or delete it. Do not put that output in a public place.
 - Addresses are printed with their instance keys. If a change uses a generated

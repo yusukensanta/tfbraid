@@ -76,7 +76,8 @@ the file from the base of the pull request, as `origin/` has it: the coordinator
 the mode, and every other setting are those of the base branch, as for plan and
 apply. The job has to have fetched that branch, which the GitHub Action does before
 each of these commands. Without it the command ends with an
-error that says so, and does not read the file of the change. A `-base` that names
+error that says so, and does not read the file of the change. `tfbraid show` reads
+`.tfbraid/policy.yaml`, by which it writes keys, from the same commit as the file. A `-base` that names
 another commit is read as it is, and `-coordinator` and `TFBRAID_COORDINATOR` win
 over the file as anywhere.
 
