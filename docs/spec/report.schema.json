@@ -258,7 +258,9 @@
             }
           }
         }
-      }
+      },
+      "if": { "required": ["blocking"], "properties": { "blocking": { "const": true } } },
+      "then": { "properties": { "next_actions": { "minItems": 1 } } }
     },
     "key": {
       "type": "object",
