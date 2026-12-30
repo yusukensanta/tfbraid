@@ -243,6 +243,9 @@ posted, whatever the result in the report is: a blocked apply fails the job
 that ran it, not this one. A call to GitHub that gets no answer is ended, after
 30 seconds, or 120 for the list of the comments, and the step fails where the
 comment was not written for that: whether GitHub took it is then not known.
+The files of the pull request, which this command and a merge ask for page by
+page, get 60 seconds together: without the list, the comment says that the run
+will not merge, and a merge refuses.
 In [one job with a token](#one-job-with-a-token), where the job that ran tfbraid
 writes the comment itself, the same end is a warning in the log, and the step
 ends as tfbraid did.

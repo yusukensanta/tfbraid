@@ -7681,7 +7681,14 @@ run on `issue_comment` it fails unless the comment is the line
 `tfbraid apply <commit> <digest>`, by a person on `.tfbraid/approvers.json` of the
 default branch (ADR 0011). It then takes `base`, `plan-workflow`, `self-approval`,
 and `github-token`, and gives `approver`, `commit`, and `digest`; given `head`,
-`digest`, and `actor`, it fails if they are not the same. `command: comment` with
+`digest`, and `actor`, it fails if they are not the same. A refusal of
+`command: approval`, in either form, gives the output `refusal` and neither
+`approver` nor `commit`: one word of the script for why, for a workflow or an
+agent that decides what to do next. A call to GitHub of the scripts that
+comment, approve, and merge is ended where it gets no answer: after 30 seconds,
+after 120 for a list with all of its pages or a download, and the pages of the
+files of a pull request, which are asked for one by one, after 60 together.
+`command: comment` with
 `approval-comment` shows that line. With a token for `plan`, `apply`, or `land` the job
 that ran tfbraid posts the comment itself, as before; tfbraid does not
 inherit the token, and with `comment: "false"` the step is given none. What
