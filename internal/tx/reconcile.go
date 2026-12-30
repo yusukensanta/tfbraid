@@ -660,12 +660,7 @@ func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresse
 	id := rep.Transaction.ID
 	switch rep.Transaction.Status {
 	case "PLANNED":
-		if len(rep.Writes) == 0 {
-			// The differences are gone since they were found: nothing is
-			// planned, and there is nothing to approve.
-			rep.Result, rep.Transaction = report.OK, nil
-			rep.Findings = slices.DeleteFunc(rep.Findings, func(f report.Finding) bool { return f.Code == "PLAN_CHANGED" })
-		}
+		nothingToApprove(&rep)
 	case string(registry.Committed), string(registry.Partial):
 		// The outputs are settled by the run, with all that it compared.
 		landed, err := Land(ctx, LandOptions{Dir: opt.Dir, Engine: opt.Engine, Coordinator: opt.Coordinator, TxID: id, SkipOutputs: true, Actor: opt.Actor, Now: opt.Now, Log: opt.Log})

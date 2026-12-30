@@ -272,3 +272,56 @@ func TestAReservationIsHeldAndCommittedInOneWay(t *testing.T) {
 		"reserveOrQueue": {"apply.go", "rollback.go"},
 	})
 }
+
+// The answer that a plan is not the approved one is made in approval.go, for
+// a plan (mayApply) and for a head that is no commit (unnamedCommit), and
+// taken back there for a repair that has nothing left to write
+// (nothingToApprove). Elsewhere it is only counted, where an attempt is
+// measured. Who made or dropped the finding in another place would not see
+// what is changed here.
+func TestTheAnswerToAnotherPlanIsInOnePlace(t *testing.T) {
+	want := map[string]int{"approval.go": 3, "attempt.go": 1}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(data), `"PLAN_CHANGED"`); n != want[file] {
+			t.Errorf("%s names the finding %d times, want %d", file, n, want[file])
+		}
+	}
+	wantCalls(t, map[string][]string{
+		"mayApply": {"apply.go", "rollback.go"}, "askAgain": {"approval.go"},
+		"nothingToApprove": {"reconcile.go"}, "unnamedCommit": {"approval.go", "plan.go"},
+	})
+}
+
+// A repair whose plan writes nothing has nothing to approve: the report of
+// its apply is that of a run with nothing to do. With a write, the question
+// stays as the apply asked it.
+func TestARepairWithNothingLeftAsksForNoApproval(t *testing.T) {
+	opt := ApplyOptions{PlanOptions: PlanOptions{Log: io.Discard}}
+	asked := func(writes ...report.Write) report.Report {
+		rep := report.Report{Result: report.OK, Writes: writes, Transaction: &report.Transaction{ID: "R", Kind: "repair", Status: "PLANNED"}}
+		rep.Findings = []report.Finding{{Code: "CONFIG_DRIFT"}}
+		if opt.mayApply(&rep, opt.measure(), &prepared{}, registry.Tx{Kind: "repair", PlanDigest: "sha256:this"}, "sha256:other", false) {
+			t.Fatal("a plan with another digest may be applied")
+		}
+		nothingToApprove(&rep)
+		return rep
+	}
+	if rep := asked(); rep.Result != report.OK || rep.Transaction != nil || len(rep.Findings) != 1 || rep.Findings[0].Code != "CONFIG_DRIFT" {
+		t.Errorf("nothing to write: %+v", rep)
+	}
+	if rep := asked(report.Write{Address: "t.a", Action: "update"}); rep.Result != report.Blocked || rep.Transaction == nil ||
+		len(rep.Findings) != 2 || rep.Findings[1].Code != "PLAN_CHANGED" {
+		t.Errorf("a write: %+v", rep)
+	}
+}
