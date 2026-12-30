@@ -21,8 +21,10 @@ import (
 
 var (
 	rootSchema      = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "terraform"}}}
-	terraformSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "backend", LabelNames: []string{"type"}}, {Type: "cloud"}}}
-	backendSchema   = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "bucket"}, {Name: "key"}, {Name: "path"}, {Name: "workspace_dir"},
+	terraformSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
+		{Type: "backend", LabelNames: []string{"type"}}, {Type: "cloud"}, {Type: "state_store", LabelNames: []string{"type"}},
+	}}
+	backendSchema = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "bucket"}, {Name: "key"}, {Name: "path"}, {Name: "workspace_dir"},
 		{Name: "region"}, {Name: "workspace_key_prefix"}, {Name: "endpoint"}, {Name: "endpoints"}}}
 )
 
@@ -92,7 +94,8 @@ func Derive(files map[string][]byte, dir, workspace string) (string, error) {
 
 // backendBlock finds the one backend block of a root module and its
 // arguments, or nil where it has none. It is an error if there is any doubt
-// which one counts.
+// which one counts, and if a cloud or state_store block says where the state
+// is: nothing is derived from those.
 func backendBlock(files map[string][]byte) (b *hcl.Block, attrs *hcl.BodyContent, err error) {
 	if len(files) == 0 {
 		return nil, nil, errors.New("the root module has no configuration at that commit")
@@ -125,8 +128,16 @@ func backendBlock(files map[string][]byte) (b *hcl.Block, attrs *hcl.BodyContent
 				return nil, nil, errtext.Errorf("%s: %s", errtext.Name(name), diags[0].Summary)
 			}
 			for _, b := range content.Blocks {
-				if b.Type == "cloud" {
+				switch b.Type {
+				case "cloud":
 					return nil, nil, errors.New("the root module has a cloud block")
+				case "state_store":
+					// The state is with a provider (pluggable state
+					// storage), and not in the directory: without this the
+					// module would count as one without a backend, and the
+					// coordinator as a file beside a state that is not there.
+					return nil, nil, errors.New("the root module has a state_store block, which keeps the state with a provider, " +
+						"and tfbraid cannot take the coordinator from it: name one, with -coordinator, TFBRAID_COORDINATOR, or coordinator in .tfbraid/config.yaml")
 				}
 				backends = append(backends, b)
 			}

@@ -7921,7 +7921,8 @@ Whatever is in doubt gives none, because a wrong guess is a coordinator that
 other jobs do not use, and then no change sees another: a `bucket` or `key` that
 is missing or not a literal string (partial configuration with
 `-backend-config`, or a variable in OpenTofu), another backend type, a `cloud`
-block, more than one backend block (an override file, or a `.tf` and a `.tofu`
+block, a `state_store` block (the state is with a provider, and a root module
+with one is not one without a backend), more than one backend block (an override file, or a `.tf` and a `.tofu`
 file), a configuration file that does not parse or is a link, a root module
 that the commit does not have, and a local backend whose state is not in the
 directory of the root module. With none, every

@@ -13,6 +13,12 @@ next action `recover` with its command. Before, each ended with an error and exi
 transaction is in the way of a plan or an apply, the next action of the conflict is
 `recover` for it, where it was `wait`.
 
+Upgrading from v0.5.0 or older, if a root module has a `state_store` block and no
+coordinator is named: no coordinator follows from it any more, and every command but
+plan ends with an error that says to name one. Before, tfbraid took such a module for
+one without a backend and used a log in its `.terraform` directory. No engine that
+tfbraid was tested with takes the block.
+
 Upgrading from v0.5.0 or older: `-wait` and `-lease` take days, as `-since` does
 (`-wait 1d`, `-lease 1d12h`), and refuse a time below zero, such as `-wait -5m`, which
 was taken as no wait before. Their help names the value `time`, not `duration`.

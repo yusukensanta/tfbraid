@@ -570,3 +570,37 @@ func TestReadingCommandsWithoutGit(t *testing.T) {
 		}
 	}
 }
+
+// A root module that keeps its state with a provider (a state_store block)
+// is not one without a backend: no coordinator follows from it, where a file
+// beside a local state did before. The command says so, names the ways to
+// give one, and makes no log in the directory. With a coordinator that is
+// named it goes on.
+func TestNoCoordinatorFollowsFromAStateStore(t *testing.T) {
+	plainEnvironment(t)
+	fakeEngines(t)
+	repo := gitRepository(t, `
+printf 'terraform {\n  state_store "aws_s3" {\n    provider "aws" {}\n    bucket = "b"\n  }\n}\n' > main.tf
+echo .terraform > .gitignore && git add -A && git commit -q -m base`)
+	for _, args := range [][]string{{"status", "-dir", repo}, {"export", "-dir", repo}, {"plan", "-dir", repo, "-base", "main"}} {
+		code, stdout, stderr := runCommand(t, args...)
+		if args[0] == "plan" {
+			// A plan goes on without a coordinator, and says why it has none.
+			if !strings.Contains(stderr, "None follows from the backend: the root module has a state_store block") {
+				t.Errorf("%v: %s", args, stderr)
+			}
+		} else if code != exitError || stdout != "" || !strings.Contains(stderr, "-coordinator is required") ||
+			!strings.Contains(stderr, "None follows from the backend: the root module has a state_store block, which keeps the state with a provider, "+
+				"and tfbraid cannot take the coordinator from it: name one, with -coordinator, TFBRAID_COORDINATOR, or coordinator in .tfbraid/config.yaml") {
+			t.Errorf("%v: exit code %d\n%s%s", args, code, stdout, stderr)
+		}
+		if exists(filepath.Join(repo, ".terraform")) {
+			t.Errorf("%v made a log beside a state that is not there", args)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "log.db")
+	if code, _, stderr := runCommand(t, "status", "-dir", repo, "-coordinator", "sqlite:"+path); code != exitError ||
+		strings.Contains(stderr, "state_store") || !strings.Contains(stderr, "nothing was ever recorded") {
+		t.Errorf("with a coordinator: exit code %d\n%s", code, stderr)
+	}
+}

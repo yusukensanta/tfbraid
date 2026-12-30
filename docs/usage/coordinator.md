@@ -27,7 +27,8 @@ of the root module on the base branch:
 | anything else | none: set `coordinator` |
 
 "Anything else" includes a bucket or key that comes from `-backend-config` or a
-variable, a `local` backend with a `path`, and a root module that the base
+variable, a `local` backend with a `path`, a `cloud` block, a `state_store` block,
+which keeps the state with a provider, and a root module that the base
 branch does not have yet. Every command but plan then stops and says so; plan goes on without a forecast. The S3 coordinator is opened with the region
 and credentials of the environment, not with those of the backend block.
 
