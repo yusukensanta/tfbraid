@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // A call to GitHub that never ends must not hold a job for the hours that
@@ -467,19 +469,75 @@ exec "REAL" "$@"
 	}
 }
 
-// stoppedBy runs the script, waits until a call to GitHub hangs, and sends the
-// signal to the script alone, as a runner does that ends a step. It returns
-// what the script printed and how it ended.
-func (a *action) stoppedBy(sig syscall.Signal) (string, int) {
+// stepOf returns what action.yml has the runner run for the step with the ID.
+func stepOf(t *testing.T, id string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var action struct {
+		Runs struct {
+			Steps []struct{ ID, Shell, Run string }
+		}
+	}
+	if err := yaml.Unmarshal(data, &action); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range action.Runs.Steps {
+		if step.ID == id {
+			if step.Shell != "bash" || step.Run == "" {
+				t.Fatalf("the step %s of action.yml: shell %q, run %q", id, step.Shell, step.Run)
+			}
+			return step.Run
+		}
+	}
+	t.Fatalf("action.yml has no step %s", id)
+	return ""
+}
+
+// asTheRunner returns the command that a runner starts for the step of
+// action.yml with the ID: what the step has under run, in a file, given to
+// bash as GitHub documents it for shell: bash. The scripts are those of the
+// test. So a signal to the process of that command reaches what the runner
+// would reach.
+func (a *action) asTheRunner(id string) *exec.Cmd {
 	a.t.Helper()
 	script, err := filepath.Abs(a.script)
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	cmd := exec.Command("bash", script)
+	// The scripts of the test, where the step looks for those of the action.
+	path := filepath.Join(a.fake, "action-path")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		a.t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(script), filepath.Join(path, "action")); err != nil {
+		a.t.Fatal(err)
+	}
+	run := stepOf(a.t, id)
+	if !strings.Contains(run, `"$GITHUB_ACTION_PATH/action/`+filepath.Base(script)+`"`) {
+		a.t.Fatalf("the step %s of action.yml does not run %s: %q", id, filepath.Base(script), run)
+	}
+	step := filepath.Join(a.fake, "step.sh")
+	if err := os.WriteFile(step, []byte(run+"\n"), 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-e", "-o", "pipefail", step)
 	for name, value := range a.env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
+	cmd.Env = append(cmd.Env, "GITHUB_ACTION_PATH="+path)
+	return cmd
+}
+
+// stoppedBy runs the script as the step of action.yml does, waits until a call
+// to GitHub hangs, and sends the signal to the process of the step alone, as a
+// runner does that ends a step. It returns what the script printed and how it
+// ended.
+func (a *action) stoppedBy(sig syscall.Signal) (string, int) {
+	a.t.Helper()
+	cmd := a.asTheRunner("approval")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	// Should the program that hangs keep the output, the test does not wait for it.
@@ -497,7 +555,7 @@ func (a *action) stoppedBy(sig syscall.Signal) (string, int) {
 	if err := cmd.Process.Signal(sig); err != nil {
 		a.t.Fatal(err)
 	}
-	err = cmd.Wait()
+	err := cmd.Wait()
 	exit, ok := err.(*exec.ExitError)
 	if !ok {
 		a.t.Fatalf("the script ended with %v:\n%s", err, out.String())
@@ -537,6 +595,43 @@ func TestApprovalThatIsStoppedSaysSoAndLeavesNothing(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// The runner ends a step by a signal to the process that it started for the
+// step. That process is the script itself, in every step that runs one: a
+// shell between them would end, or wait, and the script would not be told.
+func TestActionRunsEachScriptAsTheProcessOfItsStep(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var action struct {
+		Runs struct {
+			Steps []struct{ ID, Run string }
+		}
+	}
+	if err := yaml.Unmarshal(data, &action); err != nil {
+		t.Fatal(err)
+	}
+	scripts := map[string]bool{}
+	for _, step := range action.Runs.Steps {
+		if !strings.Contains(step.Run, "/action/") {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(step.Run, `exec "$GITHUB_ACTION_PATH/action/`), `.sh"`)
+		if step.Run != `exec "$GITHUB_ACTION_PATH/action/`+name+`.sh"` || strings.ContainsAny(name, "/\n \"") {
+			t.Errorf("the step %s runs %q: a script is the one command of its step, behind exec", step.ID, step.Run)
+		}
+		if _, err := os.Stat(name + ".sh"); err != nil {
+			t.Errorf("the step %s runs a script that is not there: %v", step.ID, err)
+		}
+		scripts[name] = true
+	}
+	for _, name := range []string{"inputs", "install", "run", "comment", "approval", "merge"} {
+		if !scripts[name] {
+			t.Errorf("no step of action.yml runs %s.sh", name)
 		}
 	}
 }

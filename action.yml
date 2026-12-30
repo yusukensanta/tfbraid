@@ -328,6 +328,10 @@ outputs:
 runs:
   using: composite
   steps:
+    # A step that runs a script of the action is that script (exec), and not a
+    # shell that waits for it: the runner ends a step by a signal to the process
+    # of the step, and a script that has something to do then has to get it.
+    #
     # Before everything else, for every command: an input that the command does
     # not take ends the run here, or gives a warning (action/inputs.txt). The
     # step has every input that some command does not use, and so no token.
@@ -367,7 +371,7 @@ runs:
         INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
         INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
         INPUT_APPROVAL_COMMENT: ${{ inputs.approval-comment }}
-      run: '"$GITHUB_ACTION_PATH/action/inputs.sh"'
+      run: 'exec "$GITHUB_ACTION_PATH/action/inputs.sh"'
     # What is trusted is the commit that the workflow pins. If it is the commit of
     # a release, action/install.sh downloads the binary and proves that it was
     # built from that commit; otherwise it is built here. A second use in the
@@ -392,7 +396,7 @@ runs:
         # code of a pull request does, and nothing of it stays: without a
         # token of the user it takes the token that the job has anyway.
         GH_TOKEN: ${{ inputs.github-token || github.token }}
-      run: '"$GITHUB_ACTION_PATH/action/install.sh"'
+      run: 'exec "$GITHUB_ACTION_PATH/action/install.sh"'
     # Only for a build: it replaces the Go version of the job.
     - if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -453,7 +457,7 @@ runs:
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      run: '"$GITHUB_ACTION_PATH/action/run.sh"'
+      run: 'exec "$GITHUB_ACTION_PATH/action/run.sh"'
     # The report of another job, posted by a job that runs no code of the pull
     # request. Nothing is installed for it: the script needs jq and gh.
     - id: comment
@@ -472,7 +476,7 @@ runs:
         INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
         INPUT_APPROVAL_COMMENT: ${{ inputs.approval-comment }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
-      run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
+      run: 'exec "$GITHUB_ACTION_PATH/action/comment.sh"'
     # Whether a person approved this run, or the comment that started it
     # approves a plan, asked before anything of the pull
     # request is checked out. If it fails, the next steps do not run.
@@ -489,7 +493,7 @@ runs:
         INPUT_ACTOR: ${{ inputs.actor }}
         INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
-      run: '"$GITHUB_ACTION_PATH/action/approval.sh"'
+      run: 'exec "$GITHUB_ACTION_PATH/action/approval.sh"'
     # The merge of what was applied, by a job that runs no code of the pull
     # request. Nothing is installed for it, either.
     - id: merge
@@ -503,4 +507,4 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
-      run: '"$GITHUB_ACTION_PATH/action/merge.sh"'
+      run: 'exec "$GITHUB_ACTION_PATH/action/merge.sh"'
