@@ -234,3 +234,30 @@ git replace "$(git rev-parse main^{tree})" "$(git rev-parse other^{tree})"
 		t.Errorf("the settings of the base commit: %+v, %v", file, err)
 	}
 }
+
+// TestBackendOfADirectoryNamedLikeAPattern: the backend block is read from
+// the root module, also where its name is a pattern for git that means
+// another directory.
+func TestBackendOfADirectoryNamedLikeAPattern(t *testing.T) {
+	ctx := context.Background()
+	repo := repository(t, `
+mkdir -p ':(top)x' x 'a*' ab
+printf '`+s3Backend+`' of-the-pattern > ':(top)x/main.tf'
+printf '`+s3Backend+`' of-another > x/main.tf
+printf '`+s3Backend+`' of-the-glob > 'a*/main.tf'
+printf '`+s3Backend+`' of-another > ab/main.tf
+git add -A && git commit -q -m base
+`)
+	for dir, want := range map[string]string{
+		":(top)x": "s3://of-the-pattern/tfbraid/v1/prod/terraform",
+		"a*":      "s3://of-the-glob/tfbraid/v1/prod/terraform",
+	} {
+		_, commit, err := Load(ctx, filepath.Join(repo, dir), "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err != nil || got != want {
+			t.Errorf("%s: Coordinator = %q, %v, want %q", dir, got, err, want)
+		}
+	}
+}

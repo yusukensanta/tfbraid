@@ -78,7 +78,7 @@ func CheckDataDir(ctx context.Context, dir string) error {
 	if prefix := at.prefix(); prefix != "" {
 		args = append(args, "--", prefix)
 	}
-	out, err := git(ctx, dir, args...)
+	out, err := gitWith(ctx, dir, literalPaths, args...)
 	if err != nil {
 		return err
 	}

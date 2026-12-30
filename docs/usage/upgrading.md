@@ -9,7 +9,9 @@ by version.
 Upgrading from v0.5.0 or older, if a commit of the repository has an entry `.terraform`
 in a root module: every command that derives the coordinator from the backend now ends
 with an error in a checkout of that commit, as plan and apply refuse such a commit.
-Take the entry out, or name the coordinator. See
+`plan` and `apply` end there with that error and exit code 1, before a report is made:
+before, they gave the `UNSUPPORTED` report with exit code 5. With a coordinator that is
+named, they give that report as before. Take the entry out, or name the coordinator. See
 [Workspaces](coordinator.md#workspaces-and-one-coordinator-for-each-state).
 
 Upgrading from v0.5.0 or older, if a job uses the action more than once: pin every use

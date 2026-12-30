@@ -92,7 +92,7 @@ func (c *Commit) files(ctx context.Context, at string, want func(name string) bo
 	if at != "" {
 		args = append(args, "--", at)
 	}
-	out, err := git(ctx, c.dir, args...)
+	out, err := gitWith(ctx, c.dir, literalPaths, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +120,19 @@ func (c *Commit) files(ctx context.Context, at string, want func(name string) bo
 
 // git runs a git command in dir and returns what it prints.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitWith(ctx, dir, nil, args...)
+}
+
+// literalPaths makes git take every path after "--" as the name that it is,
+// for a call that passes a directory of the user: a name such as ":(top)x" or
+// "a*" is else read as a pattern, and with it another path.
+var literalPaths = []string{"GIT_LITERAL_PATHSPECS=1"}
+
+// gitWith is git with more variables in the environment of this one call.
+func gitWith(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := GitCommand(ctx, dir, args...)
 	cmd.Env = append(cmd.Env, "LC_ALL=C") // the message below is matched
+	cmd.Env = append(cmd.Env, env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

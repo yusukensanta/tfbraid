@@ -232,8 +232,11 @@ checkout. The directory `.terraform` belongs to the job and not to a commit: whe
 commit that is checked out has an entry of that name in the root module, a file, a
 directory, or a link, every command that derives the coordinator ends with an error
 that names it, before it reads the workspace or opens a coordinator, also where
-`TF_WORKSPACE` is set. Take the entry out of the repository (plan and apply refuse a
-commit that has it in any case), or name the coordinator.
+`TF_WORKSPACE` is set. The rule looks at the commit that is checked out: a `.terraform`
+that is only staged counts as a directory of the job. `plan` and `apply` end with this
+error and exit code 1, before a report is made. With a coordinator that is named, they
+give the `UNSUPPORTED` report with exit code 5 for such a commit, as before. Take the
+entry out of the repository, or name the coordinator.
 
 A coordinator that you name, with `-coordinator`, `TFBRAID_COORDINATOR`, or
 `coordinator` in the file of [the settings](settings.md), is used as it is, whichever workspace is

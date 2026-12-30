@@ -133,6 +133,11 @@ func TestCheckDataDir(t *testing.T) {
 		{"in a root module below the top", "mkdir -p a/b/.terraform && echo stage > a/b/.terraform/environment", "", "a/b", `"a/b/.terraform" ` + refusal},
 		{"in another root module", "mkdir -p a/.terraform b && echo stage > a/.terraform/environment && echo x > b/main.tf", "", "b", ""},
 		{"at the top, for a root module below it", selected + " && mkdir a && echo x > a/main.tf", "", "a", ""},
+		// The path of the root module is taken as the name that it is.
+		{"a directory named like a pattern from the top", "mkdir -p ':(top)x/.terraform' x && echo stage > ':(top)x/.terraform/environment' && echo x > x/main.tf", "", ":(top)x", `":(top)x/.terraform" ` + refusal},
+		{"beside a directory named like a pattern from the top", "mkdir -p ':(top)x' x/.terraform && echo x > ':(top)x/main.tf' && echo stage > x/.terraform/environment", "", ":(top)x", ""},
+		{"a directory named like a glob", "mkdir -p 'a*/.terraform' ab && echo stage > 'a*/.terraform/environment' && echo x > ab/main.tf", "", "a*", `"a*/.terraform" ` + refusal},
+		{"beside a directory named like a glob", "mkdir -p 'a*' ab/.terraform && echo x > 'a*/main.tf' && echo stage > ab/.terraform/environment", "", "a*", ""},
 		{"a name that only begins so", "echo x > .terraform.lock.hcl", "", ".", ""},
 	}
 	for _, tt := range tests {

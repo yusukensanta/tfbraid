@@ -40,7 +40,7 @@ the branch, and the settings are read from it as the clone has it. Where the clo
 has none, the step fails before tfbraid is started. In a clone with
 `fetch-depth: 1` the fetch brings the history of the base branch along.
 
-That is for a run on `pull_request` or `pull_request_target`, the only events for which
+That is for a run on `pull_request`, the only event that the action runs on for which
 GitHub sets `GITHUB_BASE_REF`. In a run for another event that checks the change out,
 tfbraid reads these settings from what is checked out, as before: a run for
 `merge_group`, a run for `issue_comment` that checks out the head of the pull request,
