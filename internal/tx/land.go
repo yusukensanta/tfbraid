@@ -143,13 +143,26 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		return rep, nil
 	}
 	// Landed by its pull request, the transaction was chosen for the caller.
-	// One of the same pull request whose apply was cut off was passed over:
-	// it is another transaction, which holds what it reserved whatever lands
-	// here, so it does not stop this landing. But nobody asked for it by
-	// name, and a landing that says nothing of it would leave it to be
-	// found by whoever it blocks next.
+	// One of the same pull request whose apply was cut off was passed over.
+	// It is another transaction, and it does not stop this landing: the one
+	// that lands holds nothing that the other needs released, and the other
+	// keeps what it holds whatever lands here (passedOver). But nobody asked
+	// for it by name, and a landing that says nothing of it would leave it
+	// to be found by whoever it blocks next. So the landing is done and does
+	// not end ok: an apply of the pull request is cut off (attention).
+	var cut []report.Finding
 	if opt.TxID == "" {
-		rep.Findings = append(rep.Findings, passedOver(expired, tx)...)
+		cut = passedOver(expired, tx)
+		rep.Findings = append(rep.Findings, cut...)
+	}
+	// attention is for a landing that is done, or was done before: it ends
+	// needs_attention (exit code 4) while a transaction of the pull request
+	// is passed over. One that is refused or fails ends as that, and does
+	// not come here.
+	attention := func() {
+		if len(cut) > 0 {
+			rep.Result = report.NeedsAttention
+		}
 	}
 	switch tx.Status {
 	case registry.Landed:
@@ -157,6 +170,8 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		refused, err := opt.correct(ctx, &rep, reg, tx)
 		if refused {
 			rep.Result = report.Blocked
+		} else if err == nil {
+			attention()
 		}
 		return rep, err
 	case registry.Committed, registry.Partial:
@@ -224,17 +239,33 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		return rep, err
 	}
 	rep.Transaction.Status = string(registry.Landed)
+	attention()
 	return rep, nil
 }
 
-// passedOver returns the notes of a landing by pull request for the other
+// passedOver returns the findings of a landing by pull request for the other
 // transactions of that pull request that are QUARANTINED, the newest first.
-// They do not block: such a transaction is not a later attempt of the one
-// that lands, since a retry keeps the ID of its transaction, and the
-// registry gave both a reservation, so neither holds what the other holds.
-// The landing releases the footprint of its own transaction only, and the
-// commit that it records says nothing of the other, which stays QUARANTINED
-// with its footprint until recover (DESIGN.md 13.2, "Leases", and 13.7).
+//
+// Transactions of one pull request block each other like any two: a
+// reservation leaves out only the transaction that it continues. So the one
+// that lands and a QUARANTINED one are side by side in two cases. The first
+// landed before, as with "land -unmerged" to let a later commit of the pull
+// request be applied: it holds nothing any more, and the apply of the later
+// commit, which was cut off, can hold the same resources. Or the two hold
+// different resources, where the later apply wrote nothing that the first
+// holds. After the merge the landing by pull request finds the first one,
+// as the newest that can land or has landed: it lands it, or only moves its
+// record to the commit of the merge.
+//
+// Either way the landing touches nothing of the QUARANTINED one. It
+// releases the footprint of its own transaction, or nothing, and the commit
+// that it records says nothing of the other, which stays QUARANTINED with
+// all that it holds until recover (DESIGN.md 13.2, "Leases", and 13.7). So
+// refusing the landing would protect nothing. But the pull request is not
+// done: the finding blocks in the sense of the result, needs_attention,
+// and the landing itself went through. It comes again with every landing of
+// the pull request until the transaction is recovered and lands, or is
+// released: a recover that cannot settle it leaves it QUARANTINED.
 func passedOver(reg registry.Registry, landing registry.Tx) []report.Finding {
 	var cut []registry.Tx
 	for _, tx := range reg.Txs {
@@ -246,12 +277,14 @@ func passedOver(reg registry.Registry, landing registry.Tx) []report.Finding {
 	var out []report.Finding
 	for _, tx := range cut {
 		out = append(out, report.Finding{
-			Code:          "IN_DOUBT",
+			Code: "IN_DOUBT", Blocking: true,
 			ConflictsWith: []report.TxRef{{Tx: tx.ID, Status: string(registry.Quarantined), PRRef: tx.PRRef}},
 			NextActions:   []report.Action{{Action: "recover", Command: recoverCommand(tx.ID)}},
-			Message: fmt.Sprintf("Transaction %s of the same pull request is QUARANTINED: its apply was cut off, and nobody knows yet what it changed. "+
-				"This landing is of transaction %s and does not touch it: it keeps what it holds, and is in the way of every change of those resources. "+
-				"\"tfbraid recover %s\" finds out what it did and brings the state up to date; then land it as well.", tx.ID, landing.ID, tx.ID),
+			Message: fmt.Sprintf("Transaction %s of the same pull request is QUARANTINED: an apply of the pull request was cut off, and nobody knows yet what it changed. "+
+				"This landing is of transaction %s, and it is done. It does not touch transaction %s, which keeps what it holds, and is in the way of every change of those resources. "+
+				"\"tfbraid recover %s\" finds out what it did and brings the state up to date; then land it as well, by running this command again. "+
+				"Until the transaction is recovered and has landed, or is released with \"tfbraid recover -release %s\", "+
+				"every landing of this pull request ends like this one, with the result needs_attention.", tx.ID, landing.ID, tx.ID, tx.ID, tx.ID),
 		})
 	}
 	return out

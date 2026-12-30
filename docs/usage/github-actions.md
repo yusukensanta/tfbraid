@@ -1585,6 +1585,10 @@ step loop over the commits of the push. A pull request that was merged
 without an apply has no transaction, and its landing fails saying so. One
 whose apply did not finish, or that was merged with other content than was
 applied, is refused: see [a landing that is refused](troubleshooting.md#a-landing-that-is-refused).
+A landing that is done while another transaction of the pull request is
+QUARANTINED ends with exit code 4 and `IN_DOUBT`, and the step fails, whatever
+`fail-on-blocked` says: the apply of a later commit was cut off, and the
+summary names the transaction to recover. Run the job again after that.
 `tfbraid status` shows what is applied and not landed.
 
 The report is in the summary of the run. To have it on the pull request as

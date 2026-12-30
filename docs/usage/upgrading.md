@@ -10,8 +10,12 @@ Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transac
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
 next action `recover` with its command. Before, each ended with an error and exit code
 1, and `land -pr` said that the pull request had no transaction. Where `land -pr` lands
-one transaction of the pull request and another one is QUARANTINED, the report has the
-note `IN_DOUBT` for that one, which does not block; before, nothing named it. And where
+one transaction of the pull request, or finds that it has landed, and another one is
+QUARANTINED, the landing is done and ends `needs_attention`, with exit code 4 and the
+finding `IN_DOUBT` for that one, with `recover`; before, it ended with exit code 0 and
+nothing named it. That is so after `land -unmerged` let a later commit be applied and
+that apply was cut off. A job that lands on the merge fails then, until the transaction
+is recovered and has landed, or was released. And where
 a QUARANTINED transaction is in the way of a plan or an apply, the next action of the
 conflict is `recover` for it, where it was `wait`, and a `wait` for it follows: recover
 leaves the transaction COMMITTED or PARTIAL, and it holds its resources until it has

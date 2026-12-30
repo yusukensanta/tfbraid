@@ -1493,16 +1493,28 @@ people, and the message says so. Where a person has to decide as well
 (`ask_human`, as for a COMMITTED transaction of the pull request that asks),
 `recover` still comes first.
 
-A landing by pull request (`land -pr`) that finds a transaction which can land
-and another one of the pull request that is QUARANTINED lands the first, and
-names the other in a note: `IN_DOUBT`, not blocking, with `recover` and its
-command. The two are transactions of their own, and not attempts of one: a
-retry keeps the ID of its transaction, and the registry gave each a
-reservation, so neither holds what the other holds. The landing releases the
-footprint of its own transaction only, and the commit that it records says
-nothing of the other, which keeps its footprint until recover. So refusing the
-landing would protect nothing, and would keep resources reserved that are
-done. A landing by ID has no such note.
+A landing by pull request (`land -pr`) can find a transaction of the pull
+request that can land, or has landed, and another one that is QUARANTINED.
+Transactions of one pull request block each other like any two, since a
+reservation leaves out only the transaction that it continues. So the two
+are side by side in two cases. The first has landed before, as with `land
+-unmerged` so that a later commit of the pull request could be applied (13.11):
+it holds nothing, and the apply of the later commit, which was cut off, can
+hold the same resources. Or they hold different resources, where the later
+apply wrote nothing that the first holds. After the merge the landing takes
+the first, as the newest that can land or has landed: it lands it, or only
+moves its record to the commit of the merge. It names the other in a finding
+`IN_DOUBT`, with `recover` and its command, and the result is
+`needs_attention` (exit code 4): the landing is done, and a job that lands
+must not be green while an apply of the pull request is cut off. Refusing the
+landing would protect nothing. It releases the footprint of its own
+transaction or nothing, the commit that it records says nothing of the other,
+and the other keeps all that it holds until recover. A recover that cannot
+settle it leaves it QUARANTINED, for a person (13.7); so every landing of the
+pull request answers the same until that transaction is recovered and has
+landed, or was released. A landing that is refused for a reason of its own
+ends `blocked` and names the other as well. A landing by ID says nothing of a
+transaction that it was not asked for.
 
 **Forgetting.** Every command reads the registry as a whole, and every
 reservation, change of status, and landing writes it as a whole. So it must not
@@ -7476,7 +7488,9 @@ recorded one is checked out, or because a file of Git LFS is only a pointer in
 the work tree; `reconcile` has that second note, too. `land` also has
 `PARTIAL_APPLY`, blocking for a PARTIAL transaction, and as a note with
 `-unfinished`. A report can have both, so that one run says all that is in the
-way.
+way. A landing by pull request that is done beside a QUARANTINED transaction
+of the pull request has `IN_DOUBT` for that one and the result
+`needs_attention` (13.2, "Leases").
 
 A conflict with a COMMITTED transaction of the same pull request has the next
 action `ask_human` in place of `wait`. An earlier commit of the pull request
