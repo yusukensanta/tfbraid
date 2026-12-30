@@ -20,8 +20,8 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 | [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates in v0.2.0, strict mode in v0.3.0 |
 | [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
 | [v0.5.0](#v050-workflow-and-configuration) | configure by file, approve in the pull request, merge and land in the same run; start faster | the config file is in v0.1.0, the faster start of the action in v0.2.0, the approval and the merge in v0.5.0 |
-| [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | the coordinators in GCS and Azure Blob are in v0.5.0; much of what the check of the whole repository found is built and in no release yet; the policies for GCP and Azure, the Postgres coordinator, and the commit against their backends are planned |
-| [v0.7.0](#v070-observation) | observe what plans read and refuse writes to what others hold | planned |
+| [v0.6.0](#v060-one-answer-everywhere-and-more-of-the-action) | keep the coordinator in GCS or Azure Blob; recover, roll back, and land a rollback from the action; get the same answer from every command, with a next action for every finding that blocks | the coordinators in GCS and Azure Blob are in v0.5.0; the rest is built for v0.6.0, but for the merge after an approval by a comment, which is still to come |
+| [v0.7.0](#v070-more-clouds-and-observation) | use rules for GCP and Azure and a coordinator in Postgres; get a finding where a command ends with a plain error today; observe what plans read and refuse writes to what others hold | planned |
 | [v1.0.0](#v100-stable) | upgrade without changes to workflows, reports, or the coordinator | planned |
 
 ## v0.1.0: First release
@@ -203,11 +203,27 @@ Less to set up and less to wait for in CI.
 - [x] Checkouts: apply the filters of git and fetch Git LFS files ([#61](https://github.com/yusukensanta/tfbraid/issues/61))
 - [x] Action: take the engine from the config file ([#63](https://github.com/yusukensanta/tfbraid/issues/63))
 
-## v0.6.0: More clouds and coordinators
+## v0.6.0: One answer everywhere, and more of the action
+
+What a check of the whole repository found is corrected: where two parts
+answered one thing in two ways, they answer alike now. The action recovers and
+rolls back. The coordinators in GCS and Azure Blob came with v0.5.0.
 
 - [x] GCS coordinator, tried with emulators only ([#35](https://github.com/yusukensanta/tfbraid/issues/35))
 - [x] Azure Blob coordinator, tried with an emulator only ([#37](https://github.com/yusukensanta/tfbraid/issues/37))
-- [ ] What the check of the whole repository found and what can wait ([#217](https://github.com/yusukensanta/tfbraid/issues/217))
+- [x] What the check of the whole repository found and what can wait ([#217](https://github.com/yusukensanta/tfbraid/issues/217)).
+      Built: a transaction that is QUARANTINED is answered alike by apply,
+      rollback, and land (`blocked`, `IN_DOUBT`, next action `recover`), and a
+      landing by pull request beside one ends `needs_attention`; every finding
+      that blocks has a next action, `ask_human` for `UNSUPPORTED`; `-wait` and
+      `-lease` take days; `export` has `whole_state`; no coordinator is derived
+      for a `state_store` block, or in a checkout that tracks `.terraform`;
+      `reconcile -apply` keeps the state where `keep_state` says, and has no
+      `-wait`, by decision; a job for a pull request reads its settings from
+      the base of the pull request in every command; only a person switches
+      strict mode off, and a bot that starts a workflow is recorded as an
+      agent; in the action, every call to GitHub has a time limit, a comment
+      that is too long is cut, and a refused approval has the output `refusal`
 - [x] Settings of AWS that the change brings refused without `-isolate` as well ([#232](https://github.com/yusukensanta/tfbraid/issues/232))
 - [x] The same options in every command: `land -actor`, `export -json`, both forms of `base` ([#220](https://github.com/yusukensanta/tfbraid/issues/220))
 - [x] `recover`, then `rollback`, from the action ([#221](https://github.com/yusukensanta/tfbraid/issues/221)).
@@ -224,7 +240,6 @@ Less to set up and less to wait for in CI.
       to the base branch, with a pull request, before the rollback lands
 - [x] A warning for an input that a command of the action does not use ([#222](https://github.com/yusukensanta/tfbraid/issues/222))
 - [ ] Merge and land after an approval by a comment ([#223](https://github.com/yusukensanta/tfbraid/issues/223))
-- [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
 - [x] Differences from outside counted in `export` ([#225](https://github.com/yusukensanta/tfbraid/issues/225))
 - [x] One path for what apply and rollback both do ([#226](https://github.com/yusukensanta/tfbraid/issues/226)).
       Built: one path for the checkout, the approval, the reservation, and
@@ -236,16 +251,25 @@ Less to set up and less to wait for in CI.
 - [x] One version of Go for binaries, image, and tests ([#228](https://github.com/yusukensanta/tfbraid/issues/228))
 - [x] docs/usage.md split into pages ([#229](https://github.com/yusukensanta/tfbraid/issues/229))
 - [x] The workflows of trials that ended removed ([#230](https://github.com/yusukensanta/tfbraid/issues/230))
+
+## v0.7.0: More clouds, and observation
+
+Rules and coordinators for what is not AWS, findings where a command ends with
+a plain error today, and, optional, for those who want a second net below
+prediction: a proxy in the job that sees the provider's calls.
+
 - [ ] Postgres coordinator ([#39](https://github.com/yusukensanta/tfbraid/issues/39))
 - [ ] Policy for GCP core types ([#41](https://github.com/yusukensanta/tfbraid/issues/41))
 - [ ] Policy for Azure core types ([#43](https://github.com/yusukensanta/tfbraid/issues/43))
 - [ ] The commit against GCS and azurerm state backends ([#46](https://github.com/yusukensanta/tfbraid/issues/46))
-
-## v0.7.0: Observation
-
-Optional, for those who want a second net below prediction: a proxy in the job
-that sees the provider's calls.
-
+- [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
+- [ ] Refusals that are plain errors today as findings with next actions ([#255](https://github.com/yusukensanta/tfbraid/issues/255))
+- [ ] A report and outputs from the scripts of the action when they refuse ([#256](https://github.com/yusukensanta/tfbraid/issues/256))
+- [ ] An apply without an approval plans and answers `blocked` with the digest ([#257](https://github.com/yusukensanta/tfbraid/issues/257))
+- [ ] The resource types without a rule, named in the report of a plan ([#258](https://github.com/yusukensanta/tfbraid/issues/258))
+- [ ] `land -checked` tells whether a change that was rolled back was merged since, also after a squash with the branch deleted ([#261](https://github.com/yusukensanta/tfbraid/issues/261))
+- [ ] `apply -wait` does not queue behind a transaction that only recover can move ([#264](https://github.com/yusukensanta/tfbraid/issues/264))
+- [ ] The tests of the action in less than nine minutes ([#267](https://github.com/yusukensanta/tfbraid/issues/267))
 - [ ] Proxy: record what a plan reads ([#47](https://github.com/yusukensanta/tfbraid/issues/47))
 - [ ] Proxy: refuse writes to what others hold ([#48](https://github.com/yusukensanta/tfbraid/issues/48))
 - [ ] OpenTelemetry traces ([#49](https://github.com/yusukensanta/tfbraid/issues/49))
@@ -264,6 +288,8 @@ in, and the formats are frozen.
       ([#216](https://github.com/yusukensanta/tfbraid/issues/216))
 - [ ] The example workflows that no trial covers
       ([#212](https://github.com/yusukensanta/tfbraid/issues/212))
+- [ ] One way to name the transaction and the pull request in every command
+      ([#259](https://github.com/yusukensanta/tfbraid/issues/259))
 - [ ] OpenTofu state encryption ([#25](https://github.com/yusukensanta/tfbraid/issues/25))
 - [ ] HCP Terraform as a store for the state alone: refused until somebody asks for it;
       say so in the message and in docs/usage.md ([#26](https://github.com/yusukensanta/tfbraid/issues/26))
