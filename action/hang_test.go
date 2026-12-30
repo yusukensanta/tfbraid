@@ -735,6 +735,9 @@ func TestRunThatIsCancelledWhileTfbraidRunsGoesOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := a.asTheRunner("run")
+	// Not in the checkout of these tests, which is a shallow one in a job
+	// for a pull request.
+	cmd.Dir = a.clone
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.WaitDelay = 5 * time.Second
