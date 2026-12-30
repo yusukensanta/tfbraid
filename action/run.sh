@@ -690,9 +690,13 @@ if matches "$transaction" '^[0-9A-HJKMNP-TV-Z]{26}$'; then
 fi
 # What a recover found, and what a rollback says of its plan or of what it
 # did: the codes of the findings, which are words of tfbraid. The landing of
-# one transaction has them, too: NOT_MERGED beside a landing that was refused
-# is for a base branch that lacks the commit, and for a clone that cannot
-# tell, and the report says which.
+# one transaction has them, too. NOT_MERGED beside a landing that was refused
+# (exit code 3, result blocked) is for a base branch that lacks the commit,
+# for a clone that cannot tell, and for a rollback whose change was merged
+# since. Beside a landing that went through (exit code 0, result ok,
+# transaction LANDED) it is the note of a rollback of a change that was not
+# merged, for which the clone could not tell whether the base branch got that
+# change since. The report says which.
 if [ "$cmd" = recover ] || [ "$cmd" = rollback ] || [ -n "$land_tx" ]; then
   codes=$(jq -r '[.findings[]? | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
   if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then said="$said, findings $codes"; fi

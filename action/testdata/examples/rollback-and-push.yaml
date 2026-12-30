@@ -107,6 +107,10 @@ jobs:
                 [[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "the job apply gave no whole ID of a commit"
                 [[ $TX =~ ^[0-9A-Za-z]{1,40}$ ]] || refuse "tx is not the ID of a transaction"
                 [ -f "$BUNDLE" ] && [ ! -L "$BUNDLE" ] || refuse "the artifact has no bundle"
+                # The token is given to git for this address alone, below. With no
+                # address git would give it to every host, so only the address of a
+                # server is taken, as GitHub sets it.
+                [[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || refuse "GITHUB_SERVER_URL is not the address of a server, as https://github.com"
                 format=sha1
                 [ "${#COMMIT}" = 40 ] || format=sha256
                 # A repository of this job, with nothing checked out, and the base

@@ -2068,6 +2068,10 @@ repository: it checks the bundle against origin and pushes the one commit.
           [[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "the job apply gave no whole ID of a commit"
           [[ $TX =~ ^[0-9A-Za-z]{1,40}$ ]] || refuse "tx is not the ID of a transaction"
           [ -f "$BUNDLE" ] && [ ! -L "$BUNDLE" ] || refuse "the artifact has no bundle"
+          # The token is given to git for this address alone, below. With no
+          # address git would give it to every host, so only the address of a
+          # server is taken, as GitHub sets it.
+          [[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || refuse "GITHUB_SERVER_URL is not the address of a server, as https://github.com"
           format=sha1
           [ "${#COMMIT}" = 40 ] || format=sha256
           # A repository of this job, with nothing checked out, and the base
@@ -2231,6 +2235,23 @@ When to land depends on where the change was:
   the last line of the log of the step names the code. What protects is the
   order: close the pull request, then land. [`tfbraid reconcile`](#reconcile)
   finds what got through.
+
+  **A landing by the book has that note every time.** The pull request is
+  closed and its branch deleted, and the clone of the job has the base
+  branch and no commit of the change. So tfbraid cannot look for the change
+  in the base branch, lands, and says "this clone does not have the commits
+  of that change". The step ends well, and the last line of its log is:
+
+  ```
+  tfbraid land: ended with exit code 0, result ok, transaction 01KD4N7C3W5X8Y0Z2A4B6D8F9G LANDED, findings NOT_MERGED
+  ```
+
+  The note does not say that the change was merged, or that anything is
+  wrong. It says that this one check was not made, and that the order was
+  what protected: if the pull request was closed before the landing, nothing
+  is left to do. The note is absent only where the clone still has the
+  commits of the change, as while the branch of the closed pull request
+  exists, and the base branch has nothing of the change.
 - **The change was merged.** The rollback applied a commit that is the base
   branch without the change, and the base branch does not have that commit
   yet. Three steps, in this order:

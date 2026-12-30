@@ -811,6 +811,11 @@ type target struct {
 // to take out of the base branch, or none that can be told.
 var errNoChange = errors.New("nothing to take out of the base branch")
 
+// errNoOwnChange is the errNoChange of a transaction that applied its base
+// commit as it was, in every attempt: it has no change at all, where the
+// other errNoChange is of a change that cannot be told. It reads the same.
+var errNoOwnChange = fmt.Errorf("%w", errNoChange)
+
 // changeOf returns x with the commits that its change is taken from, for
 // revertTarget: mostly those that it records, which are of its last attempt.
 //
@@ -866,7 +871,7 @@ func changeOf(ctx context.Context, c coord.Coordinator, repo string, x registry.
 	}
 	if len(attempts) == 0 {
 		return x, fmt.Errorf("transaction %s applied its base commit as it was and has no change of its own that could be taken out: %w. "+
-			"If it is the rollback of another transaction, apply the change of that one again", x.ID, errNoChange)
+			"If it is the rollback of another transaction, apply the change of that one again", x.ID, errNoOwnChange)
 	}
 	last := attempts[len(attempts)-1]
 	for _, a := range attempts {
