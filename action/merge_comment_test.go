@@ -567,6 +567,114 @@ func TestMergeAfterACommentFailsClosed(t *testing.T) {
 	}
 }
 
+// The answer of the check is in a file of the step. Where the job has no place
+// for it, where the file is gone or is none when the check has ended, and
+// where it cannot be removed, the step has the outputs of a refusal, one error
+// of its own in the log, and nothing that a shell or a program says; and it
+// asks for no merge.
+func TestMergeAfterACommentNeedsThePlaceOfTheAnswer(t *testing.T) {
+	mustRefuseCleanly := func(t *testing.T, c *commentMerge, check string) {
+		t.Helper()
+		out, code := c.ask()
+		before, last, _ := strings.Cut(out, "::error title=tfbraid::"+stillApplied)
+		if code != 1 || before != check || !strings.HasPrefix(last, " (approval): ") || strings.Count(last, "\n") != 1 {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+		if output := c.read("output"); output != "merged=false\nrefusal=approval\n" {
+			t.Errorf("outputs: %q", output)
+		}
+		if c.m.requests() != 0 || c.read("request") != "" {
+			t.Errorf("%d requests to merge", c.m.requests())
+		}
+	}
+	for name, change := range map[string]func(*commentMerge){
+		"no RUNNER_TEMP":               func(c *commentMerge) { delete(c.env, "RUNNER_TEMP") },
+		"an empty RUNNER_TEMP":         func(c *commentMerge) { c.env["RUNNER_TEMP"] = "" },
+		"a RUNNER_TEMP that is a file": func(c *commentMerge) { c.env["RUNNER_TEMP"] = filepath.Join(c.fake, "summary") },
+		"a RUNNER_TEMP that is not there": func(c *commentMerge) {
+			c.env["RUNNER_TEMP"] = filepath.Join(c.fake, "nowhere")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			c.write("summary", "")
+			change(c)
+			mustRefuseCleanly(t, c, "")
+			if !strings.Contains(c.read("summary"), "(RUNNER_TEMP)") || strings.Contains(c.read("gh"), asksList) {
+				t.Errorf("the summary:\n%s\nthe calls:\n%s", c.read("summary"), c.read("gh"))
+			}
+		})
+	}
+	// After a review the job has no check, and every question of its own needs
+	// the place: without it nothing is asked, and nothing is merged.
+	for name, temp := range map[string]*string{"no RUNNER_TEMP": nil, "an empty RUNNER_TEMP": new(string)} {
+		t.Run(name+", after a review", func(t *testing.T) {
+			m := newMerge(t)
+			delete(m.env, "RUNNER_TEMP")
+			if temp != nil {
+				m.env["RUNNER_TEMP"] = *temp
+			}
+			out, code := m.run()
+			if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::"+stillApplied+" (unreadable): ") || strings.Count(out, "\n") != 1 {
+				t.Errorf("exit %d\n%s", code, out)
+			}
+			if m.read("output") != "merged=false\nrefusal=unreadable\n" || m.requests() != 0 || strings.Contains(m.read("gh"), "repos/o/r/pulls/7\n") {
+				t.Errorf("outputs %q, calls:\n%s", m.read("output"), m.read("gh"))
+			}
+		})
+	}
+	// The check as a script that says yes, and does something to the file of
+	// its answer, or leaves one that cannot be removed.
+	const yes = "printf 'approver=reviewer\\ncommit=%s\\ndigest=%s\\nmerge-method=squash\\n' " + approvedCommit + " " + approvedDigest + ` >>"$GITHUB_OUTPUT"` + "\n"
+	for name, tc := range map[string]struct {
+		check string
+		// stays: the job cannot remove what is there, and says so.
+		stays bool
+	}{
+		"removes the file":                     {yes + `rm -f "$GITHUB_OUTPUT"` + "\n", false},
+		"puts a directory in its place":        {yes + `rm -f "$GITHUB_OUTPUT"; mkdir "$GITHUB_OUTPUT"` + "\n", true},
+		"puts a link to nothing in its place":  {yes + `rm -f "$GITHUB_OUTPUT"; ln -s "$FAKE/nowhere" "$GITHUB_OUTPUT"` + "\n", false},
+		"leaves a file that cannot be removed": {yes + `echo "$GITHUB_OUTPUT" >"$FAKE/stays"` + "\n", true},
+	} {
+		t.Run("a check that "+name, func(t *testing.T) {
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			dir := filepath.Join(c.fake, "action")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"merge.sh", "shared.sh", "github.sh"} {
+				text, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), text, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "approval.sh"), []byte("#!/usr/bin/env bash\n"+tc.check), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// rm fails for the file that the check named, and for no other.
+			rm, err := exec.LookPath("rm")
+			if err != nil {
+				t.Skip("rm is not installed")
+			}
+			failing := "#!/usr/bin/env bash\nfor f in \"$@\"; do if [ -e \"$FAKE/stays\" ] && [ \"$f\" = \"$(cat \"$FAKE/stays\")\" ]; then echo forged >&2; exit 1; fi; done\nexec " + rm + " \"$@\"\n"
+			if err := os.WriteFile(filepath.Join(c.fake, "bin", "rm"), []byte(failing), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c.script = filepath.Join(dir, "merge.sh")
+			mustRefuseCleanly(t, c, "")
+			if tc.stays != strings.Contains(c.read("summary"), "could not remove the file") {
+				t.Errorf("the summary:\n%s", c.read("summary"))
+			}
+			if left, _ := filepath.Glob(filepath.Join(c.fake, "tfbraid-merge-approval.*")); (left != nil) != tc.stays {
+				t.Errorf("files that were left: %v", left)
+			}
+		})
+	}
+}
+
 // The check gets the token as a step does, and gives it to gh alone.
 func TestMergeAfterACommentGivesTheTokenToGhAlone(t *testing.T) {
 	c := newCommentMerge(t, mergeLine("squash"), "squash")

@@ -425,8 +425,9 @@ ended, and the step had no output.
 It refuses with a word of its own, and merges nothing: `apply-only` after the line of
 the apply alone; `method` after a line with another method; `approval` where the check
 refuses (the sentence names its word, and its error stands before in the log), where
-its answer has another form, or where commit, digest, or pull request are not those of
-the job. The event of the run decides which way it is: after a review, in a run on
+its answer has another form, where the file of the answer is gone, is no file, or cannot
+be removed, where the job has no directory for it, or where commit, digest, or pull
+request are not those of the job. The event of the run decides which way it is: after a review, in a run on
 `workflow_run` or `workflow_dispatch`, the three inputs of the check are refused, and
 nothing else is different there. On every other event the command refuses with `event`
 and asks nothing (ADR 0010).

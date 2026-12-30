@@ -239,6 +239,13 @@ stopped() {
   exit "$1"
 }
 
+# After a comment, the check needs a place for its answer, and so does every
+# question of this script (ask of github.sh). Without one the refusal is said
+# here, and not as an answer of GitHub that is missing.
+if [ "$path" = comment ] && [ ! -d "${RUNNER_TEMP:-}" ]; then
+  refuse approval "this job has no place for the answer of the check of the approval (RUNNER_TEMP)" "See that RUNNER_TEMP names a directory that the job can write to. If the pull request is to be merged all the same, a person merges it."
+fi
+
 # 1. The pull request as it is. Merged already is what this job is for: a
 # person was faster, or an earlier attempt merged and ended before it said so.
 now=$(look)
@@ -294,11 +301,17 @@ if [ "$path" = comment ]; then
   exec 8>&-
   wait "$checking" 2>/dev/null || code=$?
   checking=""
+  # A file that is gone or is no file has no answer, and what the shell says
+  # about it is not shown. One that cannot be removed is no reason to end
+  # without the outputs of a refusal: it is one, said below.
   said=()
-  while IFS= read -r line; do said+=("$line"); done <"$found" || true
-  rm -f "$found"
+  { while IFS= read -r line; do said+=("$line"); done <"$found"; } 2>/dev/null || true
+  kept=false
+  rm -f "$found" 2>/dev/null || kept=true
   found=""
   trap - TERM INT
+  [ "$kept" = false ] ||
+    refuse approval "this job could not remove the file that the check of the approval wrote its answer to (RUNNER_TEMP), and does not go on with what it cannot clear away" "See that RUNNER_TEMP names a directory that the job can write to. If the pull request is to be merged all the same, a person merges it."
   see="The error before this one in the log of the job says what the check found, and the table of command approval in docs/usage/github-actions.md of tfbraid has the word. If the pull request is to be merged all the same, a person merges it. The landing follows on the push to the base branch, if the repository has the workflow for it; otherwise start one"
   if [ "$code" != 0 ]; then
     word=""
