@@ -144,7 +144,18 @@ func (g *gate) ask() (string, int) {
 	g.write("pull.json", g.pull)
 	g.write("approvals.json", g.approvals)
 	g.writePushes()
+	g.newStep()
 	return g.run()
+}
+
+// newStep gives the script an empty file for its outputs, as the runner gives
+// every step one of its own: a test that asks twice reads what the second
+// answer left.
+func (g *gate) newStep() {
+	g.t.Helper()
+	if err := os.Remove(filepath.Join(g.fake, "output")); err != nil && !os.IsNotExist(err) {
+		g.t.Fatal(err)
+	}
 }
 
 func (g *gate) writePushes() {
@@ -162,7 +173,8 @@ func at(o object, keys ...string) object {
 }
 
 // mustPass and mustRefuse say all that a run may leave: the outputs of an
-// approval and exit code 0, or one error, no output, and exit code 1.
+// approval and exit code 0, or one error, the word for it as the one output
+// (refusalOf), and exit code 1.
 func (g *gate) mustPass(approver string) {
 	g.t.Helper()
 	out, code := g.ask()
@@ -183,8 +195,8 @@ func (g *gate) mustRefuse(want string) {
 	if strings.Contains(out, "::warning::") || strings.Contains(out, "forged") {
 		g.t.Errorf("text from outside in the log:\n%s", out)
 	}
-	if output := g.read("output"); output != "" {
-		g.t.Errorf("outputs of a refusal: %q", output)
+	if output, want := g.read("output"), refusalOf(g.t, out); output != want {
+		g.t.Errorf("outputs of a refusal: %q, want %q", output, want)
 	}
 }
 
@@ -617,7 +629,7 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 				answer = strings.Replace(string(pull), `"open"`, "\"op\x00en\"", 1)
 			}
 			g.write("pull.json", answer)
-			if out, code := g.run(); code != 1 || !strings.Contains(out, "what GitHub says about the pull request cannot be read") || strings.Contains(out, "forged") || g.read("output") != "" {
+			if out, code := g.run(); code != 1 || !strings.Contains(out, "what GitHub says about the pull request cannot be read") || strings.Contains(out, "forged") || g.read("output") != refusalOf(t, out) {
 				t.Errorf("exit %d\n%s", code, out)
 			}
 		})
@@ -705,7 +717,7 @@ func TestApprovalFailsClosed(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(g.fake, "bin", tool), []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if out, code := g.ask(); code != 1 || !strings.Contains(out, "::error title=tfbraid::") || g.read("output") != "" {
+				if out, code := g.ask(); code != 1 || !strings.Contains(out, "::error title=tfbraid::") || g.read("output") != refusalOf(t, out) {
 					t.Errorf("exit %d\n%s", code, out)
 				}
 			})
@@ -716,8 +728,14 @@ func TestApprovalFailsClosed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newGate(t)
 			delete(g.env, variable)
-			if out, code := g.ask(); code != 1 || !strings.Contains(out, "::error title=tfbraid::") || g.read("output") != "" {
-				t.Errorf("exit %d\n%s", code, out)
+			out, code := g.ask()
+			// The outputs are a file of the test still, which the script was not given.
+			want := refusalOf(t, out)
+			if variable == "GITHUB_OUTPUT" {
+				want = ""
+			}
+			if code != 1 || !strings.Contains(out, "::error title=tfbraid::") || g.read("output") != want {
+				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
 			}
 		})
 	}
@@ -726,6 +744,28 @@ func TestApprovalFailsClosed(t *testing.T) {
 		g.env["GITHUB_OUTPUT"] = g.fake
 		if out, code := g.ask(); code != 1 || !strings.Contains(out, unexpected) {
 			t.Errorf("exit %d\n%s", code, out)
+		}
+	})
+	// A refusal whose output cannot be written is the one error of the
+	// refusal: what the shell says about the file is not in the log.
+	t.Run("the output of a refusal cannot be written", func(t *testing.T) {
+		g := newGate(t)
+		g.env["GITHUB_OUTPUT"] = g.fake
+		g.pull["state"] = "closed"
+		if out, code := g.ask(); code != 1 || out != "::error title=tfbraid::the pull request is not open any more: there is nothing to apply before a merge\n" {
+			t.Errorf("exit %d\n%s", code, out)
+		}
+	})
+	// A program that ends with another code than 1 ends the script, and the
+	// script ends with 1: a workflow that takes only 1 for a refusal, or reads
+	// the code, sees no other.
+	t.Run("a program ends the script with another code", func(t *testing.T) {
+		g := newGate(t)
+		if err := os.WriteFile(filepath.Join(g.fake, "bin", "mktemp"), []byte("#!/usr/bin/env bash\nexit 7\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := g.ask(); code != 1 || out != unexpected+". Nothing may be applied\n" || g.read("output") != "refusal=error\n" {
+			t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
 		}
 	})
 }

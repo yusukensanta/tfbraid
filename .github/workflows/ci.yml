@@ -18,7 +18,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,7 +32,7 @@ jobs:
         run: |
           test -z "$(gofmt -l . | tee /dev/stderr)"
           go mod tidy -diff
-      - run: go test -race ./...
+      - run: go test -race -timeout 25m ./...
 
   # Known vulnerabilities in the Go version and in the modules that the code
   # really calls. The list is fetched when the job runs, so a run can fail

@@ -199,7 +199,10 @@ see [roll back by hand](#roll-back-by-hand)), `transaction`, `report` (path of t
 `approval-comment`: whether there is something to approve), `merge-method` (for a
 comment that says that the run merges: how), `committed` (for a comment about an
 apply: whether the change is applied), `approver` (for approval: the login of who
-approved), and for merge `merged`, `merge-commit`, and, after a refusal, `refusal`.
+approved), for merge `merged` and `merge-commit`, and, after a refusal of a merge or
+of an approval, `refusal`: why, in one word. The words of a merge are under
+[merge and land in the same run](#merge-and-land-in-the-same-run), and those of an
+approval are with `command: approval` below.
 
 **What a job is given.** Code of the pull request runs in every job that
 plans or applies it: its providers, its `external` programs, its modules, and
@@ -237,7 +240,60 @@ copy of the report as the command read it, written by this job: read that
 one in later steps, not the file that was downloaded, which can say
 something else to another reader. The step succeeds when it has
 posted, whatever the result in the report is: a blocked apply fails the job
-that ran it, not this one.
+that ran it, not this one. A call to GitHub that gets no answer is ended, after
+30 seconds, or 120 for the list of the comments, and the step fails where the
+comment was not written for that: whether GitHub took it is then not known.
+The files of the pull request, which this command and a merge ask for page by
+page, get 60 seconds together: without the list, the comment says that the run
+will not merge, and a merge refuses.
+In [one job with a token](#one-job-with-a-token), where the job that ran tfbraid
+writes the comment itself, the same end is a warning in the log, and the step
+ends as tfbraid did.
+
+**A report that is longer than a comment can be** is cut, by this command and
+by a job that writes its comment itself alike. GitHub takes 65536 characters,
+and refuses a longer comment, so that the one of the run before would stay. The
+action sends 64000 bytes at most, counting two more for each line, which is no
+more than that however GitHub counts. It keeps whole lines from the beginning,
+which have the marker, the result, and with this command the paragraph of the
+workflow with the line to copy. Then one line says that the report is cut there,
+and that all of it is in the summary of the run, with the link to it where the
+runner names the run, and in the file of the output `comment-file`. Then comes the
+end of the report as tfbraid writes it, from the line with the transaction and the
+plan digest, which has the commit and the command of the apply. A block of code,
+a `<details>`, or a comment of HTML that the cut leaves open is closed first, as
+far as the action can tell, and what closes it counts as the lines do.
+
+The end is kept only where the action follows every line of the report down to
+it, and the end itself, finds the line with the transaction outside of every
+block, and has an empty line right above it. Otherwise the end is left out, and
+the line says so. The rule names what the action follows, and everything else
+loses the end. It follows a block of code whose marks begin a line; text in
+backticks that the same line closes, whatever is in it but a bar; four tags,
+each alone on its line and written exactly so: `<details>`,
+`<summary>…</summary>`, and `</details>`, with an empty line or another of them
+below, and the marker of a comment of tfbraid; a link of the form
+`[text](address)`, with an address that has no space, quote, bracket, `<`, `>`,
+backslash, or backtick; and plain text. Text is plain if it has none of the
+marks that can begin something else: a `<` before a letter, `/`, `!`, or `?`,
+a backtick that the line does not close, a backslash, a `$`, a `[` or a `]`
+without its other half, `]:`, a tab at the beginning of the line, a carriage
+return or another control character. A block of code that is indented below a
+list item or a block quote, or on the line of one, is not followed, and in the
+end no line outside of a block of code may be indented by four spaces. Any of
+the other things can be the beginning of something that goes on over several
+lines and hides the lines in it, or shows them as code, and the action names
+none of them. So a comment of HTML that is not the marker, a `<pre>`, a
+`<details open>`, and a link with its title on the next line all leave the end
+out, and so do text right below `<details>`, a `</details>` where none is
+open, and an end right below a list item, a table, or any other line that is
+not empty. A list item, empty or not, does not by itself.
+The reports that the tests cut keep their end: the examples of the
+specification, a plan with many addresses, and reports whose addresses and
+names have tags, backticks, bars, quotes, brackets, and backslashes in them,
+which tfbraid writes in backticks. A report with a message that has one of the
+marks above outside of backticks would lose its end, with the note. The summary
+of the job is not cut.
 
 It replaces only a comment that its own token wrote (`comment-author`). The
 marker that a comment of tfbraid begins with is no secret, and a comment of
@@ -303,9 +359,35 @@ person, and nothing tells the two apart. So give such a token to no agent and to
 no job.
 
 Otherwise, and also if GitHub gives no answer, or one that it cannot read, it
-fails with exit code 1 and gives no output, and the steps after it do not
+fails with exit code 1 and gives no output but `refusal`, and the steps after it do not
 run: do not give it `continue-on-error`, and no later step an `if` with
-`always()`. It installs nothing.
+`always()`. A question that GitHub does not answer within 30 seconds, or within
+120 where it is a list of several pages or the plan of an approval by a comment,
+is ended and counts as no answer. It installs nothing.
+
+A step that the runner stops, where the run is cancelled or its time is over,
+ends its question to GitHub, gives the output `refusal` with `error`, and ends
+with exit code 143 or 130. Whatever ends the step, it has the outputs of an
+approval and exit code 0, or `refusal` alone and another code, and never both
+or a part of them: once it writes the outputs of an approval, it is not stopped
+any more. Three cases have no output at all: a signal that ends the process
+before the script has said how it ends, which its first lines do; a signal that
+no script can catch (KILL); and a stop under a bash before version 4 whose `sh`
+does not say which process started it, where the script cannot tell itself
+from a copy that it has just started. The step then fails by the signal, so a workflow
+takes a failed step without `refusal` for a refusal as well. A step without a
+standard output approves nothing and gives `refusal` with `error`. The tests
+of this send the signals themselves, on Linux. It has not run on macOS, whose
+bash is 3.2, or in a run that a runner of GitHub cancelled.
+
+The other steps of the action are their scripts as well, and do nothing of
+their own when the runner stops them. The signal of a cancelled run (INT)
+reaches the script: one that waits for a program at that moment, as the step
+does that runs tfbraid, goes on when the program has ended, and one that is
+between two programs ends at once and fails the step, without the comment or
+the outputs that it had not yet written. What tfbraid itself gets from a
+cancel is what it got before the steps were their scripts: the signal is for
+the process of the step.
 
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly
@@ -321,6 +403,48 @@ none, and have to be the same again. Its outputs are `approver`, `commit`, and
 In a run on another event, such as `workflow_dispatch`, it refuses. The workflow under
 [Comment and apply](#comment-and-apply) uses it after a review, and
 [ADR 0009](../adr/0009-approval-on-github.md) has the reasons.
+
+**If it does not approve,** the step fails with one error, which says why in a
+sentence, and the output `refusal` has the same in one word, for both ways of
+approving. The word is for a workflow or an agent that decides what to do next;
+it changes nothing about the refusal. To read it, give the step an `id` and a
+later step `if: failure()`: that step must not apply anything. "Approve again"
+is, after a review, to run the plan again, which makes a new run to approve, and
+with a comment, to write the line as a new comment.
+
+| Word | Why | What to do |
+|---|---|---|
+| `not-approved` | after a review: GitHub started the job and has no approval of the run for the environment. It has no required reviewers, was never made, or is named in another way | set the reviewers and plan again; where there can be none, [apply by hand](#apply-by-hand) or [approve with a comment](#approve-with-a-comment) |
+| `rejected` | after a review: a reviewer rejected the run | plan again when the change is ready |
+| `skipped` | after a review: an administrator started the job past the rules of the environment | plan again, and let a reviewer approve |
+| `undecided` | after a review: GitHub has an entry for the environment that is neither an approval nor a rejection | plan again |
+| `self` | the approver started the plan, opened the pull request, or pushed to its branch | someone else approves; `self-approval: "true"` where one person works alone |
+| `job` | the plan was started, or the pull request opened, by `github-actions[bot]`, and nobody can tell who is behind it | let a person push or open the pull request; or `self-approval: "true"` |
+| `who` | GitHub names no person where one is needed: as the approver, the author of the comment, who started the plan, who opened the pull request, or who made a push | for a push, open a pull request from a new branch; otherwise a person approves, as a user and not through an app |
+| `moved` | the approved commit is not the last one of the pull request any more | approve the plan of the last commit |
+| `closed` | the pull request is not open | nothing is applied before a merge of a closed pull request |
+| `fork` | the pull request or its plan is from another repository | a fork is not applied |
+| `base` | the pull request is not for the branch that `base` names | give `base` the branch, or point the pull request at it |
+| `pushes-long` | the branch has more than 1000 pushes, with earlier branches of its name | open a pull request from a new branch |
+| `pushes-incomplete` | the list of who pushed to the branch is empty, lacks the approved commit, or lacks a part | approve again if the push was just now; if it stays so, open a pull request from a new branch |
+| `form` | by a comment: the comment is not exactly the line that the comment of the plan shows | copy the line, and write it alone as a new comment |
+| `app` | by a comment: the comment was written through an app that acts for its author | write it in the browser |
+| `not-listed` | by a comment: the author is not on `.tfbraid/approvers.json` of the default branch, or is there under another login | someone on the list approves, or the list is corrected by a pull request |
+| `approvers` | by a comment: the list is empty, has a key twice, or cannot be read | correct the list on the default branch |
+| `edited` | by a comment: the comment was edited after it was written | write a new comment |
+| `no-plan` | by a comment: GitHub has no plan of this commit for the pull request by the workflow of `plan-workflow`, or the plan left no report that GitHub still keeps | plan again, and approve that plan |
+| `running` | by a comment: a plan of the commit has not ended | wait for it, read it, and write a new comment |
+| `digest` | by a comment: the digest is not that of the last plan of the commit | read that plan, and write the line of its comment |
+| `plan-result` | by a comment: the last plan of the commit ended with nothing that can be applied | see the comment of the plan |
+| `plan-report` | by a comment: the artifact of the plan is not the report of tfbraid for this commit, or is larger than one | plan again; see that the workflow uploads the report as the example does |
+| `again` | the run was started again, and an approval counts for one attempt | approve again |
+| `timeout` | GitHub did not answer a question in time, and it was ended | approve again |
+| `unavailable` | GitHub gave no answer, or not all of a list: the token may lack a permission, or the list of approvers is not there | see the permissions of the job (`actions: read`, `contents: read`, `pull-requests: read`), then approve again |
+| `unreadable` | an answer of GitHub, or the event of the run, has a form that is not known | approve again; if it stays so, it is a fault to report |
+| `event` | the run is on an event that the command does not work on, or the comment is on an issue, or it was not new | correct the workflow: `workflow_run`, or `issue_comment` with `types: [created]` |
+| `input` | an input is missing, has another form, is not for this way of approving, or does not fit the event of the run | correct the workflow, as the error says |
+| `runner` | the runner lacks what the command needs: `unzip`, the ID of the run or of the repository, or a `wc` that says how long an answer of GitHub is | use a runner of GitHub, or install what the error names |
+| `error` | the script ended without an answer, or the runner stopped the step | where the run was cancelled or took too long, approve again; otherwise it is a fault to report. Nothing was approved |
 
 **`command: merge`** merges the pull request whose change was applied, at that
 very commit or not at all, by the rules of the branch. It installs nothing,
@@ -1257,7 +1381,9 @@ the line starts nothing. See `command: approval` under
 
 A refusal is no answer on the pull request: it is a failed run under "Actions", with
 the reason under "Annotations", and GitHub notifies whoever wrote the comment, if
-their settings say so. After a refusal write a new comment.
+their settings say so. The output `refusal` of the step has the reason in one word:
+the table is with `command: approval` under [GitHub Actions](#github-actions). After a
+refusal write a new comment.
 
 **After an apply that was blocked, waited too long, or failed**, do not run it again:
 that is refused. Write the line once more as a new comment. If the answer was

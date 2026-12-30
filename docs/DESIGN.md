@@ -7681,7 +7681,49 @@ run on `issue_comment` it fails unless the comment is the line
 `tfbraid apply <commit> <digest>`, by a person on `.tfbraid/approvers.json` of the
 default branch (ADR 0011). It then takes `base`, `plan-workflow`, `self-approval`,
 and `github-token`, and gives `approver`, `commit`, and `digest`; given `head`,
-`digest`, and `actor`, it fails if they are not the same. `command: comment` with
+`digest`, and `actor`, it fails if they are not the same. A refusal of
+`command: approval`, in either form, gives the output `refusal` and neither
+`approver` nor `commit`: one word of the script for why, for a workflow or an
+agent that decides what to do next. A call to GitHub of the scripts that
+comment, approve, and merge is ended where it gets no answer: after 30 seconds,
+after 120 for a list with all of its pages or a download, and the pages of the
+files of a pull request, which are asked for one by one, after 60 together.
+A step of the action that runs a script is that script itself (`exec`), so a
+signal of the runner to the step reaches it. An approval that the runner stops
+(TERM, INT) ends its call to GitHub, gives the output `refusal` with `error`,
+and ends with 143 or 130. A step of an approval has `approver` and `commit` and
+ends with 0, or it has `refusal` alone and ends with another code, and never
+both or a part: from the moment it writes what it found, and while it ends, the
+script ignores the signals. `refusal` is written wherever the script can write
+it: not where a signal ends the process before the first lines of the script
+have set up how it ends, nor where the signal is KILL, nor where the process
+that is stopped cannot tell whether it is the script or a copy of it that the
+script has just started (a bash before version 4, with an `sh` that does not
+name its parent): a copy that wrote `refusal` would put it beside the outputs
+of an approval. Such a step fails by the signal and has no output, of an
+approval or of a refusal. A report that is cut for a comment keeps its end
+only where every line down to it, and the end itself, is of a kind that the
+script follows wholly, the end is outside of every block there, and the line
+above it is empty, since a list item, a block quote, or a table goes on into
+the line below it. In the end no line outside of a block of code is indented
+by four. What the script follows: a block
+of code whose marks begin a line, text in backticks that its line closes, and
+`<details>`, `<summary>…</summary>`, `</details>`, and the marker of a comment,
+each alone on its line in exactly that form. Otherwise the end is left out,
+with a note: below any other `<` before a letter, `/`, `!`, or `?`, backticks
+that their line does not close, a backslash, a `$`, a `[` or `]` without its
+other half, a link with a title or
+with an address that is not plain, a bar inside backticks, a tab at the
+beginning of a line, or a control character
+(docs/usage/github-actions.md has the list). The script does not name what such a line begins. The rule is
+turned this way because Markdown and HTML have more that hides lines, or shows
+them as code, than a list can hold: an end that was hidden in the whole report
+must not be shown as the end of the report once the middle is cut. The reports
+of the tests keep their end, among them reports with such marks in addresses
+and names, which tfbraid writes in backticks. The stops are
+tested on Linux with signals that the tests send: nothing of this ran on macOS,
+whose bash is 3.2, or in a run that a runner of GitHub cancelled.
+`command: comment` with
 `approval-comment` shows that line. With a token for `plan`, `apply`, or `land` the job
 that ran tfbraid posts the comment itself, as before; tfbraid does not
 inherit the token, and with `comment: "false"` the step is given none. What

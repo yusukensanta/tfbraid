@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# What the scripts of the action test alike. It is read by them (source) and
-# not run, and it starts nothing.
+# What the scripts of the action test and compute alike. It is read by them
+# (source) and not run, and it starts nothing by itself.
 
 # matches VALUE EXPRESSION: whether the value fits the extended regular
 # expression. A range such as [a-f] is by the order of the locale, and in some
@@ -34,4 +34,16 @@ branch_of_origin() {
     remotes/origin/*) printf '%s' "${1#remotes/origin/}" ;;
     *) printf '%s' "${1#origin/}" ;;
   esac
+}
+
+# sha256: the SHA-256 of standard input, as its 64 hexadecimal digits. The
+# Linux runners of GitHub have sha256sum; macOS has shasum, and may lack the
+# other. It fails where neither is there, and where what the program says is
+# no digest: no script goes on with half a name.
+sha256() {
+  local sum
+  if command -v sha256sum >/dev/null; then sum=$(sha256sum); else sum=$(shasum -a 256); fi 2>/dev/null || return 1
+  sum=${sum%% *}
+  matches "$sum" '^[0-9a-f]{64}$' || return 1
+  printf '%s\n' "$sum"
 }

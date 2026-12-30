@@ -54,30 +54,16 @@ matches "${GITHUB_RUN_ATTEMPT:-}" '^[1-9][0-9]*$' || fail "GITHUB_RUN_ATTEMPT is
 pull="repos/$GITHUB_REPOSITORY/pulls/$number"
 # In seconds: how long GitHub has to merge.
 whole_merge=300
-# ask and control_files.
+# ask, control_files, and post_comment.
 # shellcheck source=action/github.sh
 source "$(dirname "${BASH_SOURCE[0]}")/github.sh"
 
 # post new|old: standard input as the comment of this command, one for each
-# directory, as the other comments of the action. Only a comment that this
-# token wrote is replaced (comment.sh). With old, nothing is written if there
-# is none.
+# directory, as the other comments of the action (post_comment of github.sh).
+# With old, nothing is written if there is none. A comment that is not written
+# changes nothing about how the job ends.
 post() {
-  local text key marker comments id
-  text=$(cat)
-  key=$(printf '%s' "${INPUT_WORKING_DIRECTORY:-.}" | sha256sum | cut -c1-12)
-  marker="<!-- tfbraid:merge:$key -->"
-  comments="repos/$GITHUB_REPOSITORY/issues/$number/comments"
-  id=$(ask "$comments?per_page=100" --paginate |
-    jq -r --arg author "$author" --arg marker "$marker" '
-      .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' 2>/dev/null |
-    tail -n 1) || id=""
-  if matches "$id" '^[0-9]+$'; then
-    printf '%s\n%s\n' "$marker" "$text" | ask -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent || id=failed
-  elif [ "$1" = new ]; then
-    printf '%s\n%s\n' "$marker" "$text" | ask -X POST "$comments" -F "body=@-" --silent || id=failed
-  fi
-  [ "$id" != failed ] || echo "tfbraid: warning: could not write the comment (permission pull-requests: write?)"
+  post_comment "$number" merge "${INPUT_WORKING_DIRECTORY:-.}" "$author" "$1" || echo "tfbraid: warning: $not_posted"
 }
 
 # What a refusal says first. That the change is applied is what the first

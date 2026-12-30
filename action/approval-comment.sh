@@ -20,11 +20,11 @@ most_unpacked=4194304
 
 plan_workflow=${INPUT_PLAN_WORKFLOW:-}
 matches "$plan_workflow" '^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml$' ||
-  fail "set plan-workflow to the file name of the workflow that plans, such as tfbraid-plan.yml, without its directory"
+  refuse input "set plan-workflow to the file name of the workflow that plans, such as tfbraid-plan.yml, without its directory"
 # What a workflow gives and nothing compares would look as if it counted.
 [ -z "${INPUT_ENVIRONMENT:-}" ] ||
-  fail "environment is for the approval by the reviewers of an environment: a comment is not asked of them, so leave it out here"
-[ -z "${INPUT_PR:-}" ] || fail "pr is the pull request that the comment is on: leave it out here"
+  refuse input "environment is for the approval by the reviewers of an environment: a comment is not asked of them, so leave it out here"
+[ -z "${INPUT_PR:-}" ] || refuse input "pr is the pull request that the comment is on: leave it out here"
 
 # 1. The comment, as it was when it was written. The event has it so, whatever
 # was done to the comment since.
@@ -44,12 +44,12 @@ asked=$(jq -r --arg repo "$GITHUB_REPOSITORY_ID" "$common"'
 an_app="the comment was written by an app that acts for its author: only what a person writes is an approval. Write it in the browser"
 case $asked in
   "ok "*) read -r _ head digest number comment author_id author_login <<<"$asked" ;;
-  action) fail "only a new comment is an approval, and this run was started by another change of one: let the workflow run on issue_comment with types: [created]" ;;
-  issue) fail "the comment is on an issue: an approval is a comment on the pull request" ;;
-  form) fail "the comment is not an approval. One is exactly the line that the comment with the plan shows, and nothing else: tfbraid apply, the full ID of the commit, and the digest with sha256: before it" ;;
-  who) fail "GitHub names no person as the author of the comment: a bot, or nobody. Only the comment of a user is an approval" ;;
-  app) fail "$an_app" ;;
-  *) fail "the event of this run cannot be read as a comment of this repository" ;;
+  action) refuse event "only a new comment is an approval, and this run was started by another change of one: let the workflow run on issue_comment with types: [created]" ;;
+  issue) refuse event "the comment is on an issue: an approval is a comment on the pull request" ;;
+  form) refuse form "the comment is not an approval. One is exactly the line that the comment with the plan shows, and nothing else: tfbraid apply, the full ID of the commit, and the digest with sha256: before it" ;;
+  who) refuse who "GitHub names no person as the author of the comment: a bot, or nobody. Only the comment of a user is an approval" ;;
+  app) refuse app "$an_app" ;;
+  *) refuse unreadable "the event of this run cannot be read as a comment of this repository" ;;
 esac
 
 # A later job asks again, and says what the first one found: it is the same,
@@ -57,14 +57,14 @@ esac
 # a comparison that is left out.
 if [ -n "${INPUT_HEAD:-}${INPUT_DIGEST:-}${INPUT_ACTOR:-}" ]; then
   [ "${INPUT_HEAD:-}" = "$head" ] && [ "${INPUT_DIGEST:-}" = "$digest" ] && [ "${INPUT_ACTOR:-}" = "human:$author_login" ] ||
-    fail "head, digest, and actor are not what the comment says: give none of them, or all three as the job that asked first gave them, with actor as human: and its approver"
+    refuse input "head, digest, and actor are not what the comment says: give none of them, or all three as the job that asked first gave them, with actor as human: and its approver"
 fi
 
 # 2. The list, as the default branch has it now: without a ref, GitHub takes
 # that branch. The ID says who it is, since a login can change hands. The
 # login has to fit as well, since it is what people read who review the list.
-ask "repos/$GITHUB_REPOSITORY/contents/$approvers" ||
-  fail "there is no list of approvers, $approvers on the default branch, or GitHub did not give it (permission contents: read?)"
+fetch "repos/$GITHUB_REPOSITORY/contents/$approvers" ||
+  refuse unavailable "there is no list of approvers, $approvers on the default branch, or GitHub did not give it (permission contents: read?)"
 # Where a key stands twice in an object, jq takes the last one, and who
 # reviews the list can have read the first. Read piece by piece, the list then
 # has more values than it has as a whole.
@@ -87,18 +87,18 @@ listed=$(jq -rs --argjson pieces "$pieces" --arg path "$approvers" --arg id "$au
 ' "$answer" 2>/dev/null) || listed=unreadable
 case $listed in
   ok) ;;
-  empty) fail "the list of approvers, $approvers on the default branch, is empty: nobody can approve with a comment" ;;
-  twice) fail "the list of approvers, $approvers on the default branch, has a key twice in one object, so it says two things: nobody can approve with a comment until it is corrected" ;;
-  renamed) fail "the list of approvers, $approvers on the default branch, has the author of the comment under another login. Correct it there: ID and login both have to fit" ;;
-  stranger) fail "the author of the comment is not on the list of approvers, $approvers on the default branch" ;;
-  *) fail "the list of approvers, $approvers on the default branch, cannot be read. It is an object with version 1 and approvers, each with login and id (a number), and nothing else" ;;
+  empty) refuse approvers "the list of approvers, $approvers on the default branch, is empty: nobody can approve with a comment" ;;
+  twice) refuse approvers "the list of approvers, $approvers on the default branch, has a key twice in one object, so it says two things: nobody can approve with a comment until it is corrected" ;;
+  renamed) refuse not-listed "the list of approvers, $approvers on the default branch, has the author of the comment under another login. Correct it there: ID and login both have to fit" ;;
+  stranger) refuse not-listed "the author of the comment is not on the list of approvers, $approvers on the default branch" ;;
+  *) refuse approvers "the list of approvers, $approvers on the default branch, cannot be read. It is an object with version 1 and approvers, each with login and id (a number), and nothing else" ;;
 esac
 
 # 3. The comment, as it is now. One that was edited or deleted since is an
 # approval that was taken back. The field for an app has to be there: without
 # it nobody can tell that there was none.
-ask "repos/$GITHUB_REPOSITORY/issues/comments/$comment" ||
-  fail "GitHub did not give the comment again: it was deleted, or the job may not read it (permission pull-requests: read?)"
+fetch "repos/$GITHUB_REPOSITORY/issues/comments/$comment" ||
+  refuse unavailable "GitHub did not give the comment again: it was deleted, or the job may not read it (permission pull-requests: read?)"
 still=$(jq -rs --slurpfile event "$GITHUB_EVENT_PATH" --arg id "$comment" --arg who "$author_id" --arg issue "/repos/$GITHUB_REPOSITORY/issues/$number" "$common"'
   if length != 1 or (.[0] | type) != "object" then "unreadable" else
     .[0] |
@@ -113,9 +113,9 @@ still=$(jq -rs --slurpfile event "$GITHUB_EVENT_PATH" --arg id "$comment" --arg 
 ' "$answer" 2>/dev/null) || still=unreadable
 case $still in
   ok) ;;
-  app) fail "$an_app" ;;
-  edited) fail "the comment was edited since it was written, and only a comment as it was written is an approval: write a new one" ;;
-  *) fail "what GitHub says about the comment cannot be read" ;;
+  app) refuse app "$an_app" ;;
+  edited) refuse edited "the comment was edited since it was written, and only a comment as it was written is an approval: write a new one" ;;
+  *) refuse unreadable "what GitHub says about the comment cannot be read" ;;
 esac
 
 # all of a list that comes in pages, each an object that also says how many
@@ -134,8 +134,8 @@ whole='
 # Runs of a fork can have the same commit, and are nobody of this repository
 # and no plan of it, so they are left out. One that has not ended can have
 # another answer.
-ask --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/$plan_workflow/runs?event=pull_request&head_sha=$head&per_page=100" ||
-  fail "GitHub did not give the runs of the workflow $plan_workflow (permission actions: read? Is it the name of the file?)"
+limit=$all_pages fetch --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/$plan_workflow/runs?event=pull_request&head_sha=$head&per_page=100" ||
+  refuse unavailable "GitHub did not give the runs of the workflow $plan_workflow (permission actions: read? Is it the name of the file?)"
 plan=$(jq -rs --arg head "$head" --arg number "$number" --arg repo "$GITHUB_REPOSITORY_ID" --arg self "$self" "$common$whole"'
   all_of("workflow_runs") | if type == "string" then . else
     if any(.[]; .event != "pull_request" or .head_sha != $head) then "unreadable" else
@@ -157,16 +157,16 @@ plan=$(jq -rs --arg head "$head" --arg number "$number" --arg repo "$GITHUB_REPO
 ' "$answer" 2>/dev/null) || plan=unreadable
 case $plan in
   "ok "*) read -r _ run started starters <<<"$plan" ;;
-  none) fail "GitHub has no plan of commit $head for this pull request by the workflow $plan_workflow. A fork is not applied. Otherwise approve the plan of the last commit" ;;
-  running) fail "a plan of commit $head has not ended yet: wait for it, read it, and write a new comment" ;;
-  job) fail "the start of a plan of this commit $nobody. Otherwise push to the pull request as a person, which makes a new plan" ;;
-  who) fail "GitHub does not say who started a plan of this commit, so nobody can tell whether the approver is someone else" ;;
-  cut) fail "GitHub did not give all runs of the plan of this commit, so nobody can tell whether the approver started one of them: try again with a new comment, or push a new commit" ;;
-  *) fail "what GitHub says about the plans of this commit cannot be read" ;;
+  none) refuse no-plan "GitHub has no plan of commit $head for this pull request by the workflow $plan_workflow. A fork is not applied. Otherwise approve the plan of the last commit" ;;
+  running) refuse running "a plan of commit $head has not ended yet: wait for it, read it, and write a new comment" ;;
+  job) refuse job "the start of a plan of this commit $nobody. Otherwise push to the pull request as a person, which makes a new plan" ;;
+  who) refuse who "GitHub does not say who started a plan of this commit, so nobody can tell whether the approver is someone else" ;;
+  cut) refuse unavailable "GitHub did not give all runs of the plan of this commit, so nobody can tell whether the approver started one of them: try again with a new comment, or push a new commit" ;;
+  *) refuse unreadable "what GitHub says about the plans of this commit cannot be read" ;;
 esac
 # Before anything that the change made is looked at.
 if [ "$self" != true ] && [[ " $starters " == *" $author_id "* ]]; then
-  fail "the approver started a plan of this commit: someone else has to approve. Where one person works alone, the input self-approval: \"true\" allows it"
+  refuse self "the approver started a plan of this commit: someone else has to approve. Where one person works alone, the input self-approval: \"true\" allows it"
 fi
 
 # 5. The plan that this workflow knows: the report of the run that started
@@ -175,8 +175,8 @@ fi
 # of another plan before anything is applied. A run that was started again has
 # the time of the last start. Should GitHub still list what an earlier attempt
 # left, it is older than that, and no answer of the last attempt.
-ask --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$artifact&per_page=100" ||
-  fail "GitHub did not say what the plan left (permission actions: read?)"
+limit=$all_pages fetch --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$artifact&per_page=100" ||
+  refuse unavailable "GitHub did not say what the plan left (permission actions: read?)"
 made=$(jq -rs --arg name "$artifact" --arg started "$started" --argjson most "$most_packed" "$common$whole"'
   all_of("artifacts") | if type == "string" then . else
     if any(.[]; .name != $name or (.expired | type) != "boolean" or (.size_in_bytes | type) != "number" or (.created_at | type) != "string"
@@ -190,26 +190,31 @@ made=$(jq -rs --arg name "$artifact" --arg started "$started" --argjson most "$m
 gone="the last plan of this commit left no report, or GitHub does not keep it any more: plan again, and approve that plan"
 case $made in
   "ok "*) made=${made#ok } ;;
-  none) fail "$gone" ;;
-  large) fail "the artifact of the plan is larger than a report is" ;;
-  cut) fail "GitHub did not give the whole list of what the plan left: try again with a new comment" ;;
-  *) fail "what GitHub says about the artifact of the plan cannot be read" ;;
+  none) refuse no-plan "$gone" ;;
+  large) refuse plan-report "the artifact of the plan is larger than a report is" ;;
+  cut) refuse unavailable "GitHub did not give the whole list of what the plan left: try again with a new comment" ;;
+  *) refuse unreadable "what GitHub says about the artifact of the plan cannot be read" ;;
 esac
 
 # The artifact is a zip that the change could have made. Its size is bounded
 # before and after it is unpacked, one entry of it is read, by its whole name,
-# and it is read as a stream: nothing of it becomes a file.
+# and it is read as a stream: nothing of it becomes a file. The download is
+# read through take, which stops at the bound.
 unzip() { env -u UNZIP -u UNZIPOPT -u ZIPINFO -u ZIPINFOOPT unzip "$@" 2>/dev/null </dev/null; }
-type -P unzip >/dev/null || fail "command approval needs unzip to read the plan"
-GH_TOKEN=$token gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$made/zip" 2>/dev/null | head -c $((most_packed + 1)) >"$answer" ||
-  fail "GitHub did not give the artifact of the plan, or it is larger than a report is"
-[ "$(wc -c <"$answer")" -le "$most_packed" ] || fail "the artifact of the plan is larger than a report is"
+type -P unzip >/dev/null || refuse runner "command approval needs unzip to read the plan"
+code=0
+limit=$all_pages take "$most_packed" "$answer" "repos/$GITHUB_REPOSITORY/actions/artifacts/$made/zip" || code=$?
+[ "$code" != 124 ] || late
+size=$(size_of "$answer") || refuse runner "this machine does not say how long the artifact of the plan is, and one without an end is not read"
+# Before what gh said of its end: it ends badly where the rest is not read.
+[ "$size" -le "$most_packed" ] || refuse plan-report "the artifact of the plan is larger than a report is"
+[ "$code" = 0 ] || refuse unavailable "GitHub did not give the artifact of the plan"
 bad_zip="the artifact of the plan cannot be read: it has to have the report as one plain file, $entry, at its top"
-names=$(unzip -Z1 "$answer") || fail "$bad_zip"
-[ "$(grep -cxF -e "$entry" <<<"$names")" = 1 ] || fail "$bad_zip"
+names=$(unzip -Z1 "$answer") || refuse plan-report "$bad_zip"
+[ "$(grep -cxF -e "$entry" <<<"$names")" = 1 ] || refuse plan-report "$bad_zip"
 # A line as ls writes it. What is a link or a directory begins with a letter.
-kind=$(unzip -Zs "$answer" "$entry") || fail "$bad_zip"
-[[ $kind == [-?]* && $kind != *$'\n'* ]] || fail "$bad_zip"
+kind=$(unzip -Zs "$answer" "$entry") || refuse plan-report "$bad_zip"
+[[ $kind == [-?]* && $kind != *$'\n'* ]] || refuse plan-report "$bad_zip"
 report=$(unzip -p "$answer" "$entry" | head -c $((most_unpacked + 1)) | jq -rs --arg head "$head" --arg digest "$digest" '
   if length != 1 or (.[0] | type) != "object" then "unreadable" else
     .[0] |
@@ -222,10 +227,10 @@ report=$(unzip -p "$answer" "$entry" | head -c $((most_unpacked + 1)) | jq -rs -
 ' 2>/dev/null) || report=unreadable
 case $report in
   ok) ;;
-  head) fail "the report of the plan is of another commit than the comment names, or of none" ;;
-  result) fail "the plan of this commit did not end with something to apply" ;;
-  digest) fail "the digest of the comment is not that of the last plan of this commit: read that plan, and approve it with the line that its comment shows" ;;
-  *) fail "the report of the plan is not one of tfbraid plan, or it is larger than a report is" ;;
+  head) refuse plan-report "the report of the plan is of another commit than the comment names, or of none" ;;
+  result) refuse plan-result "the plan of this commit did not end with something to apply" ;;
+  digest) refuse digest "the digest of the comment is not that of the last plan of this commit: read that plan, and approve it with the line that its comment shows" ;;
+  *) refuse plan-report "the report of the plan is not one of tfbraid plan, or it is larger than a report is" ;;
 esac
 
 said="ok $author_id:$author_login"

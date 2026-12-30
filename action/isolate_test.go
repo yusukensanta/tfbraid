@@ -254,7 +254,7 @@ func TestActionLooksAtTheInputsFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := action.Runs.Steps[0]
-	if first.ID != "inputs" || first.If != "" || first.Continue != nil || first.Run != `"$GITHUB_ACTION_PATH/action/inputs.sh"` || first.Env["INPUT_COMMAND"] != "${{ inputs.command }}" {
+	if first.ID != "inputs" || first.If != "" || first.Continue != nil || first.Run != `exec "$GITHUB_ACTION_PATH/action/inputs.sh"` || first.Env["INPUT_COMMAND"] != "${{ inputs.command }}" {
 		t.Errorf("the first step: %+v", first)
 	}
 	want := map[string]string{"INPUT_COMMAND": "${{ inputs.command }}"}

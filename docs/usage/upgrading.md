@@ -174,6 +174,38 @@ where they are given none. See
 [Settings in the repository](settings.md#settings-in-the-repository) for the ways on. A job
 whose file is the same on the base branch goes on as before.
 
+Upgrading from v0.5.0 or older, with the commands comment and approval of the action, or a
+`github-token` for a job that runs tfbraid: a call to GitHub that gets no answer is now
+ended, after 30 seconds, or 120 for a list of several pages or the download of a plan.
+Before, the step waited until GitHub ended the job. An approval refuses then, command
+comment fails, and a job that ran tfbraid warns and ends as tfbraid did. What `gh` says
+when a call fails is no longer in the log of command comment or of a job that ran
+tfbraid: the line of the action says what could not be done.
+
+Upgrading from v0.5.0 or older, if a report can be longer than a comment, as one that
+names thousands of addresses: the comment now has the beginning of the report, a line
+that says where it is cut and where the whole report is, and its end with the plan
+digest. Before, a job that wrote its comment itself sent all of it, GitHub refused it,
+and the comment of the run before stayed; command comment cut the end off, with the
+digest that tfbraid wrote there. The end is kept only where the action follows every
+line of the report down to it; otherwise it is left out, and the line says so
+(docs/usage/github-actions.md has what it follows). The reports of tfbraid that the
+tests cut keep their end. The log line of a comment that could not be written
+now ends with where the report is, and a merge says "could not update the comment"
+where it could not replace one. The count is on the safe side: the action counts bytes,
+and two more for each line, and cuts at 64000, where GitHub takes 65536 characters. So a
+comment of many short lines, or in letters of several bytes, that GitHub took before
+can be cut now, though it is shorter than GitHub allows.
+
+Upgrading from v0.5.0 or older, with any command of the action: a step of the action is
+now its script and not a shell that waits for it, so the signal of a run that is
+cancelled (INT) reaches `inputs.sh`, `install.sh`, `run.sh`, `comment.sh`, and `merge.sh`
+themselves, where before the shell took it and the script ran on to its end. A script
+that waits for a program at that moment, as the step does that runs tfbraid, still goes
+on when the program has ended, and one that is between two programs ends at once and
+fails the step, with what it had not yet written, a comment or an output, not written;
+what tfbraid itself gets from a cancel has not changed.
+
 Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
 older version reserved is met by what this version plans, but it lacks the claims
 that are new. So a conflict that only this version knows, such as that of the

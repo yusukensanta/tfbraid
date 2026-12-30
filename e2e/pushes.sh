@@ -21,7 +21,7 @@ trap 'rm -f "$answer" "$answer.pulls"' EXIT
 asked=0 said=0
 while read -r number head branch author; do
   asked=$((asked + 1))
-  pushed=$(who_pushed "$branch" "$head")
+  who_pushed "$branch" "$head"
   echo "pull request $number, opened by $author, commit $head: $pushed"
   case $pushed in "ok "[1-9]*) said=$((said + 1)) ;; esac
 done <"$answer.pulls"

@@ -139,13 +139,9 @@ plain_file "$markdown" ||
 # Both files are read once, as text, and only so much of them: a report of
 # tfbraid is a few kilobytes, and a comment has a limit.
 report_json=$(head -c 4194304 <"$report" | jq -cs 'if length == 1 then .[0] else error("not one value") end' 2>/dev/null) || report_json=""
-# Whole lines, up to what a comment can hold beside the first paragraph. awk
-# reads to the end of what head gives it, so that head is never cut off.
-comment_text=$(head -c 262144 <"$markdown" | awk -v max=60000 '
-  cut { next }
-  { n += length($0) + 1; if (n > max) { cut = 1; next } print }
-  END { if (cut) print "\n(The workflow cut the report here: a comment cannot hold all of it. The whole text is the file of the job.)" }
-')
+# What does not fit into a comment is cut where the comment is written
+# (post_comment of github.sh), not here: the summary has all that was read.
+comment_text=$(head -c 262144 <"$markdown")
 
 # The report has to be one: an object of the schema that tfbraid writes, about
 # the command that the workflow says. jq reads it as data.
@@ -194,9 +190,10 @@ if { [ -n "$environment" ] || [ "$by_comment" = true ]; } && [ -n "$digest" ] &&
 # command merge does not merge files that decide about later runs, so the
 # comment does not promise it. merge.sh asks again and by itself.
 not_merged=""
+# ask and control_files, which end a call that hangs.
+# shellcheck source=action/github.sh
+source "$(dirname "${BASH_SOURCE[0]}")/github.sh"
 if [ -n "$method" ]; then
-  # shellcheck source=action/github.sh
-  source "$(dirname "${BASH_SOURCE[0]}")/github.sh"
   control=$(control_files "repos/$GITHUB_REPOSITORY/pulls/$number" "$head")
   case $control in
     none) ;;
@@ -274,27 +271,13 @@ fi
 
 # One comment for each command and directory, replaced by every run: the
 # marker of run.sh, so that either way of commenting finds the other's, if
-# the same identity wrote it.
-dir=${INPUT_WORKING_DIRECTORY:-.}
-key=$(printf '%s' "$dir" | sha256sum | cut -c1-12)
-marker="<!-- tfbraid:$about:$key -->"
-body() { printf '%s\n%s\n\n---\n\n%s\n' "$marker" "$banner" "$comment_text"; }
+# the same identity wrote it (post_comment of github.sh). A comment of anyone
+# else is never touched.
+body() { printf '%s\n\n---\n\n%s\n' "$banner" "$comment_text"; }
 
 echo "tfbraid: comment on $pr about the $about of commit $head"
-body | tail -n +2 >>"$GITHUB_STEP_SUMMARY"
-comments="repos/$GITHUB_REPOSITORY/issues/$number/comments"
-# The last comment of the author that begins with the marker. jq gets the
-# two as values, not as text of its program.
-id=$(GH_TOKEN=$token gh api "$comments?per_page=100" --paginate |
-  jq -r --arg author "$author" --arg marker "$marker" '
-    .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
-  tail -n 1) || id=""
-# An ID is a number, and becomes a part of a path below.
-matches "$id" '^[0-9]+$' || id=""
-if [ -n "$id" ]; then
-  body | GH_TOKEN=$token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
-    fail "could not update the comment (permission pull-requests: write?)"
-else
-  body | GH_TOKEN=$token gh api -X POST "$comments" -F "body=@-" --silent ||
-    fail "could not write the comment (permission pull-requests: write?)"
-fi
+body >>"$GITHUB_STEP_SUMMARY"
+# This command is there to post: a comment that is not written fails the step,
+# and so does a call that GitHub does not answer. Whether GitHub took the
+# comment is then not known.
+post_comment "$number" "$about" "${INPUT_WORKING_DIRECTORY:-.}" "$author" new < <(body) || fail "$not_posted"
