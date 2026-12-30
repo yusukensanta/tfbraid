@@ -49,7 +49,7 @@ esac
 # 2. The approvals of this run. The list has no times, so nobody can say which
 # of two entries is the later one: one rejection for the environment refuses.
 # Every page counts, and an entry of another form refuses, whatever it is of.
-ask --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" ||
+limit=$all_pages fetch --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" ||
   fail "GitHub did not say who approved this run (permission actions: read?)"
 said=$(jq -rs --arg environment "$environment" "$common"'
   if length == 0 or any(.[]; type != "array") then "unreadable" else

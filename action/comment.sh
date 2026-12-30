@@ -194,9 +194,10 @@ if { [ -n "$environment" ] || [ "$by_comment" = true ]; } && [ -n "$digest" ] &&
 # command merge does not merge files that decide about later runs, so the
 # comment does not promise it. merge.sh asks again and by itself.
 not_merged=""
+# ask and control_files, which end a call that hangs.
+# shellcheck source=action/github.sh
+source "$(dirname "${BASH_SOURCE[0]}")/github.sh"
 if [ -n "$method" ]; then
-  # shellcheck source=action/github.sh
-  source "$(dirname "${BASH_SOURCE[0]}")/github.sh"
   control=$(control_files "repos/$GITHUB_REPOSITORY/pulls/$number" "$head")
   case $control in
     none) ;;
@@ -286,16 +287,22 @@ body | tail -n +2 >>"$GITHUB_STEP_SUMMARY"
 comments="repos/$GITHUB_REPOSITORY/issues/$number/comments"
 # The last comment of the author that begins with the marker. jq gets the
 # two as values, not as text of its program.
-id=$(GH_TOKEN=$token gh api "$comments?per_page=100" --paginate |
+id=$(limit=$all_pages ask "$comments?per_page=100" --paginate |
   jq -r --arg author "$author" --arg marker "$marker" '
     .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
   tail -n 1) || id=""
 # An ID is a number, and becomes a part of a path below.
 matches "$id" '^[0-9]+$' || id=""
+# This command is there to post: a comment that is not written fails the step,
+# and so does a call that GitHub does not answer. Whether GitHub took the
+# comment is then not known.
+written=0
 if [ -n "$id" ]; then
-  body | GH_TOKEN=$token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
-    fail "could not update the comment (permission pull-requests: write?)"
+  body | call -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent || written=$?
+  [ "$written" != 124 ] || fail "could not update the comment: GitHub did not answer in time, and the call was ended"
+  [ "$written" = 0 ] || fail "could not update the comment (permission pull-requests: write?)"
 else
-  body | GH_TOKEN=$token gh api -X POST "$comments" -F "body=@-" --silent ||
-    fail "could not write the comment (permission pull-requests: write?)"
+  body | call -X POST "$comments" -F "body=@-" --silent || written=$?
+  [ "$written" != 124 ] || fail "could not write the comment: GitHub did not answer in time, and the call was ended"
+  [ "$written" = 0 ] || fail "could not write the comment (permission pull-requests: write?)"
 fi

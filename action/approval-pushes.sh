@@ -2,6 +2,10 @@
 # Who pushed to a branch, as GitHub tells it. For approval.sh, which sets
 # token and answer, a file, and for e2e/pushes.sh, which asks the real GitHub.
 
+# call, which asks GitHub and ends a call that hangs.
+# shellcheck source=action/github.sh
+. "$(dirname "${BASH_SOURCE[0]}")/github.sh"
+
 # The programs of an approval answer with one line, whose first word is theirs.
 # An ID is a number, and written as one is: digits, without a fraction or an
 # exponent. In another form, one ID could pass for two. IDs are compared as
@@ -18,12 +22,14 @@ most_answer=8388608 # bytes, several times what so many entries have
 
 # who_pushed BRANCH HEAD: "ok" with the IDs of everyone who pushed to BRANCH,
 # given as it stands in a URL. Else one word for why the list does not say it:
-# unknown, long, none, who, head, part, or unreadable.
+# unknown, late, long, none, who, head, part, or unreadable. late is a list
+# that GitHub did not give in time.
 who_pushed() {
   local branch=$1 head=$2 pushed=""
-  GH_TOKEN=$token gh api --paginate "repos/$GITHUB_REPOSITORY/activity?ref=refs%2Fheads%2F$branch&per_page=100" 2>/dev/null |
-    head -c $((most_answer + 1)) >"$answer" || pushed=unknown
-  [ "$(wc -c <"$answer")" -le "$most_answer" ] || pushed=long
+  limit=$all_pages call --paginate "repos/$GITHUB_REPOSITORY/activity?ref=refs%2Fheads%2F$branch&per_page=100" |
+    head -c $((most_answer + 1)) >"$answer" ||
+    case ${PIPESTATUS[0]} in 124) pushed=late ;; *) pushed=unknown ;; esac
+  [ "$pushed" = late ] || [ "$(wc -c <"$answer")" -le "$most_answer" ] || pushed=long
   if [ -n "$pushed" ]; then
     echo "$pushed"
     return 0

@@ -237,7 +237,12 @@ copy of the report as the command read it, written by this job: read that
 one in later steps, not the file that was downloaded, which can say
 something else to another reader. The step succeeds when it has
 posted, whatever the result in the report is: a blocked apply fails the job
-that ran it, not this one.
+that ran it, not this one. A call to GitHub that gets no answer is ended, after
+30 seconds, or 120 for the list of the comments, and the step fails where the
+comment was not written for that: whether GitHub took it is then not known.
+In [one job with a token](#one-job-with-a-token), where the job that ran tfbraid
+writes the comment itself, the same end is a warning in the log, and the step
+ends as tfbraid did.
 
 It replaces only a comment that its own token wrote (`comment-author`). The
 marker that a comment of tfbraid begins with is no secret, and a comment of
@@ -305,7 +310,9 @@ no job.
 Otherwise, and also if GitHub gives no answer, or one that it cannot read, it
 fails with exit code 1 and gives no output, and the steps after it do not
 run: do not give it `continue-on-error`, and no later step an `if` with
-`always()`. It installs nothing.
+`always()`. A question that GitHub does not answer within 30 seconds, or within
+120 where it is a list of several pages or the plan of an approval by a comment,
+is ended and counts as no answer. It installs nothing.
 
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly

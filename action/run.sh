@@ -729,24 +729,37 @@ if [ -n "$comment_text" ]; then
         echo "tfbraid: warning: could not write the comment: this machine has neither sha256sum nor shasum"
       else
         comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+        # ask and call, which end a call that hangs: tfbraid has ended, and the
+        # step must end as well. They give the token to gh alone.
+        token=$comment_token
+        # shellcheck source=action/github.sh
+        . "$(dirname "${BASH_SOURCE[0]}")/github.sh"
         # Only a comment that this token wrote is replaced, the last such one.
         # The marker is no secret: anyone who can comment on the pull request
         # can begin a comment with it, and that comment is never touched.
-        id=$(GH_TOKEN=$comment_token gh api "$comments?per_page=100" --paginate |
+        id=$(limit=$all_pages ask "$comments?per_page=100" --paginate |
           jq -r --arg author "$comment_author" --arg marker "$marker" '
             .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
           tail -n 1) || id=""
         # An ID is a number, and becomes a part of a path below.
         matches "$id" '^[0-9]+$' || id=""
+        # The comment decides nothing: without it the step ends as tfbraid
+        # did, and the log says why there is none.
+        written=0
         if [ -n "$id" ]; then
           printf '%s\n%s\n' "$marker" "$comment_text" |
-            GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
-            echo "tfbraid: warning: could not update the comment (permission pull-requests: write?)"
+            call -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent || written=$?
+          how="could not update the comment"
         else
           printf '%s\n%s\n' "$marker" "$comment_text" |
-            GH_TOKEN=$comment_token gh api -X POST "$comments" -F "body=@-" --silent ||
-            echo "tfbraid: warning: could not write the comment (permission pull-requests: write?)"
+            call -X POST "$comments" -F "body=@-" --silent || written=$?
+          how="could not write the comment"
         fi
+        case $written in
+          0) ;;
+          124) echo "tfbraid: warning: $how: GitHub did not answer in time, and the call was ended. The report is in the summary of the job" ;;
+          *) echo "tfbraid: warning: $how (permission pull-requests: write?)" ;;
+        esac
       fi
     fi
   fi

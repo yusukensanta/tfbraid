@@ -1,28 +1,49 @@
-# What comment.sh and merge.sh ask GitHub alike. It is read by them (source) and
-# not run. They set token, and define jq so that it reads no file of the home
+# How the scripts of the action ask GitHub. It is read by them (source) and not
+# run. They set token, and define jq so that it reads no file of the home
 # directory.
 
-# In seconds: how long one call may take, and how long the files of a pull
-# request may take together.
+# In seconds: how long one call may take; a list that is asked for with all of
+# its pages, or a download; and the files of a pull request together.
 one_call=30
+all_pages=120
 all_files=60
 
-# ask ARGUMENTS: what GitHub answers. What it says instead of an answer is not
-# shown: it is text from outside. A call that hangs is ended; macOS has no
-# timeout, so the script looks at the clock itself.
-ask() {
-  local out pid code=0 until=$((SECONDS + one_call))
-  out=$(mktemp "${RUNNER_TEMP:?}/tfbraid-merge.XXXXXX")
-  GH_TOKEN=$token gh api "$@" <&0 >"$out" 2>/dev/null &
+# call ARGUMENTS: gh api with the token, and with the standard input and output
+# of the caller. What gh says instead of an answer is not shown: it is text
+# from outside. Every call to GitHub of the scripts that comment, approve, and
+# merge is made here, so that none can hang: a call that takes longer than
+# one_call, or than limit where the caller sets it, is ended, and the code is
+# 124 then. macOS has no timeout, so the script looks at the clock itself. Only
+# gh is given the token.
+call() {
+  local pid code=0 until=$((SECONDS + ${limit:-$one_call}))
+  GH_TOKEN=$token gh api "$@" <&0 2>/dev/null &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     if [ "$SECONDS" -ge "$until" ]; then
+      # Asked to end, and ended a second later if it has not: a program that
+      # does not listen must not hold the script either.
       kill "$pid" 2>/dev/null || true
-      break
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -9 "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 124
     fi
     sleep 0.1
   done
   wait "$pid" 2>/dev/null || code=$?
+  return "$code"
+}
+
+# ask ARGUMENTS: what GitHub answers, as text. It is read from a file, so that
+# the caller does not wait for what an ended call left behind.
+ask() {
+  local out code=0
+  out=$(mktemp "${RUNNER_TEMP:?}/tfbraid-github.XXXXXX")
+  call "$@" >"$out" || code=$?
   cat "$out"
   rm -f "$out"
   return "$code"

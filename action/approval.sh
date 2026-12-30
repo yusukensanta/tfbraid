@@ -73,16 +73,30 @@ esac
 matches "${GITHUB_RUN_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_RUN_ID is not the ID of a run"
 matches "${GITHUB_REPOSITORY_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
 
-# What the programs below share, and who pushed.
+# What the programs below share, who pushed, and call, which asks GitHub and
+# ends a call that hangs (github.sh).
 # shellcheck source=action/approval-pushes.sh
 . "$(dirname "${BASH_SOURCE[0]}")/approval-pushes.sh"
 
 nobody="is counted to github-actions[bot], the token of a job, and nobody can tell which person is behind it: who approves could be the same one. Where one person works alone, the input self-approval: \"true\" allows it"
 
-# ask PATH...: what GitHub answers, in the file $answer, byte for byte. What it
-# says instead of an answer is not shown: it is text from outside.
+# late: GitHub did not answer in time, and the call was ended. Every question
+# of this script is one that the approval depends on, so each such end is a
+# refusal.
+late() {
+  fail "GitHub did not answer in time, and the question was ended. Nothing is approved without the answer: $again"
+}
+
+# fetch PATH...: what GitHub answers, in the file $answer, byte for byte. What
+# it says instead of an answer is not shown: it is text from outside. A list
+# that is asked for with all of its pages gets the time of one (limit).
 answer=$(mktemp "${RUNNER_TEMP:?}/tfbraid-approval.XXXXXX")
-ask() { GH_TOKEN=$token gh api "$@" >"$answer" 2>/dev/null; }
+fetch() {
+  local code=0
+  call "$@" >"$answer" || code=$?
+  [ "$code" != 124 ] || late
+  return "$code"
+}
 
 # What follows sets head, the commit; number, the pull request; starters, the
 # IDs of who started its plan; and said, "ok" with who approved, as ID:login.
@@ -100,7 +114,7 @@ fi
 # commit is the approved one. Another base branch would bring a .tfbraid/ of
 # its own. The branch is compared whole, by its bare name: a branch that is
 # itself called "origin/main" is another one than main.
-ask "repos/$GITHUB_REPOSITORY/pulls/$number" || fail "GitHub did not say what the pull request is now (permission pull-requests: read?)"
+fetch "repos/$GITHUB_REPOSITORY/pulls/$number" || fail "GitHub did not say what the pull request is now (permission pull-requests: read?)"
 now=$(jq -rs --arg number "$number" --arg head "$head" --arg base "$base" --arg repo "$GITHUB_REPOSITORY_ID" --arg self "$self" "$common"'
   if length != 1 or (.[0] | type) != "object" then "unreadable" else
     .[0] |
@@ -162,6 +176,7 @@ else
   unsure="so nobody can tell whether the approver is one of them"
   case $pushed in
     "ok "*) approver=$(someone_else "$starters $author ${pushed#ok }") ;;
+    late) late ;;
     unknown) fail "GitHub did not say who pushed to the branch of the pull request (permission contents: read?), $unsure" ;;
     long) fail "the branch of the pull request has more than $most_pushes pushes, also counting earlier branches of that name, and no more are read, $unsure. Open a pull request from a new branch" ;;
     none) fail "GitHub has no list of who pushed to the branch of the pull request, $unsure. If the push was just now, $again" ;;

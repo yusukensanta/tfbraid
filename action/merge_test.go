@@ -1002,7 +1002,7 @@ func TestMergeEndsWhereGitHubHangs(t *testing.T) {
 			if took := time.Since(start); took > 20*time.Second {
 				t.Errorf("it took %s", took)
 			}
-			if left, _ := filepath.Glob(filepath.Join(m.fake, "tfbraid-merge.*")); left != nil {
+			if left, _ := filepath.Glob(filepath.Join(m.fake, "tfbraid-github.*")); left != nil {
 				t.Errorf("files that were left: %v", left)
 			}
 		})

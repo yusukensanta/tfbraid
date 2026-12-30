@@ -63,7 +63,7 @@ fi
 # 2. The list, as the default branch has it now: without a ref, GitHub takes
 # that branch. The ID says who it is, since a login can change hands. The
 # login has to fit as well, since it is what people read who review the list.
-ask "repos/$GITHUB_REPOSITORY/contents/$approvers" ||
+fetch "repos/$GITHUB_REPOSITORY/contents/$approvers" ||
   fail "there is no list of approvers, $approvers on the default branch, or GitHub did not give it (permission contents: read?)"
 # Where a key stands twice in an object, jq takes the last one, and who
 # reviews the list can have read the first. Read piece by piece, the list then
@@ -97,7 +97,7 @@ esac
 # 3. The comment, as it is now. One that was edited or deleted since is an
 # approval that was taken back. The field for an app has to be there: without
 # it nobody can tell that there was none.
-ask "repos/$GITHUB_REPOSITORY/issues/comments/$comment" ||
+fetch "repos/$GITHUB_REPOSITORY/issues/comments/$comment" ||
   fail "GitHub did not give the comment again: it was deleted, or the job may not read it (permission pull-requests: read?)"
 still=$(jq -rs --slurpfile event "$GITHUB_EVENT_PATH" --arg id "$comment" --arg who "$author_id" --arg issue "/repos/$GITHUB_REPOSITORY/issues/$number" "$common"'
   if length != 1 or (.[0] | type) != "object" then "unreadable" else
@@ -134,7 +134,7 @@ whole='
 # Runs of a fork can have the same commit, and are nobody of this repository
 # and no plan of it, so they are left out. One that has not ended can have
 # another answer.
-ask --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/$plan_workflow/runs?event=pull_request&head_sha=$head&per_page=100" ||
+limit=$all_pages fetch --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/$plan_workflow/runs?event=pull_request&head_sha=$head&per_page=100" ||
   fail "GitHub did not give the runs of the workflow $plan_workflow (permission actions: read? Is it the name of the file?)"
 plan=$(jq -rs --arg head "$head" --arg number "$number" --arg repo "$GITHUB_REPOSITORY_ID" --arg self "$self" "$common$whole"'
   all_of("workflow_runs") | if type == "string" then . else
@@ -175,7 +175,7 @@ fi
 # of another plan before anything is applied. A run that was started again has
 # the time of the last start. Should GitHub still list what an earlier attempt
 # left, it is older than that, and no answer of the last attempt.
-ask --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$artifact&per_page=100" ||
+limit=$all_pages fetch --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$artifact&per_page=100" ||
   fail "GitHub did not say what the plan left (permission actions: read?)"
 made=$(jq -rs --arg name "$artifact" --arg started "$started" --argjson most "$most_packed" "$common$whole"'
   all_of("artifacts") | if type == "string" then . else
@@ -201,8 +201,10 @@ esac
 # and it is read as a stream: nothing of it becomes a file.
 unzip() { env -u UNZIP -u UNZIPOPT -u ZIPINFO -u ZIPINFOOPT unzip "$@" 2>/dev/null </dev/null; }
 type -P unzip >/dev/null || fail "command approval needs unzip to read the plan"
-GH_TOKEN=$token gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$made/zip" 2>/dev/null | head -c $((most_packed + 1)) >"$answer" ||
+limit=$all_pages call "repos/$GITHUB_REPOSITORY/actions/artifacts/$made/zip" | head -c $((most_packed + 1)) >"$answer" || {
+  [ "${PIPESTATUS[0]}" != 124 ] || late
   fail "GitHub did not give the artifact of the plan, or it is larger than a report is"
+}
 [ "$(wc -c <"$answer")" -le "$most_packed" ] || fail "the artifact of the plan is larger than a report is"
 bad_zip="the artifact of the plan cannot be read: it has to have the report as one plain file, $entry, at its top"
 names=$(unzip -Z1 "$answer") || fail "$bad_zip"
