@@ -3,6 +3,8 @@
 package action
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -394,6 +396,33 @@ func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
 		"a block of code below a list item":    {"1. item\n   ```\n", endLeftOut},
 		"a mark beside text in backticks":      {"`<details>` and <details>\n", endLeftOut},
 		"a mark in a list item":                {"- <details>\n", endLeftOut},
+		// Blocks of HTML that go on to a mark of their own, whatever is in
+		// them, an empty line as well: the marks of a block of code in them
+		// are text, and the second one opens a block that has the end. The
+		// script follows none of them.
+		"pre":                           {"<pre>\n\n```\n</pre>\n```\n", endLeftOut},
+		"pre, indented and in capitals": {"   <PRE lang=x>\n\n```\n</PRE>\n```\n", endLeftOut},
+		"script":                        {"<script>\n\n```\n</script>\n```\n", endLeftOut},
+		"style":                         {"<style>\n\n```\n</style>\n```\n", endLeftOut},
+		"textarea":                      {"<textarea>\n\n```\n</textarea>\n```\n", endLeftOut},
+		"an instruction":                {"<?php\n```\n?>\n```\n", endLeftOut},
+		"a declaration":                 {"<!DOCTYPE html\n```\n>\n```\n", endLeftOut},
+		"CDATA":                         {"<![CDATA[\n```\n]]>\n```\n", endLeftOut},
+		// A list item that is empty has the block of the next line, and the
+		// mark at the beginning of a line below it opens another one.
+		"a block below an empty list item":     {"-\n  ```\n```\n", "```\n" + endLeftOut},
+		"and below an empty one with a number": {"1.\n   ```\n```\n", "```\n" + endLeftOut},
+		// Below a line that begins with a tag, up to an empty line, Markdown
+		// takes the lines as they are: a comment there is no block of its own,
+		// and a block of code is none.
+		"a comment below details":     {"<details>\n<!--\n-->\n</details>\n", endLeftOut},
+		"a comment below another tag": {"<div>\n<!--\n-->\n", endLeftOut},
+		"a block of code below a tag": {"<details>\n```\n\n</details>\n\n```\n", "```\n" + endLeftOut},
+		// A comment that is closed at once, or open: programs that show
+		// Markdown do not agree.
+		"a comment of no text":               {"<!-->\n", endLeftOut},
+		"a comment of one dash":              {"<!--->\n", endLeftOut},
+		"a comment below details and a line": {"<details>\n\n<!--\n" + lines + "-->\n</details>\n", "-->\n</details>\n" + endFollows + endOfPlan},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+c.opens+lines+endOfPlan, "-->\n")
@@ -465,6 +494,55 @@ func TestCommentKeepsNoEndThatWasInsideABlock(t *testing.T) {
 			body := cutBelowTheLine(t, "### tfbraid plan: error\n\n"+c.opens+lines+c.closes+end, "-->\n", "~~~~~\n", "````\n")
 			if want := "x\n" + c.closes + endFollows + "\n" + end; !strings.HasSuffix(body, want) {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 300)])
+			}
+		})
+	}
+}
+
+// The reports that tfbraid writes have nothing that the script cannot follow,
+// and leave nothing open: a comment of tfbraid that is cut keeps its end. Each
+// report is written by the code that writes it, for the examples of the
+// specification and for a run that failed with an error of many marks. Lines
+// follow it here, so that the cut is behind all of the report, and then an
+// end: the end follows, with nothing to close before the note.
+func TestCommentOfTfbraidIsFollowedToItsEnd(t *testing.T) {
+	examples, err := filepath.Glob(filepath.Join("..", "docs", "spec", "examples", "*.json"))
+	if err != nil || len(examples) < 5 {
+		t.Fatalf("the examples: %v, %v", examples, err)
+	}
+	reports := map[string]string{
+		"a plan with many addresses": longPlan(50, "aws_s3_bucket.logs[\"tenant-%04d\"]"),
+		"a run that failed": report.Failed("plan", time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC),
+			errors.New("bad ``` thing\n````\n~~~\n<details>\n<!--\n<pre>\n- ```\n@someone ![x](http://example.invalid/x.png)")).Markdown(),
+	}
+	for _, file := range examples {
+		name := filepath.Base(file)
+		if name == "export.json" || name == "transaction.json" {
+			continue // not a report
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r report.Report
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		reports[name] = r.Markdown()
+	}
+	if len(reports) < 8 {
+		t.Fatalf("%d reports: the test needs those of the examples", len(reports))
+	}
+	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
+	for name, markdown := range reports {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if !strings.HasPrefix(markdown, "<!-- tfbraid -->\n### tfbraid ") || len(markdown) > 20000 {
+				t.Fatalf("a report of %d bytes that begins with %q", len(markdown), markdown[:min(len(markdown), 80)])
+			}
+			body := cutBelowTheLine(t, markdown+"\n"+lines+endOfPlan)
+			if !strings.Contains(body, markdown+"\n") || !strings.HasSuffix(body, "x\n"+endFollows+endOfPlan) {
+				t.Errorf("the comment ends in %q", body[max(0, len(body)-1200):])
 			}
 		})
 	}

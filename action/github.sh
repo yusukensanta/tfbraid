@@ -166,7 +166,11 @@ most_end=8192
 # This is told for text as tfbraid writes it: marks at the beginning of a line.
 # Where a mark is inside a list item or a block quote, indented after one, or
 # beside text in backticks, Markdown decides by more than this script follows,
-# and nobody can tell here what is open at the cut. Then the end is left out,
+# and nobody can tell here what is open at the cut. So it is for a block of
+# HTML whose end is not an empty line (<pre>, <script>, <style>, <textarea>,
+# <?, <! and a letter, <![CDATA[), and for a block of code or a comment that
+# begins in a block of HTML, below a line that begins with a tag. A report of
+# tfbraid has none of these. Then the end is left out,
 # and the note says so: it could be shown as code, or not at all. So it is
 # where the end does not stand by itself, as one that begins inside a block
 # of code and has the mark that closes it, and where the end is inside a
@@ -184,9 +188,11 @@ fitted() {
   out=$(LC_ALL=C NOTE=$note awk -v max="$most_comment" -v most_end="$most_end" '
     # What is open after the lines that were followed: fence, the mark of a
     # block of code; comment, a comment of HTML; details, how many. unsure says
-    # that the text has something that this program cannot tell, and lists
-    # that it has a list item or a block quote.
-    function fresh() { fence = ""; comment = 0; details = 0; unsure = 0; lists = 0 }
+    # that the text has something that this program cannot tell, lists that
+    # it has a list item or a block quote, and html that the lines since the
+    # last empty one have a line that begins with a tag: Markdown takes these
+    # lines as they are, marks of a block of code and of a comment as well.
+    function fresh() { fence = ""; comment = 0; details = 0; unsure = 0; lists = 0; html = 0 }
     function closed() { return fence == "" && !comment && !details && !unsure }
     # closing: how much it takes to close what is open, counted as lines are.
     function closing() { return (fence != "" ? length(fence) + 2 : 0) + (comment ? 5 : 0) + details * 12 }
@@ -207,8 +213,9 @@ fitted() {
         if (!at) return
         if (at == c) {
           t = substr(t, c + 4)
-          if (substr(t, 1, 1) == ">") t = substr(t, 2)
-          else if (substr(t, 1, 2) == "->") t = substr(t, 3)
+          # <!--> and <!--->: a comment that is closed at once for one
+          # program that shows Markdown, and an open one for another.
+          if (substr(t, 1, 1) == ">" || substr(t, 1, 2) == "->") { unsure = 1; return }
           else if (index(t, "-->")) t = substr(t, index(t, "-->") + 3)
           else { if (first && c == 1) comment = 1; else unsure = 1; return }
         } else if (at == a) { details++; t = substr(t, a + 8) }
@@ -217,7 +224,7 @@ fitted() {
       }
     }
     # follow LINE: what is open after it.
-    function follow(s,    t, c, n, indent, marked) {
+    function follow(s,    t, c, n, indent, marked, low, inside) {
       t = s
       for (indent = 0; substr(t, 1, 1) == " "; indent++) t = substr(t, 2)
       if (fence != "") {
@@ -233,20 +240,27 @@ fitted() {
         return
       }
       if (substr(t, 1, 1) == "\t") indent = 4
+      if (t ~ /^[ \t\r]*$/) { html = 0; return }
+      # A list item can be empty, with what it has on the next line.
       marked = 0
-      while (match(t, /^(>[ \t]*|[-+*][ \t]+|[[:digit:]]+[.)][ \t]+)/)) { t = substr(t, RLENGTH + 1); marked = 1 }
+      while (match(t, /^(>[ \t]*|[-+*]([ \t]+|\r?$)|[[:digit:]]+[.)]([ \t]+|\r?$))/)) { t = substr(t, RLENGTH + 1); marked = 1 }
       if (marked) lists = 1
       c = substr(t, 1, 1)
       n = 0
       if (c == "`" || c == "~") while (substr(t, n + 1, 1) == c) n++
       # A line of backticks with one more behind them is text, not a block.
       if (n >= 3 && !(c == "`" && index(substr(t, n + 1), "`"))) {
-        if (marked || (indent > 0 && lists)) unsure = 1
+        if (marked || html || (indent > 0 && lists)) unsure = 1
         else if (indent < 4) fence = substr(t, 1, n)
         return
       }
+      # A block of HTML that goes on to a mark of its own, whatever is in it.
+      low = tolower(t)
+      if (low ~ /^<(pre|script|style|textarea|\?|![a-z]|!\[cdata\[)/) { unsure = 1; return }
+      inside = html
+      if (low ~ /^<[\/a-z]/) html = 1
       if (!tagged(t)) return
-      if (marked || indent >= 4 || index(t, "`")) { unsure = 1; return }
+      if (marked || indent >= 4 || index(t, "`") || (inside && index(low, "<!--"))) { unsure = 1; return }
       tags(t, 1)
     }
     { line[NR] = $0; size[NR] = length($0) + 2; total += size[NR] }
@@ -286,10 +300,10 @@ fitted() {
       fresh()
       n = 0
       for (i = 1; i < end; i++) {
-        was_fence = fence; was_comment = comment; was_details = details; was_unsure = unsure; was_lists = lists
+        was_fence = fence; was_comment = comment; was_details = details; was_unsure = unsure; was_lists = lists; was_html = html
         follow(line[i])
         if (size[i] + closing() > room) {
-          fence = was_fence; comment = was_comment; details = was_details; unsure = was_unsure; lists = was_lists
+          fence = was_fence; comment = was_comment; details = was_details; unsure = was_unsure; lists = was_lists; html = was_html
           break
         }
         room -= size[i]
