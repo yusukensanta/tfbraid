@@ -22,10 +22,12 @@ rollback, or reconcile without `-base`: these commands now read `.tfbraid/config
 from the base of the pull request, as `origin/` has it, and no longer from the commit
 that is checked out. So the coordinator, the mode, and the other settings are those of
 the base branch there, and a pull request that changes the file no longer changes what
-these commands do in its own job. The job has to fetch the base branch first
-(`fetch-depth: 0` on `actions/checkout`, or a fetch of that branch): without it each of
-these commands ends with an error, where before only a repository with settings of AWS
-in it did. See [Settings in the repository](settings.md#settings-in-the-repository).
+these commands do in its own job. The clone has to have the base branch. The action
+fetches it before these commands, as it does before a plan, and the step fails where
+that fetch fails and the clone has no such branch. A job that runs `tfbraid` itself
+has to fetch the branch first (`fetch-depth: 0` on `actions/checkout`, or a fetch of
+that branch): without it each of these commands ends with an error, where before only
+a repository with settings of AWS in it did. See [Settings in the repository](settings.md#settings-in-the-repository).
 
 Upgrading from v0.5.0 or older: `tfbraid mode aggressive` refuses an `-actor` that is
 not `human:name` before it opens the coordinator, and in one wording: "only a person

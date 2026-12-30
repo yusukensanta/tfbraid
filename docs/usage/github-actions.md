@@ -28,7 +28,19 @@ a base commit from before a change that has landed (`STALE_BASE`, see
 the credentials that `actions/checkout` left in the clone; with
 `persist-credentials: false` on a private repository it fails, the action
 prints a warning and goes on, and tfbraid decides. A base that is a commit or
-a local branch is not fetched. Before `land`, the action also fetches the head
+a local branch is not fetched.
+
+In a job for a pull request, tfbraid reads `.tfbraid/config.yaml` and the settings
+of AWS from the base of the pull request, also for the commands that have no
+`base` or are given none: status and export, and land and reconcile without
+`base` ([Settings in the repository](settings.md#settings-in-the-repository)). The checkout of
+such a job has that branch only with `fetch-depth: 0`, so the action fetches it
+before these commands, too. A fetch that fails is a warning where the clone has
+the branch, and the settings are read from it as the clone has it. Where the clone
+has none, the step fails before tfbraid is started. In a clone with
+`fetch-depth: 1` the fetch brings the history of the base branch along.
+
+Before `land`, the action also fetches the head
 of the pull request, for the check that it is merged; if that fails, nothing is
 said and tfbraid lands with a note. It does not land from the checkout of a
 pull request that is not merged, unless `base` names the base branch. An apply with `wait` that waited for another

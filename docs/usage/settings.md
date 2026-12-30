@@ -74,7 +74,8 @@ no base there. Every command whose base is `HEAD` (status, show, export, mode, a
 land, recover, rollback, and reconcile without `-base` or with `-base HEAD`) reads
 the file from the base of the pull request, as `origin/` has it: the coordinator,
 the mode, and every other setting are those of the base branch, as for plan and
-apply. The job has to have fetched that branch. Without it the command ends with an
+apply. The job has to have fetched that branch, which the GitHub Action does before
+each of these commands. Without it the command ends with an
 error that says so, and does not read the file of the change. A `-base` that names
 another commit is read as it is, and `-coordinator` and `TFBRAID_COORDINATOR` win
 over the file as anywhere.

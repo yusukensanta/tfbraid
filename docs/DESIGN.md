@@ -7489,7 +7489,11 @@ One case is taken from them: in a job of GitHub Actions for a pull request
 from the base of the pull request, `refs/remotes/origin/` and that name, which is
 the commit that the settings of AWS are compared with (13.10). Without that ref in
 the clone the command ends with an error that says to fetch it. A `-base` that
-names another commit is the base, there as anywhere.
+names another commit is the base, there as anywhere. The action fetches that
+branch before every command that it passes no other base to, since the checkout
+of a pull request has no branch of origin by default; the rule stays that of
+tfbraid, and the script only knows that a command without a base in such a job
+needs the branch (`settings_base` of `action/run.sh`).
 A pull request that changes `coordinator` is still applied with the old one, and
 lands with the new one after its merge, where its transaction is not: land it
 with `-coordinator` and the old value. Outside a git repository there is no
