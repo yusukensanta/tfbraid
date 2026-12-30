@@ -104,20 +104,28 @@ func (a *action) stoppedIn(file, begins string, nth int, sig string, more ...str
 const oldBash = "STOP_OLD_BASH=1"
 
 // saysNotWhichProcess takes BASHPID from the copy of approval.sh that
-// putsBefore made: the script reads a variable that no bash sets, as it finds
-// none under bash 3.2, which macOS has.
+// putsBefore made, and from the copy of the script of the test where that is
+// another one that asks which process it is (merge.sh): the script reads a
+// variable that no bash sets, as it finds none under bash 3.2, which macOS
+// has.
 func (a *action) saysNotWhichProcess() {
 	a.t.Helper()
-	path := filepath.Join(filepath.Dir(a.script), "approval.sh")
-	text, err := os.ReadFile(path)
-	if err != nil {
-		a.t.Fatal(err)
+	files := []string{"approval.sh"}
+	if name := filepath.Base(a.script); name == "merge.sh" {
+		files = append(files, name)
 	}
-	if !bytes.Contains(text, []byte("BASHPID")) {
-		a.t.Fatal("approval.sh does not read BASHPID any more: the test shows nothing")
-	}
-	if err := os.WriteFile(path, bytes.ReplaceAll(text, []byte("BASHPID"), []byte("BASHPID_OF_NO_BASH")), 0o700); err != nil {
-		a.t.Fatal(err)
+	for _, name := range files {
+		path := filepath.Join(filepath.Dir(a.script), name)
+		text, err := os.ReadFile(path)
+		if err != nil {
+			a.t.Fatal(err)
+		}
+		if !bytes.Contains(text, []byte("BASHPID")) {
+			a.t.Fatalf("%s does not read BASHPID any more: the test shows nothing", name)
+		}
+		if err := os.WriteFile(path, bytes.ReplaceAll(text, []byte("BASHPID"), []byte("BASHPID_OF_NO_BASH")), 0o700); err != nil {
+			a.t.Fatal(err)
+		}
 	}
 }
 
@@ -125,6 +133,17 @@ func (a *action) saysNotWhichProcess() {
 // the script never came to the line that was put there, which notes that in
 // the file stop-sent.
 func (a *action) runsToTheLine(begins string, more ...string) (string, int) {
+	a.t.Helper()
+	out, code, by := a.runsTheCopy(begins, more...)
+	if by != 0 {
+		a.t.Errorf("the script was ended by the signal %v itself", by)
+	}
+	return out, code
+}
+
+// runsTheCopy is runsToTheLine, and says as well which signal ended the script
+// itself, if one did: the script did not take it.
+func (a *action) runsTheCopy(begins string, more ...string) (string, int, syscall.Signal) {
 	a.t.Helper()
 	cmd := exec.Command("bash", a.script)
 	for name, value := range a.env {
@@ -149,16 +168,16 @@ func (a *action) runsToTheLine(begins string, more ...string) (string, int) {
 	if a.read("stop-sent") == "" {
 		a.t.Fatalf("no signal was sent: the script did not come to the line %q\n%s", begins, out.String())
 	}
-	code := 0
+	code, by := 0, syscall.Signal(0)
 	if exit, ok := err.(*exec.ExitError); ok {
 		code = exit.ExitCode()
 		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			a.t.Errorf("the script was ended by the signal %v itself", status.Signal())
+			by = status.Signal()
 		}
 	} else if err != nil {
 		a.t.Fatal(err)
 	}
-	return out.String(), code
+	return out.String(), code, by
 }
 
 const (

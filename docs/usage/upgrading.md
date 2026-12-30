@@ -183,6 +183,42 @@ where they are given none. See
 [Settings in the repository](settings.md#settings-in-the-repository) for the ways on. A job
 whose file is the same on the base branch goes on as before.
 
+Upgrading from v0.5.0 or older, with an approval by a comment: nothing changes for the
+comments that are there, and for a workflow that is there. The line `tfbraid apply
+<commit> sha256:<digest>` approves the apply alone, as before, and no version merges
+after it. New is a second line, which ends with ` and merge with method <method>` and
+approves the apply and the merge; the comment of a plan shows it only where its step
+is given `merge-method` beside `approval-comment`, which was refused before. A step
+`approval` of an older version refuses that line as no approval, and so does a step of
+this version that is given no `merge-method`, with the refusal `method`. `command:
+merge` in a run on `issue_comment` now asks GitHub whether the comment of the run
+approves the merge, and needs `digest` and `plan-workflow` for it: a workflow that
+merged there on its own design, which no example had, fails until it is set up as
+[approve the merge with the comment](github-actions.md#approve-the-merge-with-the-comment)
+has it. A merge after a review of an environment, in a run on `workflow_run` or
+`workflow_dispatch`, is as it was, with one difference: given `digest`,
+`plan-workflow`, or `self-approval` with any value but `false`, which were ignored
+there, the step now ends with an error and merges nothing, since nothing is compared
+with them. Take them out of that step. A step `approval` after a
+review that is given `merge-method`, which was a warning, is refused: the method there
+comes from the comment of the plan.
+
+Upgrading from v0.5.0 or older, if a step with `command: merge` runs on another event
+than `workflow_run`, `workflow_dispatch`, or `issue_comment`: the step now fails with the
+refusal `event`, before it asks GitHub anything, and merges nothing. Before, it merged
+on every event, as after the review of an environment. That is so on `pull_request`,
+`pull_request_target`, `pull_request_review`, `pull_request_review_comment`,
+`discussion_comment`, `push`, `schedule`, and every other one, in a reusable workflow as
+well, which has the event of the workflow that calls it. No example had such a
+workflow. Move the job that merges into the run that applies after an approval, as
+[merge and land in the same run](github-actions.md#merge-and-land-in-the-same-run) and
+[approve the merge with the comment](github-actions.md#approve-the-merge-with-the-comment)
+have it; until then a person merges, and the workflow to land follows on the push.
+`command: merge` needs `RUNNER_TEMP` to name a directory that the job can write to, on
+every event, as it did before: it keeps what GitHub answers there, and a runner of
+GitHub always sets it. Without one the step merges nothing, and its refusal now names
+`RUNNER_TEMP`.
+
 Upgrading from v0.5.0 or older, with the commands comment and approval of the action, or a
 `github-token` for a job that runs tfbraid: a call to GitHub that gets no answer is now
 ended, after 30 seconds, or 120 for a list of several pages or the download of a plan.
@@ -216,7 +252,9 @@ themselves, where before the shell took it and the script ran on to its end. A s
 that waits for a program at that moment, as the step does that runs tfbraid, still goes
 on when the program has ended, and one that is between two programs ends at once and
 fails the step, with what it had not yet written, a comment or an output, not written;
-what tfbraid itself gets from a cancel has not changed.
+what tfbraid itself gets from a cancel has not changed. `merge.sh` in a run on
+`issue_comment`, while it asks about the approval of the comment, ends that check
+then, and the step has the outputs `merged` `false` and `refusal` `error`.
 
 Upgrading from v0.5.0 or older, if a step gives the action an input that its command
 does not use, such as `digest` with `command: plan`: the step now warns, with the names of

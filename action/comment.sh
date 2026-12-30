@@ -116,14 +116,15 @@ fi
 
 # Where no environment has reviewers, a comment approves, which another
 # workflow answers (approval-comment.sh). The first paragraph then ends with
-# the line to copy.
+# the line to copy. With merge-method as well, that workflow also merges, and
+# the line that approves the merge names the method: only a workflow that asks
+# for it shows that line.
 by_comment=${INPUT_APPROVAL_COMMENT:-false}
 case $by_comment in
   false) ;;
   true)
     [ "$about" = plan ] || fail "approval-comment is for a comment about a plan: what was applied or landed needs no approval any more"
     [ -z "$environment" ] || fail "give environment or approval-comment, not both: a plan is approved in one way"
-    [ -z "$method" ] || fail "merge-method does not go together with approval-comment yet: a workflow that a comment starts applies and does not merge. Merge by hand after the apply"
     ;;
   *) fail "approval-comment must be \"true\" or \"false\"" ;;
 esac
@@ -249,11 +250,29 @@ fi
 if [ "$approvable" = true ] && [ "$by_comment" = true ]; then
   # Alone in its block, so that the button of GitHub copies exactly the line.
   # The words before it must not follow it: a comment with more is none.
-  banner="$banner **To approve,** compare the commit with the one that you read, and write this line, and nothing else, as a new comment. That applies this commit with this plan digest, whatever digest stands below, and nothing else.
+  if [ -n "$method" ]; then
+    # The line that also approves the merge first, since it is what the workflow
+    # is set up for. Each line is a whole comment, and says all that it approves.
+    banner="$banner **To approve the apply and the merge,** compare the commit with the one that you read, and write this line, and nothing else, as a new comment. That applies this commit with this plan digest, whatever digest stands below, and no other. When the apply has succeeded, the run merges this pull request at this commit into its base branch, with the method \`$method\` and by the rules of the branch, and lands the change.
+
+\`\`\`text
+tfbraid apply $head $digest and merge with method $method
+\`\`\`
+
+**To approve the apply alone,** write this line instead. Nothing is merged then: after the apply, a person merges.
 
 \`\`\`text
 tfbraid apply $head $digest
 \`\`\`"
+  else
+    banner="$banner **To approve,** compare the commit with the one that you read, and write this line, and nothing else, as a new comment. That applies this commit with this plan digest, whatever digest stands below, and nothing else."
+    [ -z "$not_merged" ] || banner="$banner **The run will not merge this pull request,** because $not_merged. After the apply, a person merges it."
+    banner="$banner
+
+\`\`\`text
+tfbraid apply $head $digest
+\`\`\`"
+  fi
 elif [ "$approvable" = true ]; then
   banner="$banner **To approve,** open $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and approve the environment \`$environment\`. That applies this commit with the plan digest \`$digest\`, whatever digest stands below,"
   if [ -n "$not_merged" ]; then

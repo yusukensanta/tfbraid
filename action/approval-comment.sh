@@ -25,6 +25,15 @@ matches "$plan_workflow" '^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml$' ||
 [ -z "${INPUT_ENVIRONMENT:-}" ] ||
   refuse input "environment is for the approval by the reviewers of an environment: a comment is not asked of them, so leave it out here"
 [ -z "${INPUT_PR:-}" ] || refuse input "pr is the pull request that the comment is on: leave it out here"
+# What the workflow does after the apply: it merges with this method, or, with
+# nothing here, it does not merge. A comment can approve the apply alone, or the
+# apply and the merge with a method that it names (ADR 0011, "Decided on 27
+# December 2026"). One that names a merge is an approval only where the workflow
+# merges, and with that method: nothing is applied on a word that the run does
+# not keep.
+merges=${INPUT_MERGE_METHOD:-}
+[ -z "$merges" ] || matches "$merges" '^(merge|squash|rebase)$' ||
+  refuse input "merge-method must be merge, squash, or rebase: the method that the job of this workflow merges with after the apply. Leave it out where the workflow does not merge"
 
 # 1. The comment, as it was when it was written. The event has it so, whatever
 # was done to the comment since.
@@ -34,23 +43,40 @@ asked=$(jq -r --arg repo "$GITHUB_REPOSITORY_ID" "$common"'
     or ($comment.id | id | not) or ($issue.number | id | not) or ($comment.body | type) != "string" then "unreadable"
   elif .action != "created" then "action"
   elif ($issue.pull_request | type) != "object" then "issue"
-  elif $comment.body | test("\\Atfbraid apply (?:[0-9a-f]{40}|[0-9a-f]{64}) sha256:[0-9a-f]{64}[ \\t\\r\\n]*\\z") | not then "form"
+  elif $comment.body | test("\\Atfbraid apply (?:[0-9a-f]{40}|[0-9a-f]{64}) sha256:[0-9a-f]{64}(?: and merge with method (?:merge|squash|rebase))?[ \\t\\r\\n]*\\z") | not then "form"
   elif ($comment.user | person | not) or (.sender | person | not) or .sender.id != $comment.user.id
     or ($comment.user.login | test("\\A[A-Za-z0-9][A-Za-z0-9_-]{0,99}\\z") | not) or $comment.user.type != "User" then "who"
   elif $comment.performed_via_github_app != null then "app"
   else ($comment.body | [scan("[0-9a-f]{40,64}")]) as $ids |
-    "ok \($ids[0]) sha256:\($ids[1]) \($issue.number) \($comment.id) \($comment.user.id) \($comment.user.login)" end
+    # The method, of a line that approves the merge as well: its last word. The
+    # line without those words approves the apply alone, and is "apply" here.
+    ($comment.body | if test(" and merge with method ") then [scan("[a-z]+")] | last else "apply" end) as $also |
+    "ok \($ids[0]) sha256:\($ids[1]) \($issue.number) \($comment.id) \($comment.user.id) \($comment.user.login) \($also)" end
 ' "${GITHUB_EVENT_PATH:?}" 2>/dev/null) || asked=unreadable
 an_app="the comment was written by an app that acts for its author: only what a person writes is an approval. Write it in the browser"
 case $asked in
-  "ok "*) read -r _ head digest number comment author_id author_login <<<"$asked" ;;
+  "ok "*) read -r _ head digest number comment author_id author_login also <<<"$asked" ;;
   action) refuse event "only a new comment is an approval, and this run was started by another change of one: let the workflow run on issue_comment with types: [created]" ;;
   issue) refuse event "the comment is on an issue: an approval is a comment on the pull request" ;;
-  form) refuse form "the comment is not an approval. One is exactly the line that the comment with the plan shows, and nothing else: tfbraid apply, the full ID of the commit, and the digest with sha256: before it" ;;
+  form) refuse form "the comment is not an approval. One is exactly the line that the comment with the plan shows, and nothing else: tfbraid apply, the full ID of the commit, and the digest with sha256: before it; and, where it also approves the merge, the words and merge with method and the method after that" ;;
   who) refuse who "GitHub names no person as the author of the comment: a bot, or nobody. Only the comment of a user is an approval" ;;
   app) refuse app "$an_app" ;;
   *) refuse unreadable "the event of this run cannot be read as a comment of this repository" ;;
 esac
+
+# What the comment approves beside the apply: the merge with the method that it
+# names, or nothing. Only one of the three methods, whatever the line had.
+case $also in
+  apply) approved_method="" ;;
+  merge | squash | rebase) approved_method=$also ;;
+  *) refuse unreadable "the event of this run cannot be read as a comment of this repository" ;;
+esac
+if [ -n "$approved_method" ] && [ "$approved_method" != "$merges" ]; then
+  if [ -z "$merges" ]; then
+    refuse method "the comment approves the apply and a merge, and this workflow does not merge: nothing is applied on an approval of more than the run does. Write the line that approves the apply alone, as the comment with the plan shows it"
+  fi
+  refuse method "the comment approves a merge with the method $approved_method, and this workflow merges with $merges: nothing is applied or merged on an approval of another method. Write the line as the comment with the last plan shows it"
+fi
 
 # A later job asks again, and says what the first one found: it is the same,
 # or nothing is applied. All three, so that an output with a wrong name is not

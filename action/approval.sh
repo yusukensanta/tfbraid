@@ -118,7 +118,7 @@ log=9
 # unavailable, unreadable, closed, fork, base, moved, who, job, self,
 # pushes-long, pushes-incomplete, not-approved, rejected, skipped, undecided,
 # form, app, approvers, not-listed, edited, no-plan, running, plan-report,
-# plan-result, digest, and error, which is also what a script that ended
+# plan-result, digest, method, and error, which is also what a script that ended
 # without an answer leaves. Once it has begun, it is not stopped: the error
 # and the word are of one refusal.
 refuse() {
@@ -191,8 +191,9 @@ fetch() {
 
 # What follows sets head, the commit; number, the pull request; starters, the
 # IDs of who started its plan; and said, "ok" with who approved, as ID:login.
-# A comment has a digest as well.
+# A comment has a digest as well, and can approve a merge with a method.
 digest=""
+approved_method=""
 if [ "$GITHUB_EVENT_NAME" = issue_comment ]; then
   # shellcheck source=action/approval-comment.sh
   . "$(dirname "${BASH_SOURCE[0]}")/approval-comment.sh"
@@ -290,6 +291,9 @@ trap '' TERM INT
 echo "tfbraid: $approver approved commit $head for pull request $number"
 outputs="approver=$approver"$'\n'"commit=$head"$'\n'
 [ -z "$digest" ] || outputs+="digest=$digest"$'\n'
+# Only where a comment approved a merge as well: without this output, nothing
+# says that anything but the apply is approved.
+[ -z "$approved_method" ] || outputs+="merge-method=$approved_method"$'\n'
 : "${GITHUB_OUTPUT:?}"
 printf '%s' "$outputs" >>"$GITHUB_OUTPUT" || exit 1
 approved=yes

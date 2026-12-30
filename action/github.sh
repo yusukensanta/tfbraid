@@ -141,10 +141,11 @@ size_of() {
 }
 
 # ask ARGUMENTS: what GitHub answers, as text. It is read from a file, so that
-# the caller does not wait for what an ended call left behind.
+# the caller does not wait for what an ended call left behind. Where there is
+# no place for that file, nothing is asked, and the call fails.
 ask() {
   local out code=0
-  out=$(mktemp "${RUNNER_TEMP:?}/tfbraid-github.XXXXXX")
+  out=$(mktemp "${RUNNER_TEMP:-/nonexistent}/tfbraid-github.XXXXXX" 2>/dev/null) || return 1
   into=$out call "$@" || code=$?
   cat "$out"
   rm -f "$out"

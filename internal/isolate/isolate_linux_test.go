@@ -138,10 +138,14 @@ func TestWhatAnEngineSees(t *testing.T) {
 		"its directory can be written": {Run, "echo x >f && cat f", "x"},
 		"the root cannot":              {Run, "for d in / /usr /etc /dev; do (echo x >$d/tfbraid-test) 2>/dev/null && echo $d; done; echo end", "end"},
 		// Opened, and nothing written: for root these are those of the machine.
-		"nor settings of the kernel":   {Run, "for f in kernel/core_pattern kernel/hostname vm/overcommit_memory; do (: >>/proc/sys/$f) 2>/dev/null && echo $f; done; (: >>/proc/sysrq-trigger) 2>/dev/null && echo sysrq; echo end", "end"},
-		"a small root":                 {Run, "for d in /sys /run /var /root/.ssh /boot /etc/shadow /etc/sudoers /.old; do [ -e $d ] && echo $d; done; echo end", "end"},
-		"a small /dev":                 {Run, "ls /dev; echo x >/dev/null; head -c1 /dev/urandom | wc -c", "fd\nfull\nnull\nrandom\nstderr\nstdin\nstdout\nurandom\nzero\n1"},
-		"nothing open but three files": {Run, "ls /proc/$$/fd | tr '\\n' ' '", "0 1 2"},
+		"nor settings of the kernel": {Run, "for f in kernel/core_pattern kernel/hostname vm/overcommit_memory; do (: >>/proc/sys/$f) 2>/dev/null && echo $f; done; (: >>/proc/sysrq-trigger) 2>/dev/null && echo sysrq; echo end", "end"},
+		"a small root":               {Run, "for d in /sys /run /var /root/.ssh /boot /etc/shadow /etc/sudoers /.old; do [ -e $d ] && echo $d; done; echo end", "end"},
+		"a small /dev":               {Run, "ls /dev; echo x >/dev/null; head -c1 /dev/urandom | wc -c", "fd\nfull\nnull\nrandom\nstderr\nstdin\nstdout\nurandom\nzero\n1"},
+		// No pipe in the line: the shell holds its end of one until the second
+		// program has started, and ls can be there first and see a fourth file.
+		// And not ls alone: a shell may become its only command, which then
+		// lists the directory that it has open itself.
+		"nothing open but three files": {Run, "ls /proc/$$/fd; :", "0\n1\n2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := run(t, s, tt.phase, tt.script)

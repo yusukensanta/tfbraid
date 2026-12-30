@@ -12,7 +12,8 @@ has is in the pages of [docs/usage/](../usage/)); and the workflows of a trial
 since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
 says at which commit they were last there). Under "What the
 trial showed" is what is known from it, and what is still open. `apply_on: merge`
-is not built. A number in brackets is a source at the end, which was read.
+is not built. The merge after an approval by a comment is under "Decided on 27 December
+2026": built, tested with the stand-in, and not tried on GitHub. A number in brackets is a source at the end, which was read.
 "Reasoned" marks what follows from those and was not tried.
 
 ## Context
@@ -297,6 +298,89 @@ the push.
 - **No switch.** An input that turns this off, for a repository whose rules ask for
   a review by code owners, is possible later. Until somebody needs it, there is one
   behaviour to explain.
+
+## Decided on 27 December 2026: the merge after an approval by a comment
+
+Issue 223. All of the above is about a run on `workflow_run`, in which the reviewers of
+an environment approved. Where a comment approves
+([ADR 0011](0011-approval-by-comment.md)), the same two jobs follow the apply, in the
+run that the comment started:
+
+```
+approval  reads; is the comment an approval?        actions, contents,
+                                                    pull-requests: read
+apply     environment tfbraid-apply; the same       runs code of the commit
+          check, then apply of commit and digest    the same, and the role
+applied   checks the report of the apply, posts     pull-requests: write
+          it; outputs committed and digest
+merge     only if committed; command: merge asks    actions: read, contents: write,
+          about the comment again, then merges      pull-requests: write
+land      only if merged; as above                  contents: read, and the role
+```
+
+**What says that the merge may be** is another thing here. After a review it is the
+paragraph that the reviewers read, and its output `merge-method`. A run that a comment
+starts has no such output: the comment of the plan is of another run, and anyone with
+write access can edit it. So the approver says it, in the line that they write:
+`... and merge with method <method>` after the digest. The line without those words
+approves the apply alone, and is never merged.
+
+**The job asks by itself.** In a run on `issue_comment`, `command: merge` goes through
+steps 1 to 3 above, and then runs the script of `command: approval` on the event of the
+run, with its own method. It merges only if that check passes now, the line is the one
+of a merge with the method of the step, and the commit, the plan digest (a new input
+of the merge, `digest`, from the report of the apply), and the pull request are those
+of the comment. Then steps 4 to 8 follow, unchanged. ADR 0011 has the checks, the
+three new words of a refusal (`apply-only`, `method`, `approval`), and what stays
+unsafe.
+
+**The job with the strongest token reads more here than after a review.** After a
+review it reads nothing that the code of the change wrote but one word of the job
+before it. Here it takes two such words, `committed` and the digest, and neither can
+make a merge out of a comment that does not approve one. But it also runs all of the
+script of `command: approval`, and that script downloads the artifact of the plan and
+reads it: a zip that the code of the change could have made, since the job that
+planned ran that code. The zip is read by `unzip`, and the report in it by `jq`, in a
+process that holds the token of this job, with `contents: write`, and that has the name
+of the branch and the runs of the plan from GitHub. So a fault in `unzip` or `jq` that
+such a file could use is, in this job, a fault beside a token that can write the
+repository; in the job `approval` it is one beside a token that can read. The script
+bounds what it reads, as ADR 0011 says under "The zip": 8 MiB of the download, one
+entry by its whole name that is no link, 4 MiB of it as a stream, no file but the zip
+itself, and the tools get neither the token nor a name from the file as an argument.
+The file is read only after a person on the list has named the commit, who did not
+start a plan of it unless the step has `self-approval: "true"`; who opened the pull
+request and who pushed is asked after it. The check cannot run without the
+token, since every question of it is one to GitHub, so this is said here and not
+taken away. A check in a job of its own, with a token that reads, whose answer the
+job `merge` takes, would be the word of a job before it again, which is what this
+decision is against.
+
+**The event decides the path, and the command takes three.** At first every event but
+`issue_comment` was merged on as after a review, so a merge step in a run on
+`pull_request_review_comment`, or with no event at all, asked nobody whether anything
+was approved. Now the event is a decision of its own, the first one after the inputs:
+
+- `workflow_run`, the run that answers a plan, and `workflow_dispatch`, a run that a
+  person starts and whose job names an environment (the apply by hand of the usage
+  page): the approval was the review of an environment, and the command is as above.
+  It refuses the inputs of the check there (`digest`, `plan-workflow`,
+  `self-approval`), which would otherwise look as if they were compared.
+- `issue_comment`: the comment of the run has to approve the merge, as said here.
+- Every other event, and none: the refusal `event`, before GitHub is asked anything,
+  so without a comment on the pull request, and no merge. `pull_request`,
+  `pull_request_target`, `pull_request_review`, `pull_request_review_comment`,
+  `discussion_comment`, `push`, and `schedule` are such events. A reusable workflow has
+  the event of its caller, so `workflow_call` is never the name.
+
+`workflow_dispatch` is taken because it merged before, and a repository can have built
+the merge behind its apply by hand; the file of such a run can be that of any branch,
+so the command protects nothing there that the token of the job does not already give
+away, and the gate is the environment. No example merges in such a run, and it was not
+tried.
+
+**Still open,** beside what is under "What the trial showed": the whole of this on
+GitHub. It is tested with the stand-in only.
 
 ## `apply_on: merge`: an issue of its own
 

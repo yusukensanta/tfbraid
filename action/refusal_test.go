@@ -26,6 +26,7 @@ var approvalRefusals = map[string][]string{
 		"the plan that this run answers is of another commit than head names", "the plan that this run answers is not of the pull request that pr names",
 		"set plan-workflow to the file name", "environment is for the approval by the reviewers", "pr is the pull request that the comment is on",
 		"head, digest, and actor are not what the comment says",
+		"merge-method must be merge, squash, or rebase: the method that the job", "merge-method is for an approval by a comment",
 	},
 	"event": {
 		"command approval works in a run on workflow_run only", "the run that this one answers was not started by a pull request",
@@ -75,6 +76,7 @@ var approvalRefusals = map[string][]string{
 	},
 	"plan-result": {"did not end with something to apply"},
 	"digest":      {"the digest of the comment is not that of the last plan"},
+	"method":      {"and this workflow does not merge", "the comment approves a merge with the method"},
 	"error":       {"nobody is left who approved", "the approval could not be checked: the script ended before it had an answer"},
 }
 
@@ -144,6 +146,7 @@ func TestApprovalSaysWhyInOneWord(t *testing.T) {
 		"plan-report": func(g *commentGate) { g.zip = zipOf(g.t, zipEntry{"another.json", planReport(approvedCommit), 0o644}) },
 		"plan-result": withReport(strings.Replace(planReport(approvedCommit), `"result": "ok"`, `"result": "error"`, 1)),
 		"digest":      withReport(strings.Replace(planReport(approvedCommit), approvedDigest, "sha256:"+strings.Repeat("0", 64), 1)),
+		"method":      func(g *commentGate) { g.says(mergeLine("squash")) },
 	}
 	// timeout is a call that hangs: TestApprovalRefusesWhereGitHubHangs.
 	said := []string{"timeout"}

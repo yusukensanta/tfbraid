@@ -26,11 +26,16 @@ inputs:
       said yes, takes environment, head, pr, base, self-approval, and github-token, and installs
       nothing either. In a run on issue_comment it refuses unless the comment approves a plan, by
       somebody on the list .tfbraid/approvers.json of the default branch, and takes base,
-      plan-workflow, self-approval, and github-token, and, in a later job of the run that asks
-      again, head, digest, and actor as the first one found them.
+      plan-workflow, self-approval, merge-method, and github-token, and, in a later job of the run
+      that asks again, head, digest, and actor as the first one found them.
       merge merges the pull request whose change was applied, in a job of its
       own that runs no code of it: it takes head, pr, base, merge-method, working-directory,
-      comment-author, and github-token, and installs nothing.
+      comment-author, and github-token, and installs nothing. It merges in a run on workflow_run
+      or workflow_dispatch, after the review of an environment, and in a run on issue_comment,
+      and refuses on every other event before it asks GitHub anything. In a run on issue_comment it
+      merges only if the comment that started the run approves the merge as well, with that
+      method: it asks GitHub about the comment itself, as approval does, and takes digest,
+      plan-workflow, and self-approval for that.
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
@@ -79,7 +84,9 @@ inputs:
       a digest is the approval of one commit. For reconcile with apply-base, the digest of the
       repair, from the output of an earlier run. For rollback, the digest of the plan of the
       rollback, sha256: and 64 digits, from the output of a run without one: with it the rollback
-      is applied, without it only planned.
+      is applied, without it only planned. For merge after an approval by a comment it is
+      required: the plan digest that was applied, the output digest of the comment about the
+      apply, and the comment has to name the same. After a review merge refuses it.
     default: ""
   auto-approve:
     description: For apply, and for reconcile with apply-base, "true" applies whatever the plan is now. Refused for rollback, which the action applies by digest only.
@@ -228,6 +235,7 @@ inputs:
     description: >-
       For approval, "true" also takes the approval of who started the plan, opened the pull
       request, or pushed to its branch, for a repository where one person works alone. By default it is refused.
+      For merge after an approval by a comment, the same, as the steps that approve have it.
     default: "false"
   merge-method:
     description: >-
@@ -235,19 +243,26 @@ inputs:
       also merges the pull request with this method after the apply, and lands: the first
       paragraph then says so, and the output merge-method is what to give to merge. Where the
       commit changes files that decide about later runs, which merge leaves to a person, it says
-      that instead, and the output is empty. For merge it
-      is required: that output, so that the run does what the comment said.
+      that instead, and the output is empty. With approval-comment in place of environment, the
+      first paragraph has a second line to copy, which approves the apply and the merge with this
+      method; the line of the apply alone stays, and never merges. For approval by a comment, the
+      method that the workflow merges with after the apply, and nothing where it does not merge:
+      a comment that approves a merge is an approval only with this method. For merge it
+      is required: that output, so that the run does what the comment said, or, after an approval
+      by a comment, the method that the workflow names, which the comment has to name as well.
     default: ""
   plan-workflow:
     description: >-
       For approval by a comment, and only there, the file name of the workflow that plans, such
       as tfbraid-plan.yml. Its runs for the commit say who started a plan of it, and the last one
-      has the plan, in the artifact tfbraid-plan.
+      has the plan, in the artifact tfbraid-plan. For merge after an approval by a comment, the
+      same, since merge asks about the approval again.
     default: ""
   approval-comment:
     description: >-
       For comment about a plan, "true" says that a comment approves it: the first paragraph then
-      ends with the line to copy. Not together with environment or merge-method.
+      ends with the line to copy, which approves the apply alone. With merge-method there is a
+      second line, which approves the apply and the merge. Not together with environment.
     default: "false"
 
 outputs:
@@ -298,8 +313,10 @@ outputs:
   merge-method:
     description: >-
       For comment about a plan, the method of merging that the first paragraph names, for the job
-      that merges. Empty where the comment does not say that the run merges.
-    value: ${{ steps.comment.outputs.merge-method }}
+      that merges. Empty where the comment does not say that the run merges. For approval by a
+      comment, the method that the comment approves a merge with; empty where it approves the
+      apply alone, and nothing is merged then.
+    value: ${{ steps.comment.outputs.merge-method || steps.approval.outputs.merge-method }}
   merged:
     description: >-
       For merge, "true" if the pull request is merged at the commit that was applied, by this
@@ -311,11 +328,14 @@ outputs:
   refusal:
     description: >-
       For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
-      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base.
+      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base;
+      event, in a run on an event that merge does not take;
+      and after an approval by a comment also approval, apply-only, or method, and error where
+      the runner stopped the step while it asked about the approval.
       For approval, why nothing is approved, in one word: input, event, again, runner, timeout,
       unavailable, unreadable, closed, fork, base, moved, who, job, self, pushes-long,
       pushes-incomplete, not-approved, rejected, skipped, undecided, form, app, approvers,
-      not-listed, edited, no-plan, running, plan-report, plan-result, digest, or error
+      not-listed, edited, no-plan, running, plan-report, plan-result, digest, method, or error
     value: ${{ steps.merge.outputs.refusal || steps.approval.outputs.refusal }}
   approver:
     description: >-
@@ -493,6 +513,7 @@ runs:
         INPUT_DIGEST: ${{ inputs.digest }}
         INPUT_ACTOR: ${{ inputs.actor }}
         INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
+        INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: 'exec "$GITHUB_ACTION_PATH/action/approval.sh"'
     # The merge of what was applied, by a job that runs no code of the pull
@@ -508,4 +529,7 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        INPUT_DIGEST: ${{ inputs.digest }}
+        INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
+        INPUT_SELF_APPROVAL: ${{ inputs.self-approval }}
       run: 'exec "$GITHUB_ACTION_PATH/action/merge.sh"'

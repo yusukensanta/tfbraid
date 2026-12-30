@@ -116,7 +116,7 @@ action builds from source at the pinned commit.
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
 | `comment-author` | plan, apply, land, comment, merge | the login that the token writes comments as; default `github-actions[bot]`, the token of a job. Only a comment of this author is replaced |
-| `approval-comment` | comment about a plan | `true` says that a comment approves the plan: the first paragraph then ends with the line to copy. Not together with `environment` or `merge-method`; default `false` |
+| `approval-comment` | comment about a plan | `true` says that a comment approves the plan: the first paragraph then ends with the line to copy. Not together with `environment`; default `false` |
 | `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
 | `pr` | comment | default: the pull request of the event |
 | `pr` | land | the pull request whose transaction lands, as `owner/repo#number`; default: the pull request of the event. A run on a push or one that a person starts has none: without `pr` the step then ends with an error and lands nothing. Land takes `pr` or `tx`, and not both |
@@ -128,14 +128,16 @@ action builds from source at the pinned commit.
 | `head`, `pr` | approval after a review | required: the commit that was planned, by its full ID, and the pull request |
 | `environment`, `pr` | approval by a comment | refused: the comment is on the pull request, and no reviewers are asked |
 | `plan-workflow` | approval by a comment | required: the file name of the workflow that plans, such as `tfbraid-plan.yml`. Refused after a review |
+| `merge-method` | approval by a comment | the method that the workflow merges with after the apply, `merge`, `squash`, or `rebase`; nothing where it does not merge. A comment that approves a merge is an approval only with this method. The line of the apply alone is one in any case. Refused after a review |
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
 | `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main` (or `remotes/origin/main`, `refs/remotes/origin/main`), which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
-| `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
+| `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment`, or `approval-comment`: then the paragraph has a second line to copy, which approves the apply and the merge with this method, see [approve the merge with the comment](#approve-the-merge-with-the-comment) |
 | `self-approval` | approval | `true` also takes the approval of who started the plan, opened the pull request, or pushed to its branch; default `false` |
 | `github-token` | approval after a review | required: a token with `actions: read`, `contents: read` for who pushed to the branch, and `pull-requests: read` |
 | `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers and for who pushed to the branch, and `pull-requests: read` |
 | `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, as for approval |
-| `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval |
+| `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval. After an approval by a comment, the method that the workflow names, which the comment has to name as well |
+| `digest`, `plan-workflow`, `self-approval` | merge after an approval by a comment | `digest` is required: the plan digest that was applied, the output `digest` of the comment about the apply. The other two are as for the approval, which the command asks about again. After a review, in a run on `workflow_run` or `workflow_dispatch`, the first two are refused, and so is every value of `self-approval` but `false` |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
 | `fail-on-blocked` | plan, apply, land, status, reconcile, export, rollback | default: `false` for plan, `true` otherwise. A rollback without `digest` whose plan waits for its approval does not fail the step by default: see [roll back by hand](#roll-back-by-hand) |
 
@@ -197,7 +199,8 @@ a run that was refused have it, too: use it only where `result` is `ok`,
 see [roll back by hand](#roll-back-by-hand)), `transaction`, `report` (path of the JSON),
 `comment-file`, `approvable` (for a comment with `environment` or
 `approval-comment`: whether there is something to approve), `merge-method` (for a
-comment that says that the run merges: how), `committed` (for a comment about an
+comment that says that the run merges: how; for an approval by a comment that also
+approves a merge: its method, and empty where the comment approves the apply alone), `committed` (for a comment about an
 apply: whether the change is applied), `approver` (for approval: the login of who
 approved), for merge `merged` and `merge-commit`, and, after a refusal of a merge or
 of an approval, `refusal`: why, in one word. The words of a merge are under
@@ -387,13 +390,23 @@ does that runs tfbraid, goes on when the program has ended, and one that is
 between two programs ends at once and fails the step, without the comment or
 the outputs that it had not yet written. What tfbraid itself gets from a
 cancel is what it got before the steps were their scripts: the signal is for
-the process of the step.
+the process of the step. One step does more: `command: merge` in a run on
+`issue_comment`, while it asks about the approval again, see
+[approve the merge with the comment](#approve-the-merge-with-the-comment).
+Outside of that check, and on every other event, `command: merge` is stopped as the
+other steps are: a signal that ends the script at once (TERM) while it waits for GitHub
+to answer the request to merge can leave the step without outputs and the pull request
+merged. An attempt of the job after it finds the merge and says so.
 
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly
 `tfbraid apply <commit> <digest>`, by somebody on the list
-`.tfbraid/approvers.json` of the default branch. It takes `base`, `plan-workflow`
-(the file name of the workflow that plans), `self-approval`, and `github-token`, and
+`.tfbraid/approvers.json` of the default branch. That line approves the apply alone.
+With ` and merge with method <method>` after the digest, and nothing else, the line
+approves the apply and the merge with that method: it is an approval only where
+`merge-method` gives the step the same method, and the output `merge-method` then has
+it. It takes `base`, `plan-workflow`
+(the file name of the workflow that plans), `self-approval`, `merge-method`, and `github-token`, and
 refuses `environment` and `pr`, which it does not use. `head`, `digest`, and `actor`
 (`human:` and the approver) are what an earlier job of the run found, all three or
 none, and have to be the same again. Its outputs are `approver`, `commit`, and
@@ -435,6 +448,7 @@ with a comment, to write the line as a new comment.
 | `no-plan` | by a comment: GitHub has no plan of this commit for the pull request by the workflow of `plan-workflow`, or the plan left no report that GitHub still keeps | plan again, and approve that plan |
 | `running` | by a comment: a plan of the commit has not ended | wait for it, read it, and write a new comment |
 | `digest` | by a comment: the digest is not that of the last plan of the commit | read that plan, and write the line of its comment |
+| `method` | by a comment: the comment approves a merge, and the workflow does not merge, or merges with another method | write the line as the comment of the last plan shows it; for the apply alone, the line without the words about the merge |
 | `plan-result` | by a comment: the last plan of the commit ended with nothing that can be applied | see the comment of the plan |
 | `plan-report` | by a comment: the artifact of the plan is not the report of tfbraid for this commit, or is larger than one | plan again; see that the workflow uploads the report as the example does |
 | `again` | the run was started again, and an approval counts for one attempt | approve again |
@@ -452,6 +466,14 @@ checks nothing out, and is for a job of its own, because the job that applies
 runs code of the pull request and must not hold a token that may merge. The
 workflow is under
 [merge and land in the same run](#merge-and-land-in-the-same-run).
+
+In a run on `issue_comment` the apply was approved by the comment that started the
+run, and the command merges only if that comment approves the merge as well, with
+the method of the step. It asks GitHub about the comment itself, with every question
+of `command: approval` and the answers as they are at that moment, and takes
+`digest`, `plan-workflow`, and `self-approval` for it. A comment that approves the
+apply alone is never merged. The workflow is under
+[approve the merge with the comment](#approve-the-merge-with-the-comment).
 
 `command: export` gives the numbers of [Measuring](measuring.md#measuring) for the last 28
 days: the JSON as `report`, and the three rates as a table in the summary of the
@@ -557,6 +579,7 @@ the landing after it in [another](../../e2e/merge/README.md). A landing on a pus
 [apply by hand](#apply-by-hand) ran in [a third](../../e2e/land/README.md), the landing without
 its environment. An [approval by a comment](#approve-with-a-comment) ran in
 [a fourth](../../e2e/approval-comment/README.md). All were without a cloud and with OpenTofu. **These were written and not run on GitHub:**
+[the merge after an approval by a comment](#approve-the-merge-with-the-comment),
 [land](#land) by hand, [recover by hand](#recover-by-hand),
 [roll back by hand](#roll-back-by-hand),
 [reconcile](rollback-and-reconcile.md#reconcile),
@@ -1183,7 +1206,27 @@ that comment. The word is also the output `refusal`:
 | `fork` | it is from another repository | find out what was applied |
 | `again` | the run was started again; the change can have been rolled back since | see `tfbraid status`, and merge by hand if the transaction is COMMITTED |
 | `unfinished` | GitHub did not say how it ended, or said that it merged and the pull request does not show it | look again in some minutes. If it is merged, run the failed job again |
-| `unreadable` | an answer of GitHub is missing or not known; or it did not give the whole list of the files, as with 3000 or more | look at the files, and merge by hand |
+| `unreadable` | an answer of GitHub is missing or not known; or it did not give the whole list of the files, as with 3000 or more; or, after the review of an environment, the job has no directory that it can write the answers to (`RUNNER_TEMP`), and asked nothing about the pull request | look at the files, and merge by hand; for the directory, see that `RUNNER_TEMP` names one that the job can write to |
+| `event` | the run is on an event that the command does not take (below). GitHub is asked nothing, so there is no comment on the pull request: the log and the summary of the run say it | let the workflow merge in a run that the command takes, and merge this pull request by hand |
+| `error` | after an approval by a comment: the runner stopped the step while it asked about the approval again. Nothing was asked to be merged, and there is no comment | look at the pull request, and merge by hand if it is to be merged |
+| `apply-only` | after an approval by a comment: the comment approves the apply alone | merge by hand |
+| `method` | after an approval by a comment: the comment approves a merge with another method than the job has | merge by hand, with the method that was approved; and give the workflow of the plan and this one the same `merge-method` |
+| `approval` | after an approval by a comment: asked again by this job, the approval does not stand. The comment was edited or deleted, its author is not on the list any more, a plan of the commit was started again, or another check of `command: approval` refuses: the error before it in the log says which, and the sentence names its word. Or the commit, the digest, or the pull request that the job was given is not that of the comment. Or the job has no directory that it can write the answer of the check to (`RUNNER_TEMP`), or cannot remove the file of that answer | see the table of `command: approval` for the word. If the pull request is to be merged all the same, a person merges it |
+
+**The event of the run says which approval the apply had,** and `command: merge` takes
+three events. On `workflow_run`, as in the workflow above, and on `workflow_dispatch`,
+as in a workflow to [apply by hand](#apply-by-hand) that names an environment, the
+approval was the review of the environment, and the command merges as this section
+says. There it checks no comment and no approval itself: the review of the environment
+is the approval, so a job that merges on these events must come after a job that an
+environment with required reviewers holds back, as `merge` comes after `apply` in the
+workflow above. On `issue_comment` it merges only where the comment of the run
+[approves the merge](#approve-the-merge-with-the-comment). On every other event, such as
+`pull_request`, `pull_request_target`, `pull_request_review`,
+`pull_request_review_comment`, `discussion_comment`, or `push`, and where the runner
+names none, it refuses with `event` before it asks GitHub anything, and merges nothing:
+there, nothing says which approval there was. A reusable workflow has the event of the
+workflow that calls it.
 
 **If somebody else asked GitHub to merge a moment before,** the command waits for
 that request and makes none of its own. If the pull request is then merged at the
@@ -1416,16 +1459,270 @@ approver have to be allowed.
 **For one root module in each repository.** Every comment starts every such
 workflow, and the name of the artifact, `tfbraid-plan`, is fixed.
 
-**This run applies and does not merge.** `merge-method` is refused together with
-`approval-comment`, so [merge and land in the same run](#merge-and-land-in-the-same-run)
-is for an approval by reviewers only. Merge by hand after the apply, and the workflow
-[Land](#land) runs on the push.
+**This run applies and does not merge.** After the apply, a person merges, and the
+workflow [Land](#land) runs on the push. For a run that also merges and lands, see
+[approve the merge with the comment](#approve-the-merge-with-the-comment) below.
 
 What is said above about `concurrency` and about the merge goes for this apply, too.
 This workflow ran on GitHub in
 [a trial of this repository](../../e2e/approval-comment/README.md), without a cloud, in a
 public repository, and with one person who approved their own change.
 [ADR 0011](../adr/0011-approval-by-comment.md) has the reasons, and what is not known.
+
+### Approve the merge with the comment
+
+Decided on 27 December 2026: an approval by a comment can lead all the way, as
+[an approval of an environment does](#merge-and-land-in-the-same-run), if the line that
+is copied says so. There are two lines, and each is a whole comment:
+
+```text
+tfbraid apply <commit> sha256:<digest>
+tfbraid apply <commit> sha256:<digest> and merge with method <method>
+```
+
+The first approves the apply alone, and never merges, in any workflow and with any
+version of the action. Every comment that was written before the second line existed
+is of that form. The second approves the apply and the merge of that commit with the
+method that it names, `merge`, `squash`, or `rebase`, and nothing else is read from a
+comment: no other words, letters, or spaces, and no method that is not one of the
+three.
+
+A repository shows the second line only if its workflows ask for it. To the step
+`comment` of the plan's comment, beside `approval-comment`, add the method that your
+repository allows:
+
+```yaml
+          merge-method: squash
+```
+
+The first paragraph of the comment then has both lines, each in a block of its own:
+the one that also merges first, with what it leads to, and the one for the apply alone.
+Where the commit changes [files that decide about later runs](#merge-and-land-in-the-same-run),
+it has the line of the apply alone, and says that the run will not merge. Then use
+this workflow in place of "tfbraid apply by comment", with the same method in it:
+
+```yaml
+name: tfbraid apply, merge, and land by comment
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  # Anyone who can comment can start this job, so it holds nothing: it reads.
+  approval:
+    if: >-
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, 'tfbraid apply ') &&
+      contains(github.event.comment.body, ' sha256:')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # for the runs of the plan and its artifact
+      contents: read # for the list of approvers, and who pushed to the branch
+      pull-requests: read
+    outputs:
+      approver: ${{ steps.approval.outputs.approver }}
+      commit: ${{ steps.approval.outputs.commit }}
+      digest: ${{ steps.approval.outputs.digest }}
+      # The method, if the comment approves the merge as well, and else nothing.
+      merge-method: ${{ steps.approval.outputs.merge-method }}
+    steps:
+      - id: approval
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: approval
+          base: main
+          plan-workflow: tfbraid-plan.yml
+          # What the job merge below merges with. A comment that approves a
+          # merge with another method is refused here, before anything is applied.
+          merge-method: squash
+          github-token: ${{ github.token }}
+
+  apply:
+    needs: approval
+    if: needs.approval.outputs.commit != ''
+    runs-on: ubuntu-latest
+    # The default branch is the only one that may deploy. The role of the apply
+    # trusts this environment alone.
+    environment: tfbraid-apply
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    outputs:
+      reported: ${{ steps.apply.outputs.report != '' }}
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      # First, before anything of the pull request is here: the same again, and
+      # with the same answer. If it refuses, no later step runs.
+      - id: approval
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: approval
+          base: main
+          plan-workflow: tfbraid-plan.yml
+          merge-method: squash
+          head: ${{ needs.approval.outputs.commit }}
+          digest: ${{ needs.approval.outputs.digest }}
+          actor: human:${{ needs.approval.outputs.approver }}
+          github-token: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: "${{ steps.approval.outputs.commit }}" }
+      # ... credentials that may change resources, setup-terraform ...
+      - run: terraform init
+      - id: apply
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: apply
+          base: origin/main
+          pr: ${{ github.repository }}#${{ github.event.issue.number }}
+          head: ${{ steps.approval.outputs.commit }}
+          digest: ${{ steps.approval.outputs.digest }}
+          actor: human:${{ steps.approval.outputs.approver }}
+          wait: 15m
+      - if: ${{ !cancelled() && steps.apply.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-apply
+          retention-days: 30
+          path: |
+            ${{ steps.apply.outputs.report }}
+            ${{ steps.apply.outputs.comment-file }}
+
+  applied:
+    needs: [approval, apply]
+    if: ${{ !cancelled() && needs.apply.outputs.reported == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    outputs:
+      committed: ${{ steps.applied.outputs.committed }}
+      digest: ${{ steps.applied.outputs.digest }}
+    steps:
+      # No checkout: this job runs nothing of the pull request.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-apply
+          path: ${{ runner.temp }}/tfbraid-apply
+      - id: applied
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: comment
+          about: apply
+          report-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-report.json
+          comment-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-comment.md
+          head: ${{ needs.approval.outputs.commit }}
+          pr: ${{ github.repository }}#${{ github.event.issue.number }}
+          github-token: ${{ github.token }}
+
+  merge:
+    needs: [approval, applied]
+    # Only what the report of the apply says is applied. The second half only
+    # skips the job after a comment that approves the apply alone: it decides
+    # nothing, since the step asks GitHub about the comment itself.
+    if: needs.applied.outputs.committed == 'true' && needs.approval.outputs.merge-method != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25 # the command ends by itself before that
+    permissions:
+      actions: read # for the check of the approval, as in the job approval
+      contents: write # to merge; it reads the list of approvers with it, too
+      pull-requests: write # to say it on the pull request if it cannot
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      # The only step. This job has the strongest token of the workflow: no
+      # checkout, and nothing that is installed. Unlike the job that merges
+      # after a review, the step fetches one thing that the change could have
+      # made: the report of the plan, from its artifact, which the check of
+      # the approval reads.
+      - id: merge
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: merge
+          head: ${{ needs.approval.outputs.commit }}
+          digest: ${{ needs.applied.outputs.digest }}
+          pr: ${{ github.repository }}#${{ github.event.issue.number }}
+          base: main
+          # Written here, and taken from no job: the comment has to name it.
+          merge-method: squash
+          plan-workflow: tfbraid-plan.yml
+          github-token: ${{ github.token }}
+
+  # A merge with the token of a job starts no workflow, so the workflow "Land"
+  # does not run for it. This is its job, in the same environment.
+  land:
+    needs: merge
+    if: needs.merge.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    # No reviewers; the default branch as the only one that may deploy.
+    environment: tfbraid-base
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      # The base branch as it is now, and not the commit of the merge: another
+      # change can have landed since, and its outputs must not go back.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: main } # with files in Git LFS, also lfs: true
+      # ... credentials, setup-terraform ...
+      - run: terraform init
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: land
+          pr: ${{ github.repository }}#${{ github.event.issue.number }}
+```
+
+**This workflow was written and not run on GitHub.** The scripts are tested with a
+stand-in for `gh`; a trial is still to come.
+
+**What the job `merge` checks.** It does not take the word of the jobs before it. It
+asks GitHub everything that `command: approval` asks, as the answers are at that
+moment: the comment of the event is one of the two lines, by a person on the list of
+the default branch, not edited or deleted since, not written through an app; its
+author did not start a plan of the commit, open the pull request, or push to its
+branch, unless `self-approval: "true"` is in this step as in the two others; the digest
+is that of the last plan of the commit; the pull request is open, for `base`, and the
+commit is its last one. Then, by itself: the line is the one that approves a merge;
+its method is the `merge-method` of the step; its commit is `head`; its digest is
+`digest`, which the report of the apply named as applied; and the comment is on the
+pull request of `pr`. After that it does what every merge does: the first attempt of
+the run only, no files that decide about later runs, no merge queue, and a request to
+GitHub that names the commit and passes no rule.
+
+**If the runner stops the job `merge`** while it asks about the approval, where the
+run is cancelled or its time is over (TERM, INT), the step ends that check and its
+question to GitHub, removes its file, and has `merged` `false` and `refusal` `error`,
+with exit code 143 or 130. It has asked for no merge then, and writes no comment.
+Outside of that check the step is stopped as the other steps are: it ends at once,
+without the outputs that it had not yet written. Under a bash before version 4 whose
+`sh` does not say which process started it, the step cannot tell itself from a copy
+that it has just started: stopped during the check, it then ends with the code of the
+signal and does nothing else: it has no outputs, the check ends by itself, and the
+file of its answer stays in `RUNNER_TEMP`. The
+tests of this send the signals themselves, on Linux.
+
+**The method is in four places**, and they have to agree: the step `comment` of the
+plan's comment, both steps `approval`, and the step `merge`. If you change it, a line
+that was copied from an older comment is refused with `method`, before anything is
+applied. Plan again, or write the line with the new method.
+
+**A comment that approves the apply alone** applies, and the jobs `merge` and `land`
+are skipped. If the job `merge` runs all the same, as in a workflow without that
+condition, it refuses with `apply-only`.
+
+**Each run answers the comment that started it**, and reads no other comment. A later
+comment that approves the apply alone does not stop the run of an earlier one that
+approves a merge. To take an approval back, edit or delete its comment: the next
+check refuses it, and the job `merge` checks once more, before it asks GitHub to
+merge.
+
+What is said under [merge and land in the same run](#merge-and-land-in-the-same-run)
+goes for this workflow as well: what to know before you add it, the words of a
+refusal, and what to do if the run ends in between. The token of the job `merge`
+needs `actions: read` here, which the other workflow does not.
 
 ## Apply by hand
 

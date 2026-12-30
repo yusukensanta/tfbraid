@@ -14,7 +14,7 @@ coordinator          -      plan apply land status reconcile export recover roll
 base                 -      plan apply land reconcile recover rollback approval merge
 head                 -      plan apply comment approval merge
 pr                   -      plan apply land comment approval merge
-digest               -      apply reconcile rollback approval
+digest               -      apply reconcile rollback approval merge
 auto-approve         false  apply reconcile
 wait                 -      apply rollback
 actor                -      apply land reconcile recover rollback approval
@@ -38,7 +38,7 @@ about                plan   comment
 report-file          -      comment
 comment-file         -      comment
 environment          -      comment approval
-self-approval        false  approval
-merge-method         -      comment merge
-plan-workflow        -      approval
+self-approval        false  approval merge
+merge-method         -      comment approval merge
+plan-workflow        -      approval merge
 approval-comment     false  comment
