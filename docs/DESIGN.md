@@ -7696,8 +7696,12 @@ ends with 0, or it has `refusal` alone and ends with another code, and never
 both or a part: from the moment it writes what it found, and while it ends, the
 script ignores the signals. `refusal` is written wherever the script can write
 it: not where a signal ends the process before the first lines of the script
-have set up how it ends, nor where the signal is KILL. Such a step fails by the
-signal and has no output, of an approval or of a refusal. A report that is cut for a comment keeps its end
+have set up how it ends, nor where the signal is KILL, nor where the process
+that is stopped cannot tell whether it is the script or a copy of it that the
+script has just started (a bash before version 4, with an `sh` that does not
+name its parent): a copy that wrote `refusal` would put it beside the outputs
+of an approval. Such a step fails by the signal and has no output, of an
+approval or of a refusal. A report that is cut for a comment keeps its end
 only where every line down to it, and the end itself, is of a kind that the
 script follows wholly, and the end is outside of every block there: a block
 of code whose marks begin a line, text in backticks that its line closes, and

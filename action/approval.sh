@@ -18,7 +18,8 @@
 # be had is a refusal, with exit code 1. The outputs of an approval, which the
 # next steps need, are written as the last thing, and whatever else ends the
 # script ends it with 1 as well, or with 143 or 130 where the runner ended it
-# (TERM, INT): then, too, the output refusal is written and nothing is left.
+# (TERM, INT): then, too, the output refusal is written and nothing is left,
+# but where the process cannot tell whether it is the script (own, below).
 # A step has the outputs of an approval and ends with 0, or it has the output
 # refusal alone and ends with another code: once the script comes to write
 # what it found, and while it ends, it is not stopped any more. Only a
@@ -46,14 +47,18 @@ log=1
 # must write nothing, and end no call of the script. bash says which process
 # it is from version 4 on. An older one (macOS has 3.2) does not, and there a
 # program that this process starts is asked for its parent. Where that cannot
-# be had, this is taken for the script: a refusal that is written twice is
-# still a refusal, and one that is not written is none.
+# be had, it says so with the code 2, and who asks decides. Told to end by a
+# signal, such a process writes nothing and ends by the code of the signal: a
+# copy that wrote a refusal would put it beside the outputs of an approval
+# that the script goes on to write, and a step that fails with no output is
+# no approval. Where the script ends in any other way, it is taken for the
+# script, and writes its refusal: a copy does not come there.
 own() {
   local parent
   if [ -z "${BASHPID:-}" ]; then
-    parent=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || return 0
+    parent=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || return 2
     case $parent in
-      "" | *[![:digit:]]*) return 0 ;;
+      "" | *[![:digit:]]*) return 2 ;;
     esac
   fi
   # With the code said: a return without one, in what a trap runs, gives the
@@ -65,7 +70,7 @@ own() {
 ended() {
   trap '' TERM INT
   trap - EXIT
-  own || return 0
+  own || [ "$?" = 2 ] || return 0
   [ -z "$answer" ] || rm -f "$answer" "$answer.pipe"
   if [ "$approved" != yes ]; then
     # Where the log cannot be written to, or the output, it is a refusal all
@@ -86,7 +91,9 @@ trap ended EXIT
 # an exit from there would end it without the output.
 stopped() {
   trap '' TERM INT
-  own || exit "$1"
+  # Without the end of the script: a process that cannot tell whether it is
+  # the script would write the refusal there.
+  own || { trap - EXIT; exit "$1"; }
   if declare -F end_call >/dev/null; then end_call; fi
   ends_with=$1
   ended

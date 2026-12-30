@@ -431,9 +431,11 @@ func TestApprovalThatIsStoppedBeforeItHasItsLogSaysSo(t *testing.T) {
 }
 
 // Under a bash that does not say which process it is, the script asks sh.
-// Where sh does not say it either, the script takes itself for the script: a
-// stop is a refusal that is written, and not one that nobody wrote.
-func TestApprovalThatCannotTellWhichProcessItIsWritesItsRefusal(t *testing.T) {
+// Where sh does not say it either, a process that is told to end cannot tell
+// whether it is the script or a copy of it, and writes nothing: the step
+// fails by the code of the signal, with no output and no approval. What it
+// leaves is the file of the answer, in the directory of the runner.
+func TestApprovalThatCannotTellWhichProcessItIsWritesNothingWhenStopped(t *testing.T) {
 	for name, sh := range map[string]string{"sh fails": "exit 1", "sh says no number": "echo no", "sh says nothing": "exit 0"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -446,11 +448,59 @@ func TestApprovalThatCannotTellWhichProcessItIsWritesItsRefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			out, code := g.stoppedAt(`approver=$(someone_else "$starters $author")`, 1, "TERM", oldBash)
-			if code != 143 || out != endedWithoutAnswer || g.read("output") != "refusal=error\n" {
+			if code != 143 || out != "" || g.read("output") != "" {
 				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
 			}
 			if g.read("sh-asked") == "" {
 				t.Error("sh was not asked: the test shows nothing")
+			}
+		})
+	}
+}
+
+// The output refusal is never beside the outputs of an approval. A copy of
+// the script that is told to end, where neither bash nor sh says which
+// process it is, was taken for the script and wrote the refusal, and the
+// script went on and approved. The copy is made here: it does what a signal
+// has the script do, before the approver is found. Where the script is not
+// stopped and refuses by itself, it writes its refusal as ever.
+func TestCopyThatCannotTellWhichProcessItIsWritesNoRefusal(t *testing.T) {
+	for name, sh := range map[string]string{"sh fails": "exit 1", "sh says no number": "echo no", "sh says nothing": "exit 0"} {
+		prepare := func(t *testing.T) *gate {
+			g := newGate(t)
+			g.write("event.json", g.event)
+			g.write("pull.json", g.pull)
+			g.write("approvals.json", g.approvals)
+			g.writePushes()
+			if err := os.WriteFile(filepath.Join(g.fake, "bin", "sh"), []byte("#!/usr/bin/env bash\necho asked >>\"$FAKE/sh-asked\"\n"+sh+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return g
+		}
+		for _, at := range []string{`approver=$(someone_else "$starters $author")`, `who_pushed "$branch" "$head"`} {
+			t.Run(name+", an approval, before "+at, func(t *testing.T) {
+				t.Parallel()
+				g := prepare(t)
+				g.putsBefore("approval.sh", at, 1, `( stopped 143 ) || true; echo "$?" >"$FAKE/copy-code"`)
+				g.saysNotWhichProcess()
+				out, code := g.ask()
+				if want := "approver=reviewer\ncommit=" + approvedCommit + "\n"; code != 0 || out != approvedInLog || g.read("output") != want {
+					t.Errorf("exit %d, outputs %q, want %q\n%s", code, g.read("output"), want, out)
+				}
+				if g.read("sh-asked") == "" || g.read("copy-code") != "0\n" {
+					t.Errorf("sh was asked %q and the copy ran %q: the test shows nothing", g.read("sh-asked"), g.read("copy-code"))
+				}
+			})
+		}
+		t.Run(name+", a refusal", func(t *testing.T) {
+			t.Parallel()
+			g := prepare(t)
+			g.putsBefore("approval.sh", `approver=$(someone_else "$starters $author")`, 1, `( stopped 143 ) || true`)
+			g.saysNotWhichProcess()
+			g.approvals = []any{}
+			out, code := g.ask()
+			if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::") || strings.Count(out, "\n") != 1 || !regexp.MustCompile(`^refusal=[a-z-]+\n$`).MatchString(g.read("output")) {
+				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
 			}
 		})
 	}
