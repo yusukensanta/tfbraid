@@ -1036,7 +1036,8 @@ func notSettled(skipped map[string][]report.TxRef) report.Finding {
 	slices.SortFunc(holding, func(a, b report.TxRef) int { return strings.Compare(a.Tx, b.Tx) })
 	again := []string{"tfbraid", "reconcile"}
 	if len(holding) > 0 {
-		f.NextActions = afterHolders(holding, again)
+		f.NextActions = afterHolders(holding, nil, again)
+		f.Message += holdsAfterRecover(holding)
 	} else {
 		f.NextActions = []report.Action{{Action: "retry", Command: again}}
 	}

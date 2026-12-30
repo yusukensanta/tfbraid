@@ -148,7 +148,6 @@ func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away [
 	}
 	held := f
 	held.NextActions = nil
-	var wait []report.TxRef
 	for _, a := range away {
 		holders, err := flying.holders(a)
 		if err == nil && under[a] != "" { // the object is moved, and the state has it there
@@ -171,17 +170,15 @@ func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away [
 				continue
 			}
 			held.ConflictsWith = append(held.ConflictsWith, ref)
-			// One of this pull request waits for the merge, unless it is
-			// QUARANTINED: that one waits for recover, whoever asks.
-			if !opt.own(ref) || ref.Status == string(registry.Quarantined) {
-				wait = append(wait, ref)
-			}
 		}
 	}
 	var out []report.Finding
 	if len(held.Addresses) > 0 {
-		held.NextActions = append(afterHolders(wait, nil), report.Action{Action: "ask_human"})
-		held.Message += " Another transaction holds these resources, or released them while this plan was made: see first how it ends."
+		// One of this pull request waits for the merge and is not waited
+		// for. A QUARANTINED one of it waits for recover, whoever asks.
+		held.NextActions = append(afterHolders(held.ConflictsWith, opt.own, nil), report.Action{Action: "ask_human"})
+		held.Message += " Another transaction holds these resources, or released them while this plan was made: see first how it ends." +
+			holdsAfterRecover(held.ConflictsWith)
 		out = append(out, held)
 	}
 	if len(f.Addresses) > 0 {

@@ -1476,8 +1476,16 @@ and its landing, by its ID or by its pull request, end `blocked` (exit code
 command. None of them plans or changes the registry, and a transaction whose
 lease has run out counts as the next reservation will see it. A reservation
 that such a transaction is in the way of keeps its conflict finding, with
-`recover` as the next action for that transaction in the place of `wait`:
-waiting does not end it.
+`recover` as the next action for that transaction before `wait`: waiting
+does not end it. The `wait` that follows has it as well. Recover does not
+release what the transaction holds: it leaves it COMMITTED or PARTIAL, and it
+is in the way until it has landed, so the same command right after recover
+is blocked again. Every finding that names the transactions in the way has
+its next actions from the same place: the conflict, `EXCLUSIVE_CHANGE` for a
+plan that could not be made, `STATE_DRIFT` for resources that a plan does
+not find, and `NOT_SETTLED` from reconcile. A QUARANTINED transaction of the
+pull request that asks is recovered and not waited for, since it ends with
+the merge.
 
 **Forgetting.** Every command reads the registry as a whole, and every
 reservation, change of status, and landing writes it as a whole. So it must not

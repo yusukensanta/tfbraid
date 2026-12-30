@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -671,13 +672,27 @@ func TestWhatWasPartialBeforeTheSwitch(t *testing.T) {
 		t.Fatalf("%v, quarantined %q", err, dead)
 	}
 
-	refused := func(when string) {
+	// While one of the transactions in the way is QUARANTINED, the finding
+	// says after the message of the conflict that recover comes first and
+	// frees nothing, and has recover before the wait.
+	refused := func(when, quarantined string) {
 		t.Helper()
-		if rep := f.apply(f.options("e")); rep.Result != report.Blocked || finding(rep, "REAL_RESOURCE").Message != typeMessage || finding(rep, "STRICT_MODE").Code == "" {
+		rep := f.apply(f.options("e"))
+		fd := finding(rep, "REAL_RESOURCE")
+		want := typeMessage
+		if quarantined != "" {
+			want += holdsAfterRecover([]report.TxRef{{Tx: quarantined, Status: "QUARANTINED"}})
+		}
+		if rep.Result != report.Blocked || fd.Message != want || finding(rep, "STRICT_MODE").Code == "" {
 			t.Errorf("%s, a new change: %+v %+v", when, rep, rep.Findings)
 		}
+		first := report.Action{Action: "recover", Command: []string{"tfbraid", "recover", quarantined}}
+		if last := fd.NextActions[len(fd.NextActions)-1]; (quarantined != "") != reflect.DeepEqual(fd.NextActions[0], first) ||
+			last.Action != "wait" || (quarantined != "") != slices.Contains(last.AfterTx, quarantined) {
+			t.Errorf("%s, a new change: next actions %+v", when, fd.NextActions)
+		}
 	}
-	refused("before the retries")
+	refused("before the retries", dead)
 	for _, name := range names {
 		if err := os.Remove(filepath.Join(flags, name)); err != nil {
 			t.Fatal(err)
@@ -701,7 +716,7 @@ func TestWhatWasPartialBeforeTheSwitch(t *testing.T) {
 	if rep := f.apply(died); rep.Result != report.OK || rep.Transaction.ID != dead || rep.Transaction.Status != "COMMITTED" {
 		t.Errorf("after recover: %+v %+v", rep, rep.Findings)
 	}
-	refused("after them")
+	refused("after them", "")
 }
 
 // A run of reconcile from its beginning: the difference that it puts down to

@@ -11,7 +11,8 @@ that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`,
 next action `recover` with its command. Before, each ended with an error and exit code
 1, and `land -pr` said that the pull request had no transaction. And where a QUARANTINED
 transaction is in the way of a plan or an apply, the next action of the conflict is
-`recover` for it, where it was `wait`. That holds for every finding that names the
+`recover` for it, where it was `wait`, and a `wait` for it follows: recover leaves the
+transaction COMMITTED or PARTIAL, and it holds its resources until it has landed. That holds for every finding that names the
 transactions in the way: a conflict, `EXCLUSIVE_CHANGE` for a plan that could not be
 made, `STATE_DRIFT` for resources that were not found, and `NOT_SETTLED` from reconcile.
 

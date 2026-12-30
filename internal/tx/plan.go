@@ -1312,6 +1312,23 @@ func (opt PlanOptions) refusedBy(d registry.Decision, writes []report.Write, sho
 	}
 	for i := range findings {
 		f := &findings[i]
+		// A QUARANTINED one of this pull request is recovered and not
+		// waited for: what it is after that, COMMITTED or PARTIAL, ends with
+		// the merge or with this apply, and the next run says which.
+		for j, a := range f.NextActions {
+			if a.Action != "wait" {
+				continue
+			}
+			a.AfterTx = filter(a.AfterTx, func(tx string) bool {
+				return !slices.ContainsFunc(f.ConflictsWith, func(ref report.TxRef) bool {
+					return ref.Tx == tx && ref.PRRef == opt.PRRef && ref.Status == string(registry.Quarantined)
+				})
+			})
+			if f.NextActions[j] = a; len(a.AfterTx) == 0 {
+				f.NextActions = slices.Delete(slices.Clone(f.NextActions), j, j+1)
+			}
+			break
+		}
 		own := slices.IndexFunc(f.ConflictsWith, func(ref report.TxRef) bool {
 			return ref.PRRef == opt.PRRef && ref.Status == string(registry.Committed)
 		})
@@ -1430,8 +1447,9 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 				f.NextActions = append(f.NextActions, report.Action{Action: "split", SplitAddresses: f.Addresses})
 			}
 			// A transaction that is QUARANTINED ends by recover, and never
-			// by waiting.
-			f.NextActions = append(f.NextActions, afterHolders(f.ConflictsWith, nil)...)
+			// by waiting; and it holds its footprint after that.
+			f.NextActions = append(f.NextActions, afterHolders(f.ConflictsWith, nil, nil)...)
+			f.Message += holdsAfterRecover(f.ConflictsWith)
 		}
 		out = append(out, *f)
 	}

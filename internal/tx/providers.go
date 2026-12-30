@@ -215,7 +215,8 @@ func (opt PlanOptions) wholeStateHeld(reg registry.Registry, command string) (re
 			f.ConflictsWith = append(f.ConflictsWith, ref)
 		}
 	}
-	f.NextActions = afterHolders(f.ConflictsWith, nil)
+	f.NextActions = afterHolders(f.ConflictsWith, nil, nil)
+	f.Message += holdsAfterRecover(f.ConflictsWith)
 	return f, len(f.ConflictsWith) > 0
 }
 
