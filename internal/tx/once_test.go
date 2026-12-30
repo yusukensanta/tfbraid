@@ -325,3 +325,20 @@ func TestARepairWithNothingLeftAsksForNoApproval(t *testing.T) {
 		t.Errorf("a write: %+v", rep)
 	}
 }
+
+// Whatever kind of transaction waits for an approval, and whether a digest of
+// another plan was given or none, the answer says that nothing was reserved
+// or applied: what to do next depends on it.
+func TestEveryAnswerToAnotherPlanSaysThatNothingWasDone(t *testing.T) {
+	for _, kind := range []string{"change", "rollback", "repair"} {
+		for _, given := range []bool{false, true} {
+			text := askAgain(kind, given)
+			if !strings.Contains(text, "reserved or applied") {
+				t.Errorf("%s, a digest given: %t: %s", kind, given, text)
+			}
+			if given && !strings.Contains(text, "not the one that was approved") {
+				t.Errorf("%s: %s", kind, text)
+			}
+		}
+	}
+}
