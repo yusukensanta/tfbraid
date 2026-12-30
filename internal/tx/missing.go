@@ -178,7 +178,7 @@ func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away [
 		// for. A QUARANTINED one of it waits for recover, whoever asks.
 		held.NextActions = append(afterHolders(held.ConflictsWith, opt.own, nil), report.Action{Action: "ask_human"})
 		held.Message += " Another transaction holds these resources, or released them while this plan was made: see first how it ends." +
-			holdsAfterRecover(held.ConflictsWith)
+			holdsAfterRecover(held.ConflictsWith, opt.own)
 		out = append(out, held)
 	}
 	if len(f.Addresses) > 0 {

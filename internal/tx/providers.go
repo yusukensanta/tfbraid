@@ -229,7 +229,7 @@ func (opt PlanOptions) wholeStateHeld(reg registry.Registry, command string) (re
 	}
 	f.Message += "What the engine said is in the log of the run."
 	f.NextActions = afterHolders(f.ConflictsWith, opt.own, nil)
-	f.Message += holdsAfterRecover(f.ConflictsWith)
+	f.Message += holdsAfterRecover(f.ConflictsWith, opt.own)
 	return f, len(f.ConflictsWith) > 0
 }
 

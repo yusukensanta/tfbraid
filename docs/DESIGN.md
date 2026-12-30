@@ -1485,7 +1485,13 @@ its next actions from the same place: the conflict, `EXCLUSIVE_CHANGE` for a
 plan that could not be made, `STATE_DRIFT` for resources that a plan does
 not find, and `NOT_SETTLED` from reconcile. A QUARANTINED transaction of the
 pull request that asks is recovered and not waited for, since it ends with
-the merge.
+the merge: the message says to run the command again after recover, and
+the next actions have no `wait` for it. For one of another pull request the
+landing that is waited for is that pull request's to bring about: its people
+or its jobs retry the apply or merge, and land, so the wait can be one for
+people, and the message says so. Where a person has to decide as well
+(`ask_human`, as for a COMMITTED transaction of the pull request that asks),
+`recover` still comes first.
 
 A landing by pull request (`land -pr`) that finds a transaction which can land
 and another one of the pull request that is QUARANTINED lands the first, and

@@ -1037,7 +1037,7 @@ func notSettled(skipped map[string][]report.TxRef) report.Finding {
 	again := []string{"tfbraid", "reconcile"}
 	if len(holding) > 0 {
 		f.NextActions = afterHolders(holding, nil, again)
-		f.Message += holdsAfterRecover(holding)
+		f.Message += holdsAfterRecover(holding, nil)
 	} else {
 		f.NextActions = []report.Action{{Action: "retry", Command: again}}
 	}

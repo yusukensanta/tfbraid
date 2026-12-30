@@ -50,26 +50,56 @@ func afterHolders(holders []report.TxRef, own func(report.TxRef) bool, again []s
 
 // holdsAfterRecover is what a finding says of the QUARANTINED transactions
 // among its holders, or "": recover comes first and does not free anything.
-func holdsAfterRecover(holders []report.TxRef) string {
-	var ids []string
+//
+// own says which of them are of the pull request that asks, as for
+// afterHolders: nil for none. Such a one is not waited for after recover, so
+// the finding does not say to wait for it, and its next actions have no wait
+// for it. For the others the wait is for a landing that is not the asker's
+// to do: the pull request of the transaction retries or is merged, and
+// lands, by its people or its jobs.
+func holdsAfterRecover(holders []report.TxRef, own func(report.TxRef) bool) string {
+	var mine, theirs []string
 	for _, ref := range holders {
-		if ref.Status == string(registry.Quarantined) && !slices.Contains(ids, ref.Tx) {
-			ids = append(ids, ref.Tx)
+		if ref.Status != string(registry.Quarantined) || slices.Contains(mine, ref.Tx) || slices.Contains(theirs, ref.Tx) {
+			continue
+		}
+		if own != nil && own(ref) {
+			mine = append(mine, ref.Tx)
+		} else {
+			theirs = append(theirs, ref.Tx)
 		}
 	}
-	switch len(ids) {
-	case 0:
-		return ""
-	case 1:
-		return fmt.Sprintf(" Transaction %s is QUARANTINED: its apply was cut off, and waiting does not end that. Run \"tfbraid recover %s\" first. "+
-			"Recover does not release what the transaction holds: unless it finds that nothing was applied, the transaction is COMMITTED or PARTIAL then, "+
-			"and is in the way until it has landed, or was rolled back and the rollback has landed. So wait for that after recover, and then run this command again.",
-			ids[0], ids[0])
+	cut := func(ids []string) string {
+		if len(ids) == 1 {
+			return fmt.Sprintf(" Transaction %s is QUARANTINED: its apply was cut off, and waiting does not end that. Run \"tfbraid recover %s\" first.", ids[0], ids[0])
+		}
+		return fmt.Sprintf(" The transactions %s are QUARANTINED: their applies were cut off, and waiting does not end that. "+
+			"Run \"tfbraid recover\" for each of them first.", strings.Join(ids, ", "))
 	}
-	return fmt.Sprintf(" The transactions %s are QUARANTINED: their applies were cut off, and waiting does not end that. Run \"tfbraid recover\" for each of them first. "+
-		"Recover does not release what a transaction holds: unless it finds that nothing was applied, the transaction is COMMITTED or PARTIAL then, "+
-		"and is in the way until it has landed, or was rolled back and the rollback has landed. So wait for that after recover, and then run this command again.",
-		strings.Join(ids, ", "))
+	out := ""
+	if len(mine) > 0 {
+		out += cut(mine)
+		if len(mine) == 1 {
+			out += " It is of this pull request: recover leaves it COMMITTED or PARTIAL, with what it holds, and nothing waits for it to land, since that follows the merge."
+		} else {
+			out += " They are of this pull request: recover leaves each COMMITTED or PARTIAL, with what it holds, and nothing waits for them to land, since that follows the merge."
+		}
+		if len(theirs) == 0 {
+			out += " After recover, run this command again: it goes on with the pull request."
+		}
+	}
+	if len(theirs) > 0 {
+		the := "the"
+		if len(theirs) > 1 {
+			the = "a"
+		}
+		out += cut(theirs) + " Recover does not release what " + the + " transaction holds: " +
+			"unless it finds that nothing was applied, the transaction is COMMITTED or PARTIAL then, " +
+			"and is in the way until it has landed, or was rolled back and the rollback has landed. " +
+			"That landing is for the pull request of the transaction: its people or its jobs retry the apply or merge, and land it, " +
+			"so the wait can be one for people. So wait for that after recover, and then run this command again."
+	}
+	return out
 }
 
 // quarantined is the answer of a command that is told to go on with a

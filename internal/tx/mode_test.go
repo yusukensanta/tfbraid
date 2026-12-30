@@ -533,13 +533,13 @@ func TestConflictWithTheWholeStateIsNoConflictOnAType(t *testing.T) {
 		"another reads it":   {[]footprint.Claim{write}, []footprint.Claim{claim("r", string(footprint.All)), kind}},
 		"this change has it": {[]footprint.Claim{all}, []footprint.Claim{write, kind}},
 	} {
-		findings := forecast(refused(t, tt.mine, otherTx("OTHER", tt.theirs...)), writing("random_pet.a"), verify.Shown{})
+		findings := forecast(refused(t, tt.mine, otherTx("OTHER", tt.theirs...)), writing("random_pet.a"), verify.Shown{}, nil)
 		if len(findings) != 1 || findings[0].Code != "EXCLUSIVE_CHANGE" || findings[0].Message != messages[footprint.ExclusiveChange] {
 			t.Errorf("%s: %+v", name, findings)
 		}
 	}
 	// A module that contains the resource is a conflict on the address.
-	findings := forecast(refused(t, []footprint.Claim{claim("w", "addr:module.m.random_pet.a"), kind}, otherTx("OTHER", claim("w", "addr:module.m"), kind)), writing("module.m.random_pet.a"), verify.Shown{})
+	findings := forecast(refused(t, []footprint.Claim{claim("w", "addr:module.m.random_pet.a"), kind}, otherTx("OTHER", claim("w", "addr:module.m"), kind)), writing("module.m.random_pet.a"), verify.Shown{}, nil)
 	if len(findings) != 1 || findings[0].Code != "WRITE_WRITE" {
 		t.Errorf("%+v", findings)
 	}
@@ -586,7 +586,7 @@ func TestConflictOnATypeHasItsOwnFinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	shown := verify.Shown{} // names no type
-	findings := forecast(d, writing("random_pet.a", "random_pet.b", "aws_subnet.a"), shown)
+	findings := forecast(d, writing("random_pet.a", "random_pet.b", "aws_subnet.a"), shown, nil)
 	if len(findings) != 2 {
 		t.Fatalf("%+v", findings)
 	}
@@ -681,7 +681,7 @@ func TestWhatWasPartialBeforeTheSwitch(t *testing.T) {
 		fd := finding(rep, "REAL_RESOURCE")
 		want := typeMessage
 		if quarantined != "" {
-			want += holdsAfterRecover([]report.TxRef{{Tx: quarantined, Status: "QUARANTINED"}})
+			want += holdsAfterRecover([]report.TxRef{{Tx: quarantined, Status: "QUARANTINED"}}, nil)
 		}
 		if rep.Result != report.Blocked || fd.Message != want || finding(rep, "STRICT_MODE").Code == "" {
 			t.Errorf("%s, a new change: %+v %+v", when, rep, rep.Findings)

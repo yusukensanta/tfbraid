@@ -112,7 +112,7 @@ func TestForecastNamesRecoverForAQuarantinedBlocker(t *testing.T) {
 	}}
 	writes := []report.Write{{Address: "t.a", Origin: "diff"}}
 	recoverCut := report.Action{Action: "recover", Command: []string{"tfbraid", "recover", "CUT"}}
-	got := forecast(d, writes, verify.Shown{})
+	got := forecast(d, writes, verify.Shown{}, nil)
 	if len(got) != 1 || !reflect.DeepEqual(got[0].NextActions, []report.Action{recoverCut, {Action: "wait", AfterTx: []string{"CUT"}}}) {
 		t.Fatalf("%+v", got)
 	}
@@ -126,13 +126,13 @@ func TestForecastNamesRecoverForAQuarantinedBlocker(t *testing.T) {
 		}
 	}
 	d.Blockers = append(d.Blockers, registry.Blocker{TxID: "BUSY", Status: registry.Applying, Conflicts: conflict("addr:t.a")})
-	got = forecast(d, writes, verify.Shown{})
+	got = forecast(d, writes, verify.Shown{}, nil)
 	if len(got) != 1 || !reflect.DeepEqual(got[0].NextActions, []report.Action{recoverCut, {Action: "wait", AfterTx: []string{"CUT", "BUSY"}}}) {
 		t.Fatalf("%+v", got)
 	}
 	// Without a QUARANTINED one the message is the plain one.
 	d.Blockers = d.Blockers[1:]
-	if got = forecast(d, writes, verify.Shown{}); len(got) != 1 || got[0].Message != messages[footprint.WriteWrite] {
+	if got = forecast(d, writes, verify.Shown{}, nil); len(got) != 1 || got[0].Message != messages[footprint.WriteWrite] {
 		t.Fatalf("%+v", got)
 	}
 	// A QUARANTINED transaction of the pull request that asks is recovered,
@@ -150,9 +150,91 @@ func TestForecastNamesRecoverForAQuarantinedBlocker(t *testing.T) {
 	if got = own.refusedBy(d, writes, verify.Shown{}); len(got) != 1 || !reflect.DeepEqual(got[0].NextActions, []report.Action{recoverCut}) {
 		t.Fatalf("%+v", got)
 	}
+	// The message follows the actions: nothing is waited for, and the
+	// command is run again after recover.
+	if want := messages[footprint.WriteWrite] + " Transaction CUT is QUARANTINED: its apply was cut off, and waiting does not end that. " +
+		`Run "tfbraid recover CUT" first. It is of this pull request: recover leaves it COMMITTED or PARTIAL, with what it holds, ` +
+		"and nothing waits for it to land, since that follows the merge. After recover, run this command again: it goes on with the pull request."; got[0].Message != want {
+		t.Errorf("the message of its own pull request:\n%s\nwant\n%s", got[0].Message, want)
+	}
 	if got = (PlanOptions{PRRef: "o/r#3"}).refusedBy(d, writes, verify.Shown{}); len(got) != 1 ||
-		!reflect.DeepEqual(got[0].NextActions, []report.Action{recoverCut, {Action: "wait", AfterTx: []string{"CUT"}}}) {
+		!reflect.DeepEqual(got[0].NextActions, []report.Action{recoverCut, {Action: "wait", AfterTx: []string{"CUT"}}}) ||
+		strings.Contains(got[0].Message, "of this pull request") || !strings.Contains(got[0].Message, "So wait for that after recover, and then run this command again.") {
 		t.Fatalf("%+v", got)
+	}
+	// One of the pull request that moves is waited for: another apply of
+	// the pull request has it.
+	d.Blockers = []registry.Blocker{{TxID: "MINE", PRRef: "o/r#1", Status: registry.Applying, Conflicts: conflict("addr:t.a")}}
+	if got = own.refusedBy(d, writes, verify.Shown{}); len(got) != 1 || !reflect.DeepEqual(got[0].NextActions, []report.Action{{Action: "wait", AfterTx: []string{"MINE"}}}) {
+		t.Fatalf("%+v", got)
+	}
+	// With a COMMITTED one of the pull request, which a person decides on,
+	// recover still comes first, whoever the QUARANTINED one is of; then the
+	// person, and then the wait for the others.
+	done := registry.Blocker{TxID: "DONE", PRRef: "o/r#1", Status: registry.Committed, Conflicts: conflict("addr:t.a")}
+	theirs := registry.Blocker{TxID: "THEIRS", PRRef: "o/r#2", Status: registry.Quarantined, Conflicts: conflict("addr:t.a")}
+	recoverTheirs := report.Action{Action: "recover", Command: []string{"tfbraid", "recover", "THEIRS"}}
+	mineCut := registry.Blocker{TxID: "CUT", PRRef: "o/r#1", Status: registry.Quarantined, Conflicts: conflict("addr:t.a")}
+	busy := registry.Blocker{TxID: "BUSY", PRRef: "o/r#2", Status: registry.Applying, Conflicts: conflict("addr:t.a")}
+	for name, tt := range map[string]struct {
+		blockers []registry.Blocker
+		want     []report.Action
+	}{
+		"both of it":                   {[]registry.Blocker{done, mineCut}, []report.Action{recoverCut, {Action: "ask_human"}}},
+		"both of it, the other order":  {[]registry.Blocker{mineCut, done}, []report.Action{recoverCut, {Action: "ask_human"}}},
+		"both of it, and a moving one": {[]registry.Blocker{done, busy, mineCut}, []report.Action{recoverCut, {Action: "ask_human"}, {Action: "wait", AfterTx: []string{"BUSY"}}}},
+		"a QUARANTINED one of another": {[]registry.Blocker{done, theirs}, []report.Action{recoverTheirs, {Action: "ask_human"}, {Action: "wait", AfterTx: []string{"THEIRS"}}}},
+		"two QUARANTINED":              {[]registry.Blocker{theirs, done, mineCut}, []report.Action{recoverTheirs, recoverCut, {Action: "ask_human"}, {Action: "wait", AfterTx: []string{"THEIRS"}}}},
+		"alone":                        {[]registry.Blocker{done}, []report.Action{{Action: "ask_human"}}},
+	} {
+		d.Blockers = tt.blockers
+		if got = own.refusedBy(d, writes, verify.Shown{}); len(got) != 1 || !reflect.DeepEqual(got[0].NextActions, tt.want) ||
+			!strings.Contains(got[0].Message, " Transaction DONE is of this pull request: it applied an earlier commit") {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// What a finding says of the QUARANTINED transactions in the way is what its
+// next actions are. For one of another pull request: recover, and then the
+// wait for a landing that the other pull request brings about, which can be
+// a wait for people. For one of the pull request that asks: recover, and
+// then the command again, with no wait.
+func TestHoldsAfterRecoverSaysWhoseTheLandingIs(t *testing.T) {
+	cut, cut2 := report.TxRef{Tx: "CUT", Status: "QUARANTINED", PRRef: "o/r#1"}, report.TxRef{Tx: "CUT2", Status: "QUARANTINED", PRRef: "o/r#1"}
+	far, far2 := report.TxRef{Tx: "FAR", Status: "QUARANTINED", PRRef: "o/r#2"}, report.TxRef{Tx: "FAR2", Status: "QUARANTINED"}
+	busy := report.TxRef{Tx: "BUSY", Status: "APPLYING", PRRef: "o/r#1"}
+	first := func(ref report.TxRef) bool { return ref.PRRef == "o/r#1" }
+	const (
+		landing = "unless it finds that nothing was applied, the transaction is COMMITTED or PARTIAL then, " +
+			"and is in the way until it has landed, or was rolled back and the rollback has landed. " +
+			"That landing is for the pull request of the transaction: its people or its jobs retry the apply or merge, and land it, " +
+			"so the wait can be one for people. So wait for that after recover, and then run this command again."
+		one   = ` Transaction FAR is QUARANTINED: its apply was cut off, and waiting does not end that. Run "tfbraid recover FAR" first.`
+		two   = ` The transactions FAR, FAR2 are QUARANTINED: their applies were cut off, and waiting does not end that. Run "tfbraid recover" for each of them first.`
+		mine  = ` Transaction CUT is QUARANTINED: its apply was cut off, and waiting does not end that. Run "tfbraid recover CUT" first.`
+		mine2 = ` The transactions CUT, CUT2 are QUARANTINED: their applies were cut off, and waiting does not end that. Run "tfbraid recover" for each of them first.`
+		its   = " It is of this pull request: recover leaves it COMMITTED or PARTIAL, with what it holds, and nothing waits for it to land, since that follows the merge."
+		their = " They are of this pull request: recover leaves each COMMITTED or PARTIAL, with what it holds, and nothing waits for them to land, since that follows the merge."
+		again = " After recover, run this command again: it goes on with the pull request."
+	)
+	for name, tt := range map[string]struct {
+		holders []report.TxRef
+		own     func(report.TxRef) bool
+		want    string
+	}{
+		"none":                    {[]report.TxRef{busy}, first, ""},
+		"of another":              {[]report.TxRef{far, busy, far}, first, one + " Recover does not release what the transaction holds: " + landing},
+		"two of others":           {[]report.TxRef{far, far2}, first, two + " Recover does not release what a transaction holds: " + landing},
+		"nobody asks":             {[]report.TxRef{cut}, nil, strings.ReplaceAll(one, "FAR", "CUT") + " Recover does not release what the transaction holds: " + landing},
+		"its own":                 {[]report.TxRef{busy, cut}, first, mine + its + again},
+		"two of its own":          {[]report.TxRef{cut, cut2, cut}, first, mine2 + their + again},
+		"its own and of another":  {[]report.TxRef{far, cut}, first, mine + its + one + " Recover does not release what the transaction holds: " + landing},
+		"two of each, in between": {[]report.TxRef{far, cut, far2, cut2}, first, mine2 + their + two + " Recover does not release what a transaction holds: " + landing},
+	} {
+		if got := holdsAfterRecover(tt.holders, tt.own); got != tt.want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, got, tt.want)
+		}
 	}
 }
 
@@ -192,10 +274,10 @@ func TestAfterHolders(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
-	if got := holdsAfterRecover([]report.TxRef{busy, queued}); got != "" {
+	if got := holdsAfterRecover([]report.TxRef{busy, queued}, nil); got != "" {
 		t.Errorf("no QUARANTINED one: %q", got)
 	}
-	if got := holdsAfterRecover([]report.TxRef{cut, busy, cut2, cut}); !strings.Contains(got, "The transactions CUT, CUT2 are QUARANTINED") ||
+	if got := holdsAfterRecover([]report.TxRef{cut, busy, cut2, cut}, nil); !strings.Contains(got, "The transactions CUT, CUT2 are QUARANTINED") ||
 		!strings.Contains(got, "wait for that after recover") {
 		t.Errorf("two: %q", got)
 	}
