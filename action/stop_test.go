@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,6 +31,13 @@ const stopsHere = `[ -e "$FAKE/stop-sent" ] || { echo sent >"$FAKE/stop-sent"; [
 // a signal before the nth of its lines that begin with the text, not counting
 // what a line is indented by. The script of the test is the copy from then on.
 func (a *action) stopsBefore(file, begins string, nth int) {
+	a.t.Helper()
+	a.putsBefore(file, begins, nth, stopsHere)
+}
+
+// putsBefore copies the scripts, with the line before the nth line of file
+// that begins with the text.
+func (a *action) putsBefore(file, begins string, nth int, put string) {
 	a.t.Helper()
 	scripts := filepath.Join(a.fake, "stop-scripts")
 	if err := os.Mkdir(scripts, 0o700); err != nil {
@@ -55,7 +63,7 @@ func (a *action) stopsBefore(file, begins string, nth int) {
 			for i, line := range lines {
 				if strings.HasPrefix(strings.TrimLeft(line, " "), begins) {
 					if found++; found == nth {
-						lines[i] = stopsHere + "\n" + line
+						lines[i] = put + "\n" + line
 					}
 				}
 			}
@@ -84,11 +92,44 @@ func (a *action) stoppedAt(begins string, nth int, sig string, more ...string) (
 func (a *action) stoppedIn(file, begins string, nth int, sig string, more ...string) (string, int) {
 	a.t.Helper()
 	a.stopsBefore(file, begins, nth)
+	if slices.Contains(more, oldBash) {
+		a.saysNotWhichProcess()
+	}
+	return a.runsToTheLine(begins, append(more, "STOP_SIG="+sig)...)
+}
+
+// oldBash, given to stoppedIn with what the script is to have in its
+// environment, has the copy of the script run as under a bash before version
+// 4, which does not say which process it is (saysNotWhichProcess).
+const oldBash = "STOP_OLD_BASH=1"
+
+// saysNotWhichProcess takes BASHPID from the copy of approval.sh that
+// putsBefore made: the script reads a variable that no bash sets, as it finds
+// none under bash 3.2, which macOS has.
+func (a *action) saysNotWhichProcess() {
+	a.t.Helper()
+	path := filepath.Join(filepath.Dir(a.script), "approval.sh")
+	text, err := os.ReadFile(path)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if !bytes.Contains(text, []byte("BASHPID")) {
+		a.t.Fatal("approval.sh does not read BASHPID any more: the test shows nothing")
+	}
+	if err := os.WriteFile(path, bytes.ReplaceAll(text, []byte("BASHPID"), []byte("BASHPID_OF_NO_BASH")), 0o700); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// runsToTheLine runs the copy of the script that putsBefore made, and fails if
+// the script never came to the line that was put there, which notes that in
+// the file stop-sent.
+func (a *action) runsToTheLine(begins string, more ...string) (string, int) {
+	a.t.Helper()
 	cmd := exec.Command("bash", a.script)
 	for name, value := range a.env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	cmd.Env = append(cmd.Env, "STOP_SIG="+sig)
 	cmd.Env = append(cmd.Env, more...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -266,6 +307,11 @@ func TestApprovalThatIsStoppedWritesItsErrorToTheLog(t *testing.T) {
 // reads its answer, and has not yet noted which process that is. It is ended
 // all the same: gh would go on, and the reader waits for an answer that
 // nobody writes.
+//
+// What the script has just started is a copy of the script for a moment, and
+// is ended in that moment here, now and then: the step has one error and one
+// output all the same, also under a bash that does not tell the copy that it
+// is one.
 func TestApprovalThatIsStoppedLeavesNoProcessItJustStarted(t *testing.T) {
 	for sig, want := range map[string]int{"TERM": 143, "INT": 130} {
 		// Every call hangs: a gh that is left would be there for the test to
@@ -274,31 +320,99 @@ func TestApprovalThatIsStoppedLeavesNoProcessItJustStarted(t *testing.T) {
 		for name, c := range map[string]struct{ line, hangs string }{
 			"gh": {"calling=$!", "repos/"}, "the reader of an answer": {"reading=$!", "no call"},
 		} {
-			t.Run(sig+", "+name, func(t *testing.T) {
-				t.Parallel()
-				g := newGate(t)
-				g.hangsAt(c.hangs)
-				g.write("event.json", g.event)
-				g.write("pull.json", g.pull)
-				g.write("approvals.json", g.approvals)
-				g.writePushes()
-				out, code := g.stoppedIn("github.sh", c.line, 1, sig, "STOP_NOTES=1")
-				if code != want || out != endedWithoutAnswer || g.read("output") != "refusal=error\n" {
-					t.Errorf("exit %d, want %d, outputs %q\n%s", code, want, g.read("output"), out)
-				}
-				pid, err := strconv.Atoi(strings.TrimSpace(g.read("started-pids")))
-				if err != nil || pid <= 1 {
-					t.Fatalf("the script noted no process: %q, %v", g.read("started-pids"), err)
-				}
-				if err := syscall.Kill(pid, 0); err == nil {
-					t.Errorf("the process %d that the script had just started still runs", pid)
-					_ = syscall.Kill(pid, syscall.SIGKILL)
-				}
-				if left, _ := filepath.Glob(filepath.Join(g.fake, "tfbraid-approval.*")); left != nil {
-					t.Errorf("files that were left: %v", left)
-				}
-			})
+			for bash, more := range map[string][]string{"": {"STOP_NOTES=1"}, ", under a bash that does not say which process it is": {"STOP_NOTES=1", oldBash}} {
+				t.Run(sig+", "+name+bash, func(t *testing.T) {
+					t.Parallel()
+					g := newGate(t)
+					g.hangsAt(c.hangs)
+					g.write("event.json", g.event)
+					g.write("pull.json", g.pull)
+					g.write("approvals.json", g.approvals)
+					g.writePushes()
+					out, code := g.stoppedIn("github.sh", c.line, 1, sig, more...)
+					if code != want || out != endedWithoutAnswer || g.read("output") != "refusal=error\n" {
+						t.Errorf("exit %d, want %d, outputs %q\n%s", code, want, g.read("output"), out)
+					}
+					pid, err := strconv.Atoi(strings.TrimSpace(g.read("started-pids")))
+					if err != nil || pid <= 1 {
+						t.Fatalf("the script noted no process: %q, %v", g.read("started-pids"), err)
+					}
+					if err := syscall.Kill(pid, 0); err == nil {
+						t.Errorf("the process %d that the script had just started still runs", pid)
+						_ = syscall.Kill(pid, syscall.SIGKILL)
+					}
+					if left, _ := filepath.Glob(filepath.Join(g.fake, "tfbraid-approval.*")); left != nil {
+						t.Errorf("files that were left: %v", left)
+					}
+				})
+			}
 		}
+	}
+}
+
+// copyEnds has a copy of the script do what the script does when it is told
+// to end, and when it ends: as a process does that the script has just
+// started, in its first moment, which no test can meet each time. It notes
+// how each copy ended, and whether the call of the script still runs.
+const copyEnds = `[ -e "$FAKE/stop-sent" ] || { echo sent >"$FAKE/stop-sent"; ( stopped 143 ) || echo "$?" >"$FAKE/copy-stopped"; ( ended; echo "$?" >"$FAKE/copy-ended" ) || true; if kill -0 "$calling" 2>/dev/null; then echo yes >"$FAKE/call-goes-on"; fi; }`
+
+// A copy of the script that is told to end, or ends, is not the script: it
+// writes no error and no output, removes no file, and ends no call. The call
+// of the script hangs here, and the script ends it when its time is over,
+// with the one refusal of the step. So it is under a bash that does not say
+// which process it is, where the script asks sh.
+func TestCopyOfAnApprovalThatEndsLeavesTheApprovalAlone(t *testing.T) {
+	for name, old := range map[string]bool{"bash": false, "a bash that does not say which process it is": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newGate(t)
+			g.hangsAt("repos/")
+			g.write("event.json", g.event)
+			g.write("pull.json", g.pull)
+			g.write("approvals.json", g.approvals)
+			g.writePushes()
+			at := `while kill -0 "$calling"`
+			g.putsBefore("github.sh", at, 1, copyEnds)
+			if old {
+				g.saysNotWhichProcess()
+			}
+			out, code := g.mustEndSoon(func() (string, int) { return g.runsToTheLine(at) })
+			if code != 1 || out != "::error title=tfbraid::"+notInTime+"run the plan again, which makes a new run to approve\n" || g.read("output") != "refusal=timeout\n" {
+				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
+			}
+			if g.read("copy-stopped") != "143\n" || g.read("copy-ended") != "0\n" {
+				t.Errorf("the copy that was told to end ended with %q, want 143, and the one that ended with %q, want 0", g.read("copy-stopped"), g.read("copy-ended"))
+			}
+			if g.read("call-goes-on") != "yes\n" {
+				t.Error("the copy ended the call of the script")
+			}
+		})
+	}
+}
+
+// Under a bash that does not say which process it is, the script asks sh.
+// Where sh does not say it either, the script takes itself for the script: a
+// stop is a refusal that is written, and not one that nobody wrote.
+func TestApprovalThatCannotTellWhichProcessItIsWritesItsRefusal(t *testing.T) {
+	for name, sh := range map[string]string{"sh fails": "exit 1", "sh says no number": "echo no", "sh says nothing": "exit 0"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newGate(t)
+			g.write("event.json", g.event)
+			g.write("pull.json", g.pull)
+			g.write("approvals.json", g.approvals)
+			g.writePushes()
+			if err := os.WriteFile(filepath.Join(g.fake, "bin", "sh"), []byte("#!/usr/bin/env bash\necho asked >>\"$FAKE/sh-asked\"\n"+sh+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out, code := g.stoppedAt(`approver=$(someone_else "$starters $author")`, 1, "TERM", oldBash)
+			if code != 143 || out != endedWithoutAnswer || g.read("output") != "refusal=error\n" {
+				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
+			}
+			if g.read("sh-asked") == "" {
+				t.Error("sh was not asked: the test shows nothing")
+			}
+		})
 	}
 }
 

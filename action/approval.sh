@@ -42,9 +42,23 @@ exec 9>&1
 # own: whether this is the process of the script itself. A process that the
 # script has just started, for gh, is for a moment a copy of the script, with
 # what the script does when it is told to end; told to end in that moment, it
-# must write nothing. A bash before version 4 does not say which process it
-# is, and there this is not asked.
-own() { [ "${BASHPID:-$$}" = "$$" ]; }
+# must write nothing, and end no call of the script. bash says which process
+# it is from version 4 on. An older one (macOS has 3.2) does not, and there a
+# program that this process starts is asked for its parent. Where that cannot
+# be had, this is taken for the script: a refusal that is written twice is
+# still a refusal, and one that is not written is none.
+own() {
+  local parent
+  if [ -z "${BASHPID:-}" ]; then
+    parent=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || return 0
+    case $parent in
+      "" | *[![:digit:]]*) return 0 ;;
+    esac
+  fi
+  # With the code said: a return without one, in what a trap runs, gives the
+  # code from before the trap.
+  if [ "${BASHPID:-$parent}" = "$$" ]; then return 0; else return 1; fi
+}
 # ended: how the script ends, whatever ends it. It is not stopped while it
 # does this, and does it once.
 ended() {
