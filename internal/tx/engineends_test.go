@@ -55,6 +55,78 @@ func (f *applyFixture) leftToRecoverBy(rep report.Report, addresses ...string) {
 	}
 }
 
+// notContinuedBeforeRecover requires that an apply that is told to continue
+// a QUARANTINED transaction (-tx) does not apply it again: the report is
+// blocked (exit code 3), with IN_DOUBT and recover as the next action, with
+// the command. It requires as well that nothing was done: the engine was not
+// run at all, and the registry, the journal, the runs in the log and the
+// state are as they were.
+func (f *applyFixture) notContinuedBeforeRecover(head, id string) {
+	f.t.Helper()
+	dir := f.t.TempDir()
+	ran, bin := filepath.Join(dir, "ran"), filepath.Join(dir, "engine")
+	// An engine that only says that it was run, and with what.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$*\" >> '"+ran+"'\nexit 1\n"), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	stateFile := filepath.Join(f.root, "terraform.tfstate")
+	type all struct {
+		reg      registry.Registry
+		events   []coord.Event
+		attempts []coord.Attempt
+		state    string
+	}
+	read := func() all {
+		reg, _, err := f.c.Load(ctx)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		events, err := f.c.Events(ctx, id)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		data, err := os.ReadFile(stateFile)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return all{reg, events, f.attempts(), string(data)}
+	}
+	before := read()
+	if f.status(id) != registry.Quarantined {
+		f.t.Fatalf("transaction %s is %s, and the test is about one that is QUARANTINED", id, f.status(id))
+	}
+	retry := f.options(head)
+	retry.TxID, retry.Engine = id, bin
+	rep, err := Apply(ctx, retry)
+	if err != nil || rep.Command != "apply" || rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 ||
+		rep.Transaction == nil || rep.Transaction.ID != id || rep.Transaction.Status != "QUARANTINED" {
+		f.t.Fatalf("a retry of transaction %s before recover: %+v %+v, %v", id, rep, rep.Findings, err)
+	}
+	fd := rep.Findings[0]
+	if fd.Code != "IN_DOUBT" || !fd.Blocking ||
+		!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id}}}) ||
+		!reflect.DeepEqual(fd.ConflictsWith, []report.TxRef{{Tx: id, Status: "QUARANTINED", PRRef: retry.PRRef}}) ||
+		!strings.Contains(fd.Message, "Transaction "+id+" is QUARANTINED") || !strings.Contains(fd.Message, "Nothing was planned or applied.") ||
+		!strings.Contains(fd.Message, `"tfbraid recover `+id+`"`) {
+		f.t.Errorf("a retry of transaction %s before recover: %+v", id, fd)
+	}
+	if commands, err := os.ReadFile(ran); err == nil || !errors.Is(err, os.ErrNotExist) {
+		f.t.Errorf("a retry of transaction %s before recover ran the engine: %q, %v", id, commands, err)
+	}
+	after := read()
+	if !reflect.DeepEqual(after.reg, before.reg) {
+		f.t.Errorf("a retry of transaction %s before recover changed the registry: %+v, was %+v", id, after.reg, before.reg)
+	}
+	if !reflect.DeepEqual(after.events, before.events) || !reflect.DeepEqual(after.attempts, before.attempts) {
+		f.t.Errorf("a retry of transaction %s before recover wrote to the log: journal %s, runs %+v, were %+v",
+			id, eventsOf(after.events[min(len(before.events), len(after.events)):], ""), after.attempts, before.attempts)
+	}
+	if after.state != before.state || f.status(id) != registry.Quarantined {
+		f.t.Errorf("after a retry of transaction %s before recover the state has changed (%t), and the transaction is %s",
+			id, after.state != before.state, f.status(id))
+	}
+}
+
 // The engine is killed while it creates, and the process of the apply lives.
 // What the engine finished is in the state, the creation is recorded as in
 // doubt, and the transaction is left to recover at once: no lease has to run
@@ -131,11 +203,7 @@ func TestApplyWhoseEngineWasKilledIsLeftToRecover(t *testing.T) {
 			if again := f.apply(f.options("pr")); again.Result != report.Blocked {
 				t.Errorf("an apply beside the transaction: %+v", again)
 			}
-			retry := f.options("pr")
-			retry.TxID = id
-			if again, err := Apply(ctx, retry); err == nil || !errors.Is(err, registry.ErrTransition) {
-				t.Errorf("a retry of the transaction before recover: %+v, %v", again, err)
-			}
+			f.notContinuedBeforeRecover("pr", id)
 
 			// Recover, now: the process that held the transaction has ended
 			// it, and no lease has to run out.

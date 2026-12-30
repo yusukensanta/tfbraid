@@ -183,21 +183,17 @@ func (l lostCreation) recoverAndRetry() {
 			t.Errorf("imports tried: %v, with a natural key and an import ID: %t", imports, l.policed)
 		}
 		// There is no retry. An apply of the pull request is blocked by the
-		// transaction, the transaction itself cannot be applied again, and
-		// neither runs the engine on a plan.
+		// transaction, the transaction itself is not applied again before
+		// recover has ended it, and neither runs the engine on a plan.
 		if again := f.apply(f.options("pr")); again.Result != report.Blocked {
 			t.Errorf("an apply beside a creation in doubt was not blocked: %+v", again)
 		}
-		retry := f.options("pr")
-		retry.TxID = l.tx
-		if again, err := Apply(ctx, retry); err == nil || !errors.Is(err, registry.ErrTransition) {
-			t.Errorf("a retry of a transaction with a creation in doubt: %+v, %v", again, err)
-		}
+		f.notContinuedBeforeRecover("pr", l.tx)
 		after, err := f.c.Events(ctx, l.tx)
 		if ran := applies(); err != nil || len(ran) != 0 || !reflect.DeepEqual(after, before) || f.attribute(name, "id") != "" {
 			t.Errorf("something was applied beside a creation in doubt: %v, journal %s, %v", ran, eventsOf(after[len(before):], ""), err)
 		}
-		t.Logf("the retry: there is none. An apply of the pull request is blocked, apply -tx is refused, and the engine applied nothing")
+		t.Logf("the retry: there is none. An apply of the pull request is blocked, apply -tx is blocked with recover as the next action, and the engine applied nothing")
 		// The way on is the word of a person, as for every creation in doubt.
 		released, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: l.tx, Release: true})
 		if err != nil || released.Transaction.Status != "LANDED" || f.recorded(l.tx)[name].Outcome != "in_doubt" {
