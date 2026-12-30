@@ -373,8 +373,8 @@ fitted() {
       if (total <= max) { for (i = 1; i <= NR; i++) print line[i]; exit }
       # The end: from the last line that names the transaction, if it is not
       # long itself, and only where every line of the text down to that line
-      # is plain, that line is outside of every block, and the end is plain
-      # as well and leaves nothing open. A line inside a block of code is
+      # is plain, that line is outside of every block and below an empty
+      # line, and the end is plain as well and leaves nothing open. A line inside a block of code is
       # shown as code, and anyone can have put it there, with marks behind it
       # that make it stand by itself. Without the middle it would be shown as
       # the end of the report, with a digest and a command to copy. Where the
@@ -390,8 +390,20 @@ fitted() {
         sure = 1
         for (i = 1; i < from && sure; i++) sure = plain(line[i])
         if (sfence != "" || sdetails || stag) sure = 0
+        # A list item, a block quote, or a table goes on into a line right
+        # below it, and a mark that is indented below that line is a block of
+        # code of the item. Only below an empty line does a line that is not
+        # indented begin anew.
+        if (from > 1 && line[from - 1] != "") sure = 0
         begin()
-        for (i = from; i <= NR; i++) { kept += size[i]; if (sure) sure = plain(line[i]) }
+        for (i = from; i <= NR; i++) {
+          kept += size[i]
+          if (!sure) continue
+          # In the end nothing is indented by four outside of a block of
+          # code: it would be code, or a part of something above.
+          if (sfence == "" && line[i] ~ /^    /) sure = 0
+          else sure = plain(line[i])
+        }
         if (sfence != "" || sdetails) sure = 0
         if (kept > most_end) kept = 0
         else if (!sure) { kept = 0; left = 1 }

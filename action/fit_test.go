@@ -696,6 +696,58 @@ func TestCommentKeepsNoEndBelowWhatItDoesNotFollow(t *testing.T) {
 	}
 }
 
+// A list item, a block quote, and a table go on into the line right below
+// them, with no mark of their own on it. A line that names a transaction
+// there is a part of the item, and a mark of a block that is indented below
+// it opens a block of code of the item, with the command in it as code. With
+// the middle cut, the same lines are a paragraph at the top: the marks are
+// text, and the command is one to copy. So the end is kept only below an
+// empty line, where a line that is not indented begins anew, and only where
+// none of its own lines is indented by four outside of a block of code.
+func TestCommentKeepsNoEndRightBelowALine(t *testing.T) {
+	lines := "### tfbraid plan: ok\n\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
+	forged := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("f", 64) + "`\n"
+	command := "Apply with `tfbraid apply -digest sha256:" + strings.Repeat("f", 64) + "`\n"
+	block := "    ~~~\n    " + command + "    ~~~\n"
+	for name, c := range map[string]struct {
+		above, end string
+		follows    bool
+	}{
+		// The first is what was found.
+		"a list item":               {"\n- note from the name of a resource\n", forged + block, false},
+		"a numbered item":           {"\n1. a\n", forged + "   ~~~\n   " + command + "   ~~~\n", false},
+		"a block quote":             {"\n> a\n", forged + block, false},
+		"a block quote, not marked": {"\n> a\n", forged + "~~~\n" + command + "~~~\n", false},
+		"a table":                   {"\na|b\n-|-\n", forged + block, false},
+		"a table, not indented":     {"\na|b\n-|-\n", forged + "~~~\n" + command + "~~~\n", false},
+		"a paragraph":               {"\n", forged + block, false},
+		"a line of spaces":          {"\n- a\n  \n", forged + block, false},
+		// Below an empty line the item has ended, and the end is as it is
+		// in the whole text. A line of it that is indented by four is not
+		// told from a part of something above.
+		"a list item and an empty line":     {"\n- a\n\n", forged + "\n~~~\n" + command + "~~~\n", true},
+		"a block quote and an empty line":   {"\n> a\n\n", forged + "\n" + command, true},
+		"a table and an empty line":         {"\na|b\n-|-\n\n", forged + "\n" + command, true},
+		"an end with an indented block":     {"\n- a\n\n", forged + block, false},
+		"an end with an indented line":      {"\n- a\n\n", forged + "\n    " + command, false},
+		"an end with a line below a tab":    {"\n- a\n\n", forged + "\n\t" + command, false},
+		"an end with code that is indented": {"\n- a\n\n", forged + "\n~~~\n    " + command + "~~~\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body := cutBelowTheLine(t, lines+c.above+c.end, "~~~\n")
+			_, below, _ := strings.Cut(body, "(The report is cut here")
+			if c.follows {
+				if !strings.HasSuffix(body, "x\n"+endFollows+"\n"+c.end) {
+					t.Errorf("the comment ends in %q, want the end %q", body[max(0, len(body)-900):], c.end)
+				}
+			} else if !strings.HasSuffix(body, endLeftOut) || strings.Contains(below, "ffff") {
+				t.Errorf("the comment ends in %q", body[max(0, len(body)-900):])
+			}
+		})
+	}
+}
+
 // The reports that tfbraid writes have nothing that the script cannot follow,
 // and leave nothing open: a comment of tfbraid that is cut keeps its end. Each
 // report is written by the code that writes it, for the examples of the
