@@ -1153,11 +1153,13 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	}
 	w.reserved = true
 
-	held, err := holderOf(apply, reserved, w.tx.ID)
+	// Held and committed as by an apply (ApplyOptions.hold, commit). What
+	// lies between is a refresh, which has no plan, no journal, and no
+	// record of writes: it changes no resource.
+	held, stop, err := apply.hold(reserved, w.tx.ID)
 	if err != nil {
 		return refused, err
 	}
-	stop := held.keepAlive()
 	defer stop()
 	for _, a := range opt.AcceptLoss {
 		// Who took the word of the base branch for it is on record before the

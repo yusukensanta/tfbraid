@@ -27,8 +27,9 @@ func notSupported(rep report.Report, message string) report.Report {
 }
 
 // calledIn returns, for each of the names, the files of the package that call
-// a function or a method of that name, once for each call, sorted. Test files
-// do not count.
+// a function or a method of that name, once for each call, sorted. A name
+// with "()" stands for the function alone, where methods have the name as
+// well. Test files do not count.
 func calledIn(t *testing.T, names ...string) map[string][]string {
 	t.Helper()
 	got := map[string][]string{}
@@ -47,6 +48,9 @@ func calledIn(t *testing.T, names ...string) map[string][]string {
 				switch f := call.Fun.(type) {
 				case *ast.Ident:
 					called = f.Name
+					if slices.Contains(names, called+"()") {
+						got[called+"()"] = append(got[called+"()"], name)
+					}
 				case *ast.SelectorExpr:
 					called = f.Sel.Name
 				}
@@ -249,4 +253,22 @@ func TestEnginesAreSetApartOnce(t *testing.T) {
 			t.Errorf("%s: a checkout is given to an engine that is run apart in checkout.go, and there alone", file)
 		}
 	}
+}
+
+// The refresh of reconcile shares with an apply and a rollback how a
+// reservation is held and how what was written is committed, and nothing
+// else: it has no plan to approve, no journal, and no record of writes. Each
+// of the shared steps is one function, and these are the places that call it.
+func TestAReservationIsHeldAndCommittedInOneWay(t *testing.T) {
+	wantCalls(t, map[string][]string{
+		"holderOf": {"apply.go"}, "keepAlive": {"apply.go"}, // in hold
+		"hold": {"reconcile.go", "reserved.go"},
+		// Every one of them reserves by the same step in the registry.
+		"reserveIn": {"apply.go", "reconcile.go", "rollback.go"},
+		// Beside the two: recover, which commits what it read again, and the
+		// state that an apply kept.
+		"commit()": {"reconcile.go", "recover.go", "recover.go", "reserved.go"},
+		// The refresh is no apply: it takes none of its steps.
+		"reserveOrQueue": {"apply.go", "rollback.go"},
+	})
 }
