@@ -6,6 +6,12 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.5.0 or older, if a commit of the repository has an entry `.terraform`
+in a root module: every command that derives the coordinator from the backend now ends
+with an error in a checkout of that commit, as plan and apply refuse such a commit.
+Take the entry out, or name the coordinator. See
+[Workspaces](coordinator.md#workspaces-and-one-coordinator-for-each-state).
+
 Upgrading from v0.5.0 or older, if a job uses the action more than once: pin every use
 in the job to the same commit. The first one installs tfbraid for all of them, and the
 action ends with an error where that tfbraid is older than itself.

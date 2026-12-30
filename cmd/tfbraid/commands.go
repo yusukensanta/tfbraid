@@ -301,6 +301,14 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	})
 	set := config.Resolve(file, opt, dir, os.Getenv)
 	derived := set.Coordinator == ""
+	if derived {
+		// Before the workspace is read from the directory of the engine, and
+		// before a log beside a local state is looked for there: neither is
+		// taken from a commit.
+		if err := config.CheckDataDir(ctx, dir); err != nil {
+			return err
+		}
+	}
 	workspace, err := config.Workspace(dir, os.Getenv)
 	c.commit, c.workspace = commit, workspace // empty if it cannot be read, which has no state
 	if derived {

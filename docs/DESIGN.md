@@ -6838,7 +6838,15 @@ while the backend block stays the same. So:
   is derived from, and these settings are all read from it, so a change chooses neither
   the coordinator nor the mode of a command that was given no base. A clone without that
   branch is an error that says to fetch it, and no command falls back to what is checked
-  out (decided on 29 December 2026). Elsewhere such a command compares with what is checked out, and protects in
+  out (decided on 29 December 2026). The workspace of a coordinator that follows from the
+  backend is the one thing that is read from the checkout: `TF_WORKSPACE`, else
+  `.terraform/environment`, which the engine writes and git does not track. The directory
+  is of the job, and a log beside a local state lies in it, too. So every command that
+  takes the coordinator from the backend refuses a root module in which the commit that
+  is checked out has an entry `.terraform`, as a file, a directory, or a link, before it
+  reads the workspace (`config.CheckDataDir`); a plan and an apply refuse such an entry in
+  the commits that they stage as well (13.7). A coordinator that is named is used as it
+  is, and nothing is asked (decided on 30 December 2026). Elsewhere such a command compares with what is checked out, and protects in
   a checkout of the base only. Each link of the repository on the way to the file has to
   be the same link in the base. And where another commit than the base is checked out, a
   file that the repository tracks and that names a program is refused as the base has
@@ -7898,7 +7906,9 @@ selected workspace.
   the name from the engine, with `workspace show`. Both read the same variable
   and the same file, because tfbraid runs the engine in the root module without
   `TF_DATA_DIR`; a test compares them. A file that cannot be read gives no
-  coordinator, where the engines would go on with `default`.
+  coordinator, where the engines would go on with `default`. A root module
+  whose checked-out commit has an entry `.terraform` is refused before the
+  file is read (13.10): what is read is what an engine wrote there.
 - The name becomes part of a file name or of an object key. The engines allow
   what needs no escaping as one segment of a URL path. tfbraid takes that and
   refuses two dots in a row; a name it refuses gives no coordinator.

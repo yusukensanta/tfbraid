@@ -1252,6 +1252,93 @@ git commit -q -a -m change`)
 			t.Errorf("coordinators opened: %s; engines called: %v", got, calls())
 		}
 	})
+	// The directory of the engine is of the job. Where the commit that is
+	// checked out has it, no command takes the workspace from it for a
+	// coordinator that follows from the backend; one that is named is used.
+	t.Run("the directory of the engine in the commit that is checked out", func(t *testing.T) {
+		const tx = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+		commands := [][]string{
+			{"plan", "-base", "main"}, {"apply", "-base", "main", "-auto-approve"},
+			{"status"}, {"show", tx}, {"export"}, {"mode"}, {"reconcile", "-dry-run"},
+			{"mode", "aggressive", "-actor", "human:a", "-reason", "r"},
+			{"land", tx}, {"recover", tx}, {"recover", "-forget-base"}, {"rollback", tx}, {"reconcile"},
+		}
+		inCommit := func(t *testing.T) (string, func() []string, func() []string) {
+			plainEnvironment(t)
+			_, calls := fakeEngines(t)
+			repo := gitRepository(t, `
+cat > main.tf <<'END'
+`+backend("s3", `bucket = "state"`, `key = "prod/terraform.tfstate"`)+`
+END
+git add -A && git commit -q -m base
+git checkout -q -b pr
+mkdir .terraform && echo stage > .terraform/environment
+git add -A && git commit -q -m change`)
+			return repo, calls, emptyStore(t)
+		}
+		refused := func(t *testing.T, repo string, calls, asked func() []string, why string) {
+			t.Helper()
+			for _, args := range commands {
+				got := tfbraid(t, exitError, slices.Insert(slices.Clone(args), 1, "-dir", repo)...)
+				if !strings.Contains(got, `".terraform" is in the commit that is checked out`) || !strings.Contains(got, "or name the coordinator: -coordinator, TFBRAID_COORDINATOR") {
+					t.Errorf("%s, %v: %s", why, args, got)
+				}
+			}
+			if len(asked()) != 0 || len(calls()) != 0 {
+				t.Errorf("%s: the store was asked for %v, and engines were called: %v", why, asked(), calls())
+			}
+		}
+		repo, calls, asked := inCommit(t)
+		refused(t, repo, calls, asked, "checked out")
+		// In a job for a pull request, too: the file is that of the checkout.
+		gitScript(t, repo, "git update-ref refs/remotes/origin/main main")
+		t.Setenv("GITHUB_BASE_REF", "main")
+		refused(t, repo, calls, asked, "in a job for a pull request")
+		t.Setenv("GITHUB_BASE_REF", "")
+		// And with the variable, by which the file is not read: a log beside
+		// a local state would be in that directory all the same, so the rule
+		// does not ask which backend it is.
+		t.Setenv("TF_WORKSPACE", "prod")
+		refused(t, repo, calls, asked, "with TF_WORKSPACE")
+		t.Setenv("TF_WORKSPACE", "")
+
+		// A coordinator that is named is not taken from anything there.
+		given := aLog(t, filepath.Join(t.TempDir(), "given.db"))
+		for _, args := range [][]string{{"status"}, {"export"}, {"mode"}, {"recover", "-forget-base"}} {
+			tfbraid(t, exitOK, slices.Insert(slices.Clone(args), 1, "-dir", repo, "-coordinator", given)...)
+		}
+		const none = "01KD4Z0000000000000000000Z" // no transaction of the log
+		for _, args := range [][]string{{"land", none}, {"recover", none}, {"rollback", none}, {"show", none}} {
+			got := tfbraid(t, exitError, slices.Insert(slices.Clone(args), 1, "-dir", repo, "-coordinator", given)...)
+			if strings.Contains(got, "is in the commit that is checked out") {
+				t.Errorf("%v with -coordinator: %s", args, got)
+			}
+		}
+		t.Setenv("TFBRAID_COORDINATOR", given)
+		tfbraid(t, exitOK, "status", "-dir", repo)
+		t.Setenv("TFBRAID_COORDINATOR", "")
+		if len(asked()) != 0 {
+			t.Errorf("the store was asked for %v", asked())
+		}
+
+		// What an engine wrote there and git does not track is read, as
+		// after "workspace select": in a checkout of the base, which has no
+		// such directory.
+		gitScript(t, repo, "git checkout -q -f main")
+		selectWorkspace(t, repo, "stage")
+		if got := tfbraid(t, exitError, "status", "-dir", repo); strings.Contains(got, "is in the commit that is checked out") {
+			t.Error(got)
+		}
+		paths := asked()
+		if len(paths) == 0 {
+			t.Fatal("the store was not asked")
+		}
+		for _, p := range paths {
+			if !strings.HasPrefix(p, "/state/tfbraid/v1/prod/terraform/workspaces/stage/") {
+				t.Errorf("asked for %s, want only objects under /state/tfbraid/v1/prod/terraform/workspaces/stage/", p)
+			}
+		}
+	})
 	t.Run("a coordinator that is given is the same for every workspace", func(t *testing.T) {
 		repo, _ := setup(t, backend("local"), backend("local")+"\n# a change")
 		given := filepath.Join(t.TempDir(), "given.db")

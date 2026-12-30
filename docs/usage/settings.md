@@ -81,6 +81,12 @@ error that says so, and does not read the file of the change. `tfbraid show` rea
 another commit is read as it is, and `-coordinator` and `TFBRAID_COORDINATOR` win
 over the file as anywhere.
 
+One thing of a derived coordinator is read from the checkout, in every job: the
+workspace that is selected, which is `TF_WORKSPACE` or else the file
+`.terraform/environment` that the engine wrote. A command that derives the coordinator
+refuses a root module whose checked-out commit has an entry `.terraform`: see
+[Workspaces](coordinator.md#workspaces-and-one-coordinator-for-each-state).
+
 **Settings of AWS in the repository count as the base branch has them, too.** They say
 with which account tfbraid reads a coordinator in S3 and the engine a state there, and they
 can name a program that gives the credentials (`credential_process`). So every command

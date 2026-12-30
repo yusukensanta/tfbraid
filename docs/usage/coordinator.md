@@ -226,6 +226,15 @@ The workspace is the one that the engine would use: `TF_WORKSPACE`, else what
 `terraform workspace select` chose in the root module, else `default`. A name
 with two dots in a row gives no coordinator: set `coordinator`.
 
+What `workspace select` chose is the file `.terraform/environment` of the root module,
+which the engine writes and git does not track. tfbraid reads it as it lies in the
+checkout. The directory `.terraform` belongs to the job and not to a commit: where the
+commit that is checked out has an entry of that name in the root module, a file, a
+directory, or a link, every command that derives the coordinator ends with an error
+that names it, before it reads the workspace or opens a coordinator, also where
+`TF_WORKSPACE` is set. Take the entry out of the repository (plan and apply refuse a
+commit that has it in any case), or name the coordinator.
+
 A coordinator that you name, with `-coordinator`, `TFBRAID_COORDINATOR`, or
 `coordinator` in the file of [the settings](settings.md), is used as it is, whichever workspace is
 selected. **If you use workspaces and name the coordinator, give each workspace
