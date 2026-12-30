@@ -29,7 +29,10 @@ inputs:
       plan-workflow, self-approval, merge-method, and github-token.
       merge merges the pull request whose change was applied, in a job of its
       own that runs no code of it: it takes head, pr, base, merge-method, working-directory,
-      comment-author, and github-token, and installs nothing.
+      comment-author, and github-token, and installs nothing. In a run on issue_comment it
+      merges only if the comment that started the run approves the merge as well, with that
+      method: it asks GitHub about the comment itself, as approval does, and takes digest,
+      plan-workflow, and self-approval for that.
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
@@ -78,7 +81,9 @@ inputs:
       a digest is the approval of one commit. For reconcile with apply-base, the digest of the
       repair, from the output of an earlier run. For rollback, the digest of the plan of the
       rollback, sha256: and 64 digits, from the output of a run without one: with it the rollback
-      is applied, without it only planned.
+      is applied, without it only planned. For merge after an approval by a comment it is
+      required: the plan digest that was applied, the output digest of the comment about the
+      apply, and the comment has to name the same. In any other run merge refuses it.
     default: ""
   auto-approve:
     description: For apply, and for reconcile with apply-base, "true" applies whatever the plan is now. Refused for rollback, which the action applies by digest only.
@@ -227,6 +232,7 @@ inputs:
     description: >-
       For approval, "true" also takes the approval of who started the plan, opened the pull
       request, or pushed to its branch, for a repository where one person works alone. By default it is refused.
+      For merge after an approval by a comment, the same, as the steps that approve have it.
     default: "false"
   merge-method:
     description: >-
@@ -239,13 +245,15 @@ inputs:
       method; the line of the apply alone stays, and never merges. For approval by a comment, the
       method that the workflow merges with after the apply, and nothing where it does not merge:
       a comment that approves a merge is an approval only with this method. For merge it
-      is required: that output, so that the run does what the comment said.
+      is required: that output, so that the run does what the comment said, or, after an approval
+      by a comment, the method that the workflow names, which the comment has to name as well.
     default: ""
   plan-workflow:
     description: >-
       For approval by a comment, and only there, the file name of the workflow that plans, such
       as tfbraid-plan.yml. Its runs for the commit say who started a plan of it, and the last one
-      has the plan, in the artifact tfbraid-plan.
+      has the plan, in the artifact tfbraid-plan. For merge after an approval by a comment, the
+      same, since merge asks about the approval again.
     default: ""
   approval-comment:
     description: >-
@@ -317,7 +325,8 @@ outputs:
   refusal:
     description: >-
       For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
-      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base.
+      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base;
+      and after an approval by a comment also approval, apply-only, or method.
       For approval, why nothing is approved, in one word: input, event, again, runner, timeout,
       unavailable, unreadable, closed, fork, base, moved, who, job, self, pushes-long,
       pushes-incomplete, not-approved, rejected, skipped, undecided, form, app, approvers,
@@ -515,4 +524,7 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        INPUT_DIGEST: ${{ inputs.digest }}
+        INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
+        INPUT_SELF_APPROVAL: ${{ inputs.self-approval }}
       run: 'exec "$GITHUB_ACTION_PATH/action/merge.sh"'

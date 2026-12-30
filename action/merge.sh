@@ -6,6 +6,12 @@
 # environment. Needs jq and gh, as GitHub's runners have.
 # docs/adr/0010-merge-in-a-job-of-its-own.md has the reasons.
 #
+# In a run on issue_comment the apply was approved by the comment that started
+# the run (ADR 0011), and the job asks whether that comment approves a merge
+# as well, with the method of this job. It asks GitHub itself, by the script
+# that checks the approval of the apply (approval.sh), and takes the word of
+# no job before it.
+#
 # It merges the commit that it is given, by the rules of the branch, or not at
 # all. Whatever is missing, has another form, or cannot be had is a refusal,
 # with exit code 1. A refusal changes nothing about what was applied: the
@@ -48,6 +54,20 @@ matches "$method" '^(merge|squash|rebase)$' ||
 author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
 matches "$author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
+# Which approval the apply had is said by the event, as for command approval.
+# After a comment, the job is given the digest that was applied as well, and
+# what the check of the comment needs. In any other run those would be
+# compared with nothing, so they are refused there.
+digest=${INPUT_DIGEST:-}
+if [ "${GITHUB_EVENT_NAME:-}" = issue_comment ]; then
+  by_comment=true
+  matches "$digest" '^sha256:[0-9a-f]{64}$' ||
+    fail "set digest to the plan digest that was applied, sha256: and its 64 digits, from the job that posted the report of the apply: after an approval by a comment, only what that comment names is merged"
+else
+  by_comment=false
+  [ -z "$digest" ] && [ -z "${INPUT_PLAN_WORKFLOW:-}" ] && [ "${INPUT_SELF_APPROVAL:-false}" = false ] ||
+    fail "digest, plan-workflow, and self-approval are for a merge after an approval by a comment, in a run on issue_comment: leave them out here, where nothing is compared with them"
+fi
 matches "${GITHUB_REPOSITORY_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
 matches "${GITHUB_RUN_ATTEMPT:-}" '^[1-9][0-9]*$' || fail "GITHUB_RUN_ATTEMPT is not the number of an attempt"
 
@@ -182,7 +202,56 @@ stop "$now"
 [ "$GITHUB_RUN_ATTEMPT" = 1 ] ||
   refuse again "this run was started again, and a second attempt only finds a merge that is there: the change can have been rolled back since the first" "Look with \`tfbraid status\` whether the transaction is COMMITTED. If it is, merge by hand, and the landing follows on the push."
 
-# 3. Who approves an environment is asked about resources, and a plan shows no
+# 3. After an approval by a comment: that comment has to approve the merge as
+# well, with the method of this job, and for the commit and the digest that
+# were applied. The line that approves the apply alone never merges. This job
+# asks by itself, with every question of command approval and its answers as
+# they are now: what an earlier job found is not taken for it. The script of
+# that command is run, and not read into this one: it ends in its own way, and
+# its outputs go to a file of this step that nothing else writes. It is given
+# the token as a step is, and no commit, digest, or approver to compare with:
+# what it found is compared here.
+if [ "$by_comment" = true ]; then
+  # The comment is on one pull request, and the check asks about that one.
+  [ "$(jq -r --arg number "$number" '.issue.number | type == "number" and tostring == $number' "${GITHUB_EVENT_PATH:-/nonexistent}" 2>/dev/null)" = true ] ||
+    refuse approval "the comment that started this run is not on the pull request that pr names, or the event of this run cannot be read" "Give pr the pull request of the comment, as the example of the workflow does. If the pull request is to be merged all the same, a person merges it."
+  found=$(mktemp "${RUNNER_TEMP:-/nonexistent}/tfbraid-merge-approval.XXXXXX" 2>/dev/null) ||
+    refuse approval "this job has no place for the answer of the check of the approval (RUNNER_TEMP)" "See that RUNNER_TEMP names a directory that the job can write to. If the pull request is to be merged all the same, a person merges it."
+  code=0
+  (
+    unset INPUT_HEAD INPUT_DIGEST INPUT_ACTOR INPUT_PR INPUT_ENVIRONMENT
+    export INPUT_GITHUB_TOKEN="$token" INPUT_MERGE_METHOD="$method" GITHUB_OUTPUT="$found"
+    exec "${BASH:-bash}" "$(dirname "${BASH_SOURCE[0]}")/approval.sh"
+  ) || code=$?
+  said=()
+  while IFS= read -r line; do said+=("$line"); done <"$found" || true
+  rm -f "$found"
+  see="The error before this one in the log of the job says what the check found, and the table of command approval in docs/usage/github-actions.md of tfbraid has the word. If the pull request is to be merged all the same, a person merges it. The landing follows on the push to the base branch, if the repository has the workflow for it; otherwise start one"
+  if [ "$code" != 0 ]; then
+    word=""
+    if [ "${#said[@]}" = 1 ] && matches "${said[0]}" '^refusal=([a-z][a-z-]{0,30})$'; then word=${BASH_REMATCH[1]}; fi
+    [ "$word" != method ] ||
+      refuse method "the comment that started this run approves a merge with another method than \`$method\`, which this job is set to use" "Merge it by hand, with the method that was approved. The landing follows on the push to the base branch, if the repository has the workflow for it; otherwise start one"
+    refuse approval "the approval by the comment that started this run does not stand when this job asks GitHub about it again${word:+ (\`$word\` of command approval)}" "$see."
+  fi
+  # An approval has the approver, the commit, and the digest, in that order,
+  # and after them the method, if the comment approves a merge. Anything else
+  # is no answer.
+  { [ "${#said[@]}" = 3 ] || [ "${#said[@]}" = 4 ]; } && matches "${said[0]}" '^approver=[A-Za-z0-9][A-Za-z0-9_-]{0,99}$' &&
+    matches "${said[1]}" '^commit=([0-9a-f]{40}|[0-9a-f]{64})$' && matches "${said[2]}" '^digest=sha256:[0-9a-f]{64}$' &&
+    { [ "${#said[@]}" = 3 ] || matches "${said[3]}" '^merge-method=(merge|squash|rebase)$'; } ||
+    refuse approval "the check of the approval left no answer that can be read" "$see."
+  [ "${said[1]}" = "commit=$head" ] ||
+    refuse approval "the comment that started this run approves another commit than \`$head\`, which head names as the one that was applied" "$see."
+  [ "${said[2]}" = "digest=$digest" ] ||
+    refuse approval "the comment that started this run approves another plan digest than the one that digest names as applied" "$see."
+  [ "${#said[@]}" = 4 ] ||
+    refuse apply-only "the comment that started this run approves the apply alone, and no merge" "$by_hand."
+  [ "${said[3]}" = "merge-method=$method" ] ||
+    refuse method "the comment that started this run approves a merge with another method than \`$method\`, which this job is set to use" "Merge it by hand, with the method that was approved. The landing follows on the push to the base branch, if the repository has the workflow for it; otherwise start one"
+fi
+
+# 4. Who approves an environment is asked about resources, and a plan shows no
 # file that decides about later runs. A merge would put such a file into the
 # base branch, with the rights of that branch, on an approval that did not name
 # it. So a person merges it, who sees the files.
@@ -193,7 +262,7 @@ case $control in
   *) refuse control-files "it changes files that decide about later runs, which the approval of an apply is not asked about: $control" "Let somebody review those files. $by_hand." ;;
 esac
 
-# 4. A merge queue decides later and by itself, so it is left to a person. The
+# 5. A merge queue decides later and by itself, so it is left to a person. The
 # rules of rulesets are listed here; that of an older branch protection may
 # not be. A list that is full can be cut off, and is not taken for whole.
 branch=$(jq -rn --arg base "$base" '$base | @uri')
@@ -209,7 +278,7 @@ case $queue in
   *) refuse unreadable "GitHub did not say which rules \`$base\` has, or not all of them" "$by_hand." ;;
 esac
 
-# 5. The merge: of this commit, without the queue, and past no rule, also if
+# 6. The merge: of this commit, without the queue, and past no rule, also if
 # the token is one that may pass them. GitHub carries it out by itself and
 # compares the commit when it does. A request that was there already is waited
 # for and not made again.
@@ -256,7 +325,7 @@ if [[ $how == "pending "* ]]; then
   done
 fi
 
-# 6. Only the pull request itself decides whether it is merged. Where GitHub
+# 7. Only the pull request itself decides whether it is merged. Where GitHub
 # says that it did it, or does not say how it ended, that can take a moment.
 until=$((SECONDS + 30))
 for ((i = 0; i < 6 && (i == 0 || SECONDS < until); i++)); do

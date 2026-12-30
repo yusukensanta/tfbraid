@@ -1,0 +1,606 @@
+//go:build !windows
+
+package action
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The command merge in a run on issue_comment, with a stand-in for gh: after
+// an apply that a comment approved (ADR 0011), it merges only if that comment
+// approves the merge as well, with the method of the job, and asks GitHub
+// about the comment itself, by the script of command approval.
+
+const (
+	// gh answers the questions of an approval by a comment as fakeCommentGh
+	// does, and those of a merge as fakeMergeGh does. The pull request is one
+	// answer for both. A review of an environment is on record where the test
+	// left one: nothing asks for it here.
+	fakeCommentMergeGh = `#!/usr/bin/env bash
+echo "gh token=${GH_TOKEN:-} $*" >>"$FAKE/gh"
+say() {
+  cat "$FAKE/$1" 2>/dev/null
+  case " $* $all " in *" --paginate "*) cat "$FAKE/$1-2" 2>/dev/null ;; esac
+  if [ -e "$FAKE/$1-fail" ]; then echo "::warning::of the answer" >&2; exit 1; fi
+}
+answer() {
+  local n
+  n=$(($(cat "$FAKE/$1.count" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"$FAKE/$1.count"
+  while [ "$n" -gt 1 ] && [ ! -e "$FAKE/$1-$n.json" ]; do n=$((n - 1)); done
+  cat "$FAKE/$1-$n.json"
+  if [ -e "$FAKE/$1-$n.fails" ]; then echo "::warning::forged" >&2; exit 1; fi
+  exit 0
+}
+all="$*"
+case "$*" in
+  "api repos/o/r/contents/.tfbraid/approvers.json") say list ;;
+  "api repos/o/r/issues/comments/5150") say comment ;;
+  *"repos/o/r/actions/workflows/tfbraid-plan.yml/runs?event=pull_request&head_sha=` + approvedCommit + `&per_page=100") say runs ;;
+  *"repos/o/r/actions/runs/4141/artifacts?name=tfbraid-plan&per_page=100") say artifacts ;;
+  "api repos/o/r/actions/artifacts/616/zip") say zip ;;
+  *"repos/o/r/actions/runs/"*"/approvals"*) say approvals.json ;;
+` + fakePushes + `
+  *"-X PUT repos/o/r/pulls/7/merge-async"*) cat >>"$FAKE/request"; echo >>"$FAKE/request"; answer put ;;
+  *"repos/o/r/pulls/7/merge-async/"*) answer result ;;
+  *"repos/o/r/pulls/7/files?per_page=100&page="*) answer files ;;
+  *"repos/o/r/pulls/7") answer pull ;;
+  *"repos/o/r/rules/branches/"*) answer rules ;;
+  *"body=@-"*) cat >"$FAKE/body" ;;
+  *"repos/o/r/issues/7/comments?per_page=100"*) echo "[]" ;;
+  *) echo "unexpected call" >&2; exit 1 ;;
+esac
+exit 0
+`
+	approvedLine = "tfbraid: reviewer approved commit " + approvedCommit + " for pull request 7\n"
+)
+
+// commentMerge is one use of command merge after an approval by a comment. As
+// newCommentMerge leaves it, the comment is an approval of what it says, the
+// change is applied, and GitHub merges when it is asked.
+type commentMerge struct {
+	*commentGate
+	m *merge
+}
+
+// pullOfBoth is the pull request as both scripts need it described.
+func pullOfBoth(p object) {
+	p["user"] = person(opener, "opener")
+	at(p, "head")["ref"] = "change"
+}
+
+// newCommentMerge is a run that the comment with this body started, in a
+// workflow whose job merges with this method.
+func newCommentMerge(t *testing.T, body, method string) *commentMerge {
+	t.Helper()
+	g := newCommentGate(t)
+	g.script = "merge.sh"
+	for name, script := range map[string]string{"gh": fakeCommentMergeGh, "sleep": "#!/usr/bin/env bash\necho \"$*\" >>\"$FAKE/slept\"\n"} {
+		if err := os.WriteFile(filepath.Join(g.fake, "bin", name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.says(body)
+	for k, v := range map[string]string{
+		"GITHUB_STEP_SUMMARY": filepath.Join(g.fake, "summary"),
+		"INPUT_HEAD":          approvedCommit, "INPUT_PR": "o/r#7", "INPUT_DIGEST": approvedDigest, "INPUT_MERGE_METHOD": method,
+		"INPUT_WORKING_DIRECTORY": ".", "INPUT_COMMENT_AUTHOR": "",
+	} {
+		g.env[k] = v
+	}
+	if sleep, err := exec.LookPath("sleep"); err == nil {
+		g.env["REAL_SLEEP"] = sleep
+	}
+	c := &commentMerge{g, &merge{g.action}}
+	c.m.answers("files", []any{file("main.tf", nil)})
+	c.pulls(openPull(pullOfBoth))
+	c.m.answers("rules", []any{object{"type": "pull_request"}})
+	c.m.answers("put", with(result("pending"), "merge_method", method))
+	c.m.answers("result", result("pending"), result("merged"))
+	return c
+}
+
+// pulls sets what the pull request is before the merge, to each question in
+// its order: as the job finds it, as the check of the approval finds it, and
+// before and after the list of its files. An answer that is missing is the one
+// before it. After the request to merge, it is merged.
+func (c *commentMerge) pulls(before ...object) {
+	c.t.Helper()
+	list := make([]any, 0, 5)
+	for i := 0; i < 4; i++ {
+		list = append(list, before[min(i, len(before)-1)])
+	}
+	c.m.each("pull", append(list, mergedPull(pullOfBoth))...)
+}
+
+// reviewOnRecord has GitHub hold an approval of an environment for this run,
+// as the other way of approving leaves one.
+func (c *commentMerge) reviewOnRecord() {
+	c.write("approvals.json", []any{approvalOf("approved", gateEnvironment, person(22, "second"))})
+}
+
+func (c *commentMerge) mustLeaveNothing() {
+	c.t.Helper()
+	c.commentGate.mustLeaveNothing()
+	for _, pattern := range []string{"tfbraid-merge-approval.*", "tfbraid-github.*"} {
+		if left, _ := filepath.Glob(filepath.Join(c.fake, pattern)); left != nil {
+			c.t.Errorf("files that were left: %v", left)
+		}
+	}
+	if calls := c.read("gh"); strings.Contains(calls, "/approvals") {
+		c.t.Errorf("questions that a merge after a comment does not ask:\n%s", calls)
+	}
+}
+
+// mustMerge: the comment was checked, and then the commit was merged, once,
+// with the method.
+func (c *commentMerge) mustMerge(method string) {
+	c.t.Helper()
+	out, code := c.ask()
+	if code != 0 || out != approvedLine+"tfbraid: pull request 7 is merged at the applied commit "+approvedCommit+", as commit "+mergeCommit+"\n" {
+		c.t.Errorf("exit %d\n%s", code, out)
+	}
+	if output := c.read("output"); output != "merged=true\nmerge-commit="+mergeCommit+"\n" {
+		c.t.Errorf("outputs: %q", output)
+	}
+	want := `{"sha":"` + approvedCommit + `","merge_method":"` + method + `","merge_action":"direct_merge","bypass_rules":false}` + "\n\n"
+	if got := c.read("request"); got != want || c.m.requests() != 1 {
+		c.t.Errorf("%d requests:\n%s\nwant\n%s", c.m.requests(), got, want)
+	}
+	if c.read("body") != "" {
+		c.t.Errorf("a comment beside a merge:\n%s", c.read("body"))
+	}
+	c.mustLeaveNothing()
+}
+
+// mustRefuse: nothing was asked to be merged, and the job says why with the
+// word. check is what the check of the approval did before that: "approved",
+// "not asked", or the word that it refused with, which the job then names.
+func (c *commentMerge) mustRefuse(word, check string) {
+	c.t.Helper()
+	out, code := c.ask()
+	c.refused(out, code, word, check)
+}
+
+func (c *commentMerge) refused(out string, code int, word, check string) {
+	c.t.Helper()
+	if n := c.m.requests(); n != 0 || c.read("request") != "" {
+		c.t.Errorf("%d requests to merge:\n%s", n, c.read("request"))
+	}
+	before, last := "", out
+	if i := strings.LastIndex(strings.TrimSuffix(out, "\n"), "\n"); i >= 0 {
+		before, last = out[:i+1], out[i+1:]
+	}
+	lead := stillApplied
+	if c.env["GITHUB_RUN_ATTEMPT"] != "1" {
+		lead = notMerged
+	}
+	if code != 1 || !strings.HasPrefix(last, "::error title=tfbraid::"+lead+" ("+word+"): ") {
+		c.t.Errorf("exit %d, want the refusal %s:\n%s", code, word, out)
+	}
+	switch check {
+	case "approved":
+		if before != approvedLine {
+			c.t.Errorf("the check of the approval said:\n%s", before)
+		}
+	case "not asked":
+		if before != "" || strings.Contains(c.read("gh"), asksList) {
+			c.t.Errorf("the approval was asked about:\n%s\n%s", before, c.read("gh"))
+		}
+	default:
+		if !strings.HasPrefix(before, "::error title=tfbraid::") || strings.Count(before, "\n") != 1 || refusalOf(c.t, before) != "refusal="+check+"\n" {
+			c.t.Errorf("the check of the approval said, and %s was expected:\n%s", check, before)
+		}
+		if word == "approval" && !strings.Contains(last, " (`"+check+"` of command approval)") {
+			c.t.Errorf("the refusal does not name %s:\n%s", check, last)
+		}
+	}
+	if output := c.read("output"); output != "merged=false\nrefusal="+word+"\n" {
+		c.t.Errorf("outputs: %q", output)
+	}
+	body := c.read("body")
+	if !strings.HasPrefix(body, mergeMark+"**tfbraid: "+lead+".** ") || !strings.Contains(body, "\n\nWhy (`"+word+"`): ") || !strings.Contains(body, "\n\nWhat to do: ") {
+		c.t.Errorf("the comment:\n%s", body)
+	}
+	if strings.Contains(out+body, "forged") || strings.Contains(out+body, "::warning::") {
+		c.t.Errorf("text from outside:\n%s\n%s", out, body)
+	}
+	c.mustLeaveNothing()
+}
+
+// "Done when" of issue 223, over all inputs: the line that approves the apply
+// alone, which is the line of every comment written before the other one
+// existed, never merges. Whatever method the job has, whoever may approve
+// their own change, whether or not a review of an environment is on record,
+// and whatever the job is told that an earlier job found.
+func TestACommentThatApprovesTheApplyAloneNeverMerges(t *testing.T) {
+	for _, body := range []string{approvalLine, approvalLine + "\r\n \t\n"} {
+		for _, method := range mergeMethods {
+			for _, self := range []string{"false", "true"} {
+				for _, review := range []bool{false, true} {
+					c := newCommentMerge(t, body, method)
+					c.env["INPUT_SELF_APPROVAL"] = self
+					if review {
+						c.reviewOnRecord()
+					}
+					c.mustRefuse("apply-only", "approved")
+					if t.Failed() {
+						t.Fatalf("with the body %q, the method %s, self-approval %s, a review on record: %v", body, method, self, review)
+					}
+				}
+			}
+		}
+	}
+	// What a job before this one can hand on changes nothing: no input says
+	// that a merge is approved, and the outputs of a step that came before are
+	// not read.
+	for name, change := range map[string]func(*commentMerge){
+		"an approver from a job before": func(c *commentMerge) { c.env["INPUT_ACTOR"] = "human:reviewer" },
+		"an environment":                func(c *commentMerge) { c.env["INPUT_ENVIRONMENT"] = gateEnvironment },
+		"an output of a step before": func(c *commentMerge) {
+			c.env["GITHUB_OUTPUT"] = filepath.Join(c.fake, "output")
+			c.write("merge-method", "merge-method=squash\n")
+			c.env["INPUT_APPROVAL_COMMENT"], c.env["INPUT_ABOUT"] = "true", "merge"
+		},
+		"the approver alone, who may approve": func(c *commentMerge) {
+			c.pulls(openPull(func(p object) { pullOfBoth(p); p["user"] = person(reviewer, "reviewer") }))
+			c.env["INPUT_SELF_APPROVAL"] = "true"
+		},
+		"a pull request that could be merged at once": func(c *commentMerge) { c.m.answers("put", result("merged")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCommentMerge(t, approvalLine, "squash")
+			change(c)
+			c.mustRefuse("apply-only", "approved")
+		})
+	}
+	// A second attempt of the run stops before the approval is asked about,
+	// as for every merge.
+	c := newCommentMerge(t, approvalLine, "squash")
+	c.env["GITHUB_RUN_ATTEMPT"] = "2"
+	c.mustRefuse("again", "not asked")
+
+	// And the check itself, in the job that applies: its outputs name no
+	// method, whichever one the workflow merges with.
+	for _, method := range append([]string{""}, mergeMethods...) {
+		g := newCommentGate(t)
+		g.env["INPUT_MERGE_METHOD"] = method
+		g.mustPass("reviewer")
+		if strings.Contains(g.read("output"), "merge") {
+			t.Errorf("the workflow merges with %q, and the approval of the apply alone has the outputs:\n%s", method, g.read("output"))
+		}
+	}
+}
+
+// The matrix of line and job: the line that approves a merge merges with its
+// own method and with no other. A review of an environment that is on record
+// is not asked for, and changes nothing.
+func TestMergeAfterACommentThatApprovesIt(t *testing.T) {
+	for _, said := range mergeMethods {
+		for _, set := range mergeMethods {
+			for _, review := range []bool{false, true} {
+				name := "the line with " + said + ", the job with " + set
+				if review {
+					name += ", a review on record"
+				}
+				t.Run(name, func(t *testing.T) {
+					c := newCommentMerge(t, mergeLine(said), set)
+					if review {
+						c.reviewOnRecord()
+					}
+					if said == set {
+						c.mustMerge(set)
+					} else {
+						c.mustRefuse("method", "method")
+					}
+				})
+			}
+		}
+	}
+}
+
+// The job asks first what the pull request is, then everything that command
+// approval asks, in its order and with the token, and only then for the files
+// and the rules, and to merge.
+func TestMergeAsksAboutTheCommentItself(t *testing.T) {
+	c := newCommentMerge(t, mergeLine("squash"), "squash")
+	c.mustMerge("squash")
+	var asked []string
+	for _, call := range strings.Split(strings.TrimSuffix(c.read("gh"), "\n"), "\n") {
+		if !strings.HasPrefix(call, "gh token="+actionToken+" api ") {
+			t.Errorf("a call without the token: %s", call)
+		}
+		for _, q := range []string{asksList, asksComment, asksRuns, asksArtifacts, asksZip, "/files?", "/rules/", "-X PUT", "/merge-async/", asksPushes, "repos/o/r/pulls/7"} {
+			if strings.Contains(call, q) {
+				asked = append(asked, q)
+				break
+			}
+		}
+	}
+	const pull = "repos/o/r/pulls/7"
+	want := []string{pull, asksList, asksComment, asksRuns, asksArtifacts, asksZip, pull, asksPushes, pull, "/files?", pull, "/rules/", "-X PUT"}
+	if len(asked) < len(want) || strings.Join(asked[:len(want)], " ") != strings.Join(want, " ") {
+		t.Errorf("the questions were\n%q\nwant them to begin with\n%q", asked, want)
+	}
+}
+
+// Every check of the approval of the apply is a check of the merge: the job
+// refuses where command approval would refuse now, with the word approval and
+// the word of that command, and asks GitHub for no merge.
+func TestMergeAfterACommentRefusesWhatTheApprovalRefuses(t *testing.T) {
+	other := strings.Repeat("e", 40)
+	moved := openPull(func(p object) { pullOfBoth(p); at(p, "head")["sha"] = other })
+	withReport := func(report string) func(*commentMerge) {
+		return func(c *commentMerge) { c.zip = zipOf(c.t, zipEntry{planEntry, report, 0o644}) }
+	}
+	pushedBy := func(who object) func(*commentMerge) {
+		return func(c *commentMerge) {
+			c.pushes = []any{
+				pushOf("push", strings.Repeat("a", 40), approvedCommit, person(pusher, "pusher")),
+				pushOf("branch_creation", noCommit, strings.Repeat("a", 40), who),
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		change func(*commentMerge)
+		check  string
+	}{
+		// The comment as it is now.
+		"the comment was edited": {func(c *commentMerge) { c.comment["updated_at"] = "2026-12-27T09:05:00Z" }, "edited"},
+		"the comment was edited into the line of a merge": {func(c *commentMerge) {
+			at(c.event, "comment")["body"] = approvalLine
+		}, "edited"},
+		"the comment was edited into the line of the apply": {func(c *commentMerge) { c.comment["body"] = approvalLine }, "edited"},
+		"the comment was deleted":                           {func(c *commentMerge) { c.write("comment-fail", "") }, "unavailable"},
+		"the comment is of another pull request": {func(c *commentMerge) {
+			c.comment["issue_url"] = "https://api.github.com/repos/o/r/issues/8"
+		}, "unreadable"},
+		"the comment was written through an app": {func(c *commentMerge) { c.comment["performed_via_github_app"] = object{"id": 5} }, "app"},
+		"the event is an edit":                   {func(c *commentMerge) { c.event["action"] = "edited" }, "event"},
+		// Its author.
+		"the author is not on the list": {func(c *commentMerge) {
+			c.list = object{"version": 1, "approvers": []any{object{"login": "second", "id": 22}}}
+		}, "not-listed"},
+		"the list is gone": {func(c *commentMerge) { c.write("list-fail", "") }, "unavailable"},
+		"the list is empty": {func(c *commentMerge) {
+			c.list = object{"version": 1, "approvers": []any{}}
+		}, "approvers"},
+		"the author is a bot":             {func(c *commentMerge) { c.writtenBy(object{"id": reviewer, "login": "reviewer", "type": "Bot"}) }, "who"},
+		"the author pushed to the branch": {pushedBy(person(reviewer, "reviewer")), "self"},
+		"the author started a plan of it": {func(c *commentMerge) {
+			c.runs = inPages("workflow_runs", planRun(4141, person(reviewer, "reviewer"), person(pusher, "pusher")))
+		}, "self"},
+		"the author started the plan again": {func(c *commentMerge) {
+			c.runs = inPages("workflow_runs", planRun(4141, person(pusher, "pusher"), person(reviewer, "reviewer")))
+		}, "self"},
+		"the author opened the pull request": {func(c *commentMerge) {
+			c.pulls(openPull(func(p object) { pullOfBoth(p); p["user"] = person(reviewer, "reviewer") }))
+		}, "self"},
+		"nobody says who pushed": {func(c *commentMerge) { c.pushes = []any{} }, "pushes-incomplete"},
+		// The plan that it names.
+		"the digest is of another plan": {withReport(strings.Replace(planReport(approvedCommit), approvedDigest, "sha256:"+strings.Repeat("0", 64), 1)), "digest"},
+		"the plan is of another commit": {withReport(planReport(other)), "plan-report"},
+		"the plan was started again": {func(c *commentMerge) {
+			run := planRun(4141, person(pusher, "pusher"), person(restarter, "restarter"))
+			run["status"] = "in_progress"
+			c.runs = inPages("workflow_runs", run)
+		}, "running"},
+		"the plan is gone": {func(c *commentMerge) { c.artifacts = inPages("artifacts") }, "no-plan"},
+		// The pull request, when the check asks: something was pushed after the
+		// job looked first, or it was closed, or pointed elsewhere.
+		"a push while the job ran": {func(c *commentMerge) { c.pulls(openPull(pullOfBoth), moved) }, "moved"},
+		"closed while the job ran": {func(c *commentMerge) {
+			c.pulls(openPull(pullOfBoth), openPull(func(p object) { pullOfBoth(p); p["state"] = "closed" }))
+		}, "closed"},
+		// What the job is given for the check.
+		"no workflow of the plan":   {func(c *commentMerge) { c.env["INPUT_PLAN_WORKFLOW"] = "" }, "input"},
+		"self-approval as a word":   {func(c *commentMerge) { c.env["INPUT_SELF_APPROVAL"] = "yes" }, "input"},
+		"GitHub does not answer it": {func(c *commentMerge) { c.write("runs-fail", "") }, "unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			tc.change(c)
+			c.mustRefuse("approval", tc.check)
+		})
+	}
+
+	// A comment in another form than the two lines is no approval at all, so
+	// nothing was applied by this run either: the job refuses as well.
+	for name, body := range map[string]string{
+		"text after the line":      mergeLine("squash") + " please",
+		"other letters":            approvalLine + " And Merge With Method squash",
+		"a method not of the list": mergeLine("fast-forward"),
+		"in a block":               "```\n" + mergeLine("squash") + "\n```",
+		"in a quote":               "> " + mergeLine("squash"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCommentMerge(t, body, "squash")
+			c.mustRefuse("approval", "form")
+		})
+	}
+
+	// Who approves their own change does so only where the workflow says that
+	// one person works alone, as for the apply.
+	t.Run("the author pushed, and may approve alone", func(t *testing.T) {
+		c := newCommentMerge(t, mergeLine("squash"), "squash")
+		pushedBy(person(reviewer, "reviewer"))(c)
+		c.env["INPUT_SELF_APPROVAL"] = "true"
+		c.mustMerge("squash")
+	})
+}
+
+// What is merged is what the comment names and what was applied: the commit,
+// the plan digest, and the pull request of the job are those of the comment.
+func TestMergeAfterACommentIsOfWhatWasApproved(t *testing.T) {
+	other := strings.Repeat("e", 40)
+	t.Run("a push before the job, which is after the comment", func(t *testing.T) {
+		c := newCommentMerge(t, mergeLine("squash"), "squash")
+		c.pulls(openPull(func(p object) { pullOfBoth(p); at(p, "head")["sha"] = other }))
+		c.mustRefuse("moved", "not asked")
+	})
+	t.Run("another digest was applied", func(t *testing.T) {
+		c := newCommentMerge(t, mergeLine("squash"), "squash")
+		c.env["INPUT_DIGEST"] = "sha256:" + strings.Repeat("0", 64)
+		c.mustRefuse("approval", "approved")
+		if out, _ := c.read("summary"), 0; !strings.Contains(out, "approves another plan digest") {
+			t.Errorf("the summary:\n%s", out)
+		}
+	})
+	// The job is told of another commit, and the pull request has that commit
+	// when the job looks, and the commit of the comment when the check looks.
+	t.Run("another commit was applied", func(t *testing.T) {
+		c := newCommentMerge(t, mergeLine("squash"), "squash")
+		c.env["INPUT_HEAD"] = other
+		c.pulls(openPull(func(p object) { pullOfBoth(p); at(p, "head")["sha"] = other }), openPull(pullOfBoth))
+		out, code := c.ask()
+		if code != 1 || c.m.requests() != 0 || c.read("output") != "merged=false\nrefusal=approval\n" || !strings.Contains(out, "approves another commit than `"+other+"`") {
+			t.Errorf("exit %d, %d requests, outputs %q\n%s", code, c.m.requests(), c.read("output"), out)
+		}
+	})
+	t.Run("the job names another pull request", func(t *testing.T) {
+		c := newCommentMerge(t, mergeLine("squash"), "squash")
+		at(c.event, "issue")["number"] = 8
+		c.mustRefuse("approval", "not asked")
+	})
+	for name, digest := range map[string]string{"no digest": "", "a digest without its kind": approvedDigest[7:], "a short digest": approvedDigest[:40]} {
+		t.Run(name, func(t *testing.T) {
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			c.env["INPUT_DIGEST"] = digest
+			if out, code := c.ask(); code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::set digest to the plan digest that was applied") || c.read("gh") != "" || c.read("output") != "" {
+				t.Errorf("exit %d, gh %q, outputs %q\n%s", code, c.read("gh"), c.read("output"), out)
+			}
+		})
+	}
+}
+
+// Each run answers the comment that started it, and reads no other comment:
+// that is the rule of the approval of an apply, and the merge has the same.
+// Of two comments that disagree, the run of the one that approves a merge
+// merges, and the run of the other does not, in either order. What takes an
+// approval back is an edit or the deletion of its comment.
+func TestMergeIsOfTheCommentOfItsRun(t *testing.T) {
+	for _, order := range [][]string{{mergeLine("squash"), approvalLine}, {approvalLine, mergeLine("squash")}} {
+		for i, body := range order {
+			c := newCommentMerge(t, body, "squash")
+			// The other comment is there as well, under another ID, and nothing
+			// asks for it.
+			c.write("other-comment", object{"id": 5151 + i, "body": order[1-i], "user": person(22, "second")})
+			if body == approvalLine {
+				c.mustRefuse("apply-only", "approved")
+			} else {
+				c.mustMerge("squash")
+			}
+			for _, call := range strings.Split(c.read("gh"), "\n") {
+				if strings.Contains(call, "/comments") && !strings.Contains(call, "issues/comments/5150") && !strings.Contains(call, "issues/7/comments") && !strings.Contains(call, "body=@-") {
+					t.Errorf("another comment was asked for: %s", call)
+				}
+			}
+		}
+	}
+}
+
+// Whatever keeps the check of the approval from an answer is a refusal, and
+// an answer in another form than the check gives is none.
+func TestMergeAfterACommentFailsClosed(t *testing.T) {
+	for _, tool := range []string{"unzip", "wc", "mktemp"} {
+		for how, script := range map[string]string{"succeeds with nothing": "exit 0", "cannot run": "exit 127"} {
+			t.Run(tool+" "+how, func(t *testing.T) {
+				c := newCommentMerge(t, mergeLine("squash"), "squash")
+				if err := os.WriteFile(filepath.Join(c.fake, "bin", tool), []byte("#!/bin/bash\n"+script+"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				out, code := c.ask()
+				if code == 0 || c.m.requests() != 0 || strings.Contains(c.read("output"), "merged=true") {
+					t.Errorf("exit %d, %d requests, outputs %q\n%s", code, c.m.requests(), c.read("output"), out)
+				}
+			})
+		}
+	}
+	// The check is a script of the action. One that says yes without the
+	// outputs of an approval, or with others, is no approval of a merge.
+	for name, outputs := range map[string]string{
+		"nothing":                   "",
+		"only the method":           "merge-method=squash\n",
+		"no approver":               "commit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\n",
+		"another order":             "approver=reviewer\ndigest=" + approvedDigest + "\ncommit=" + approvedCommit + "\nmerge-method=squash\n",
+		"a refusal beside them":     "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\nrefusal=error\n",
+		"another method":            "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=rebase\n",
+		"a method that is none":     "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=octopus\n",
+		"the method twice":          "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=rebase\nmerge-method=squash\n",
+		"a line that has no end":    "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash",
+		"an approver with a break":  "approver=reviewer\n\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\n",
+		"the method with a space":   "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash \n",
+		"the method under a prefix": "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nx-merge-method=squash\n",
+	} {
+		t.Run("a check that leaves "+name, func(t *testing.T) {
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			// The scripts as they are, but for the one that checks.
+			dir := filepath.Join(c.fake, "action")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"merge.sh", "shared.sh", "github.sh"} {
+				text, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), text, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.write("check-outputs", outputs)
+			if err := os.WriteFile(filepath.Join(dir, "approval.sh"), []byte("#!/usr/bin/env bash\ncat \"$FAKE/check-outputs\" >>\"$GITHUB_OUTPUT\"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c.script = filepath.Join(dir, "merge.sh")
+			out, code := c.ask()
+			if code != 1 || c.m.requests() != 0 || !strings.HasPrefix(c.read("output"), "merged=false\nrefusal=") {
+				t.Errorf("exit %d, %d requests, outputs %q\n%s", code, c.m.requests(), c.read("output"), out)
+			}
+		})
+	}
+}
+
+// The check gets the token as a step does, and gives it to gh alone.
+func TestMergeAfterACommentGivesTheTokenToGhAlone(t *testing.T) {
+	c := newCommentMerge(t, mergeLine("squash"), "squash")
+	c.wrapTools("jq", "unzip", "head", "wc", "tail", "cut", "mktemp", "rm")
+	c.mustMerge("squash")
+	if got := c.read("tool-env"); got != "" {
+		t.Errorf("programs that were given the token:\n%s", got)
+	}
+}
+
+// After a review of an environment nothing is read of a comment, and what
+// belongs to the check of one is refused, so that it does not look as if it
+// were compared. A merge there is as it was.
+func TestMergeAfterAReviewTakesNothingOfAComment(t *testing.T) {
+	for name, set := range map[string][2]string{
+		"a digest":               {"INPUT_DIGEST", approvedDigest},
+		"the workflow of a plan": {"INPUT_PLAN_WORKFLOW", "tfbraid-plan.yml"},
+		"self-approval":          {"INPUT_SELF_APPROVAL", "true"},
+	} {
+		for _, event := range []string{"", "workflow_run", "workflow_dispatch", "pull_request_review", "issue_comment "} {
+			t.Run(name+" on "+event, func(t *testing.T) {
+				m := newMerge(t)
+				m.env[set[0]], m.env["GITHUB_EVENT_NAME"] = set[1], event
+				out, code := m.run()
+				if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::digest, plan-workflow, and self-approval are for a merge after an approval by a comment") || m.read("gh") != "" || m.read("output") != "" {
+					t.Errorf("exit %d, gh %q, outputs %q\n%s", code, m.read("gh"), m.read("output"), out)
+				}
+			})
+		}
+	}
+	for _, event := range []string{"workflow_run", "workflow_dispatch"} {
+		m := newMerge(t)
+		m.env["GITHUB_EVENT_NAME"], m.env["INPUT_SELF_APPROVAL"] = event, "false"
+		m.mustMerge()
+		if calls := m.read("gh"); strings.Contains(calls, "/comments/") || strings.Contains(calls, "approvers") {
+			t.Errorf("on %s the job asked about a comment:\n%s", event, calls)
+		}
+	}
+}

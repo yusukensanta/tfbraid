@@ -515,7 +515,7 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 	for _, found := range regexp.MustCompile(`\brefuse ([a-z-]+) "`).FindAllStringSubmatch(string(script), -1) {
 		words[found[1]] = true
 	}
-	if len(words) != 18 {
+	if len(words) != 21 {
 		t.Errorf("%d words: %v", len(words), words)
 	}
 	for _, file := range []string{"action.yml", examplesPage} {
