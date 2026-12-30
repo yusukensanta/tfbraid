@@ -177,6 +177,9 @@ whose file is the same on the base branch goes on as before.
 Upgrading from v0.5.0 or older, with the commands comment and approval of the action, or a
 `github-token` for a job that runs tfbraid: a call to GitHub that gets no answer is now
 ended, after 30 seconds, or 120 for a list of several pages or the download of a plan.
+The questions about the files of a pull request, one for each hundred, have 60 seconds
+together; without that list the comment says that the run will not merge, and a merge
+refuses.
 Before, the step waited until GitHub ended the job. An approval refuses then, command
 comment fails, and a job that ran tfbraid warns and ends as tfbraid did. What `gh` says
 when a call fails is no longer in the log of command comment or of a job that ran
