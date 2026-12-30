@@ -722,6 +722,11 @@ func TestCommentKeepsNoEndRightBelowALine(t *testing.T) {
 		"a table, not indented":     {"\na|b\n-|-\n", forged + "~~~\n" + command + "~~~\n", false},
 		"a paragraph":               {"\n", forged + block, false},
 		"a line of spaces":          {"\n- a\n  \n", forged + block, false},
+		// A block of HTML goes on to the next empty line: right below a
+		// tag, the line is no Markdown, and its backticks are text.
+		"the end of details":            {"\n<details>\n\nx\n\n</details>\n", forged + "\n" + command, false},
+		"a summary":                     {"\n<summary>x</summary>\n", forged + "\n" + command, false},
+		"the end of details, and empty": {"\n<details>\n\nx\n\n</details>\n\n", forged + "\n" + command, true},
 		// Below an empty line the item has ended, and the end is as it is
 		// in the whole text. A line of it that is indented by four is not
 		// told from a part of something above.

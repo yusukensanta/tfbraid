@@ -389,11 +389,12 @@ fitted() {
         begin()
         sure = 1
         for (i = 1; i < from && sure; i++) sure = plain(line[i])
-        if (sfence != "" || sdetails || stag) sure = 0
+        if (sfence != "" || sdetails) sure = 0
         # A list item, a block quote, or a table goes on into a line right
         # below it, and a mark that is indented below that line is a block of
         # code of the item. Only below an empty line does a line that is not
-        # indented begin anew.
+        # indented begin anew. A tag right above the line is such a line
+        # too: its block of HTML goes on to the next empty line.
         if (from > 1 && line[from - 1] != "") sure = 0
         begin()
         for (i = from; i <= NR; i++) {
