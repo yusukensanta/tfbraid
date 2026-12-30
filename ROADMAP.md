@@ -37,8 +37,8 @@ can carry parts of several of them: what is in one is in its notes, such as
 those of [v0.2.0](docs/releases/v0.2.0.md),
 [v0.3.0](docs/releases/v0.3.0.md), [v0.3.1](docs/releases/v0.3.1.md),
 [v0.3.2](docs/releases/v0.3.2.md), [v0.3.3](docs/releases/v0.3.3.md),
-[v0.4.0](docs/releases/v0.4.0.md), [v0.4.1](docs/releases/v0.4.1.md), and
-[v0.5.0](docs/releases/v0.5.0.md).
+[v0.4.0](docs/releases/v0.4.0.md), [v0.4.1](docs/releases/v0.4.1.md),
+[v0.5.0](docs/releases/v0.5.0.md), and [v0.6.0](docs/releases/v0.6.0.md).
 
 Built:
 - [x] Footprints from plan differences and configuration symbols; whole-state
