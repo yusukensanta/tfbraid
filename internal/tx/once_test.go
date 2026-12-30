@@ -1,9 +1,11 @@
 package tx
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -159,6 +161,53 @@ func TestReadShared(t *testing.T) {
 			if err != nil || refused != nil || string(got.data) != tt.state || got.serial != tt.serial || got.lineage != tt.lineage {
 				t.Errorf("%s: %+v, %+v, %v", tt.name, got, refused, err)
 			}
+		}
+	}
+}
+
+// The backend configuration of a checkout is read where the checkout is made,
+// for every command that makes one, and in the two places that ask of a work
+// tree and of a commit in which nothing runs.
+func TestTheBackendOfACheckoutIsReadOnce(t *testing.T) {
+	wantCalls(t, map[string][]string{
+		// Beside stage: the work tree (workTree.has), and a commit that is
+		// read for its backend alone (workTree.backendAt).
+		"backendOf": {"backend.go", "backend.go", "checkout.go"},
+	})
+}
+
+// A checkout has the backend configuration of its root module, and one whose
+// block cannot be read is refused as the last step of stage, whoever asked
+// for the checkout.
+func TestStagingReadsTheBackend(t *testing.T) {
+	repo := gitRepo(t, `
+mkdir root; echo 'resource "terraform_data" "a" {}' > root/main.tf; git add -A; git commit -q -m good
+git checkout -q -b named; printf 'terraform {\n backend "local" {\n  path = "x.tfstate"\n }\n}\n' > root/backend.tf; git add -A; git commit -q -m named
+git checkout -q -b unread; printf 'terraform {\n backend "local" {\n  path = local.nowhere\n }\n}\n' > root/backend.tf; git add -A; git commit -q -m unread
+# With something that an earlier step refuses, that step counts.
+git checkout -q -b converted; printf '# $Id$\n' > root/x.tf; echo 'root/x.tf ident' > .gitattributes; git add -A; git commit -q -m converted
+git checkout -q main`)
+	s := staging{opt: PlanOptions{Log: io.Discard}, repo: repo, rootDir: "root", tofu: true, from: t.TempDir()}
+	for tree, want := range map[string]struct {
+		blocks int
+		step   stagingStep
+		err    string
+	}{
+		"main":      {},
+		"named":     {blocks: 1},
+		"unread":    {step: stepBackend, err: "a file from which tfbraid cannot read where the state is kept"},
+		"converted": {step: stepConverted, err: convertedConfig},
+	} {
+		made, err := s.stage(ctx, tree, filepath.Join(t.TempDir(), "x"), "it")
+		if want.err == "" {
+			if err != nil || len(made.backend) != want.blocks {
+				t.Errorf("%s: %+v, %v", tree, made.backend, err)
+			}
+			continue
+		}
+		var refused unsupported
+		if !errors.As(err, &refused) || made.step != want.step || !strings.Contains(err.Error(), want.err) || made.backend != nil {
+			t.Errorf("%s: step %d, %v; want step %d, %q", tree, made.step, err, want.step, want.err)
 		}
 	}
 }

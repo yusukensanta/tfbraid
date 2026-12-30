@@ -47,13 +47,17 @@ const (
 	stepSupported                    // supported
 	stepPointers                     // readsPointer
 	stepConverted                    // conversions.configuration
+	stepBackend                      // backendOf
 )
 
 // staged is a checkout that stage made.
 type staged struct {
 	converted conversions
 	lineEnds  []string
-	step      stagingStep // the one that ended with an error, if there is one
+	// backend is the backend configuration of the root module, which says
+	// where the state of this configuration is kept.
+	backend []discover.Backend
+	step    stagingStep // the one that ended with an error, if there is one
 }
 
 // stage makes the checkout of a tree, with every check that comes before init.
@@ -83,7 +87,14 @@ func (s staging) stage(ctx context.Context, tree, checkout, what string) (made s
 		}
 	}
 	made.step = stepConverted
-	return made, made.converted.configuration(checkout, s.rootDir)
+	if err := made.converted.configuration(checkout, s.rootDir); err != nil {
+		return made, err
+	}
+	// Last, and of every checkout: a block that cannot be read is refused
+	// before an engine reads it.
+	made.step = stepBackend
+	made.backend, err = backendOf(s.repo, checkout, s.rootDir, s.tofu)
+	return made, err
 }
 
 // load reads the configuration of a checkout after init, which has brought the

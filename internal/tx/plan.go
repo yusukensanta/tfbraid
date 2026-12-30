@@ -600,14 +600,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	refused, err := each(func(ctx context.Context, s *side) error {
 		s.checkout = filepath.Join(tmp, s.name)
 		made, err := making.stage(ctx, s.tree, s.checkout, s.name)
-		if s.converted, s.lineEnds = made.converted, made.lineEnds; err != nil {
+		if s.converted, s.lineEnds, s.backend = made.converted, made.lineEnds, made.backend; err != nil {
 			if made.step == stepRoot && errors.Is(err, fs.ErrNotExist) && s.name == "base" {
 				s.missing = true // the change adds this root module
 				return nil
 			}
-			return err
 		}
-		s.backend, err = backendOf(repo, s.checkout, rootDir, tofu)
 		return err
 	})
 	if refused || err != nil {

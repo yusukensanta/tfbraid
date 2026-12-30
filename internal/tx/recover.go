@@ -1000,7 +1000,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (out report.Report, _ erro
 	made, err := making.stage(ctx, tree, checkout, "the change")
 	if err != nil {
 		switch made.step {
-		case stepRoot, stepSupported:
+		case stepRoot, stepSupported, stepBackend:
 			return rep, refuse(err)
 		case stepFiles, stepPointers:
 			rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
@@ -1012,11 +1012,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (out report.Report, _ erro
 		return rep, err
 	}
 	// And the state of this work tree is the one that it was applied to.
-	applied, err := backendOf(repo, checkout, rootDir, tofu)
-	if err != nil {
-		return rep, refuse(err)
-	}
-	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).hasStateOf(ctx, tx, applied, opt.Base, shared, inputs, tmp); err != nil {
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).hasStateOf(ctx, tx, made.backend, opt.Base, shared, inputs, tmp); err != nil {
 		return rep, fmt.Errorf("recover has done nothing, and transaction %s stays %s: %w. "+
 			"Where the real resources and the state are known to agree, \"tfbraid recover -release %s\" ends the transaction and looks at neither",
 			tx.ID, tx.Status, err, tx.ID)

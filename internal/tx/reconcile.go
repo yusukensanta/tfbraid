@@ -214,11 +214,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	}
 	// Before the state is read, as for a plan: the work tree has the backend
 	// of the commit that is compared.
-	backend, err := backendOf(repo, checkout, rootDir, tofu)
-	if refused, err := refuse(&rep, err, logf); refused || err != nil {
-		return rep, err
-	}
-	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(backend, "the commit to compare"); errors.As(err, new(otherBackendError)) {
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(made.backend, "the commit to compare"); errors.As(err, new(otherBackendError)) {
 		return rep, fmt.Errorf("%w%s", err, inputHint)
 	} else if err != nil {
 		return rep, err
