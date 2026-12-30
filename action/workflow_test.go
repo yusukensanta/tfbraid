@@ -427,26 +427,41 @@ func runStep(t *testing.T, script, answer string, env map[string]string) (a *act
 func TestExampleOffersOnlyTheLastCommit(t *testing.T) {
 	w, _ := readExample(t, "tfbraid comment and apply")
 	i, pr := w.step(t, "comment", "pr")
-	if want := map[string]string{"GH_TOKEN": "${{ github.token }}", "NUMBER": "${{ github.event.workflow_run.pull_requests[0].number }}", "HEAD": "${{ github.event.workflow_run.head_sha }}"}; i != 0 || pr.Uses != "" || pr.If != "" || !maps.Equal(pr.Env, want) {
+	if want := map[string]string{
+		"GH_TOKEN": "${{ github.token }}", "NUMBER": "${{ github.event.workflow_run.pull_requests[0].number }}", "HEAD": "${{ github.event.workflow_run.head_sha }}",
+		"HEAD_REPOSITORY": "${{ github.event.workflow_run.head_repository.full_name }}",
+	}; i != 0 || pr.Uses != "" || pr.If != "" || !maps.Equal(pr.Env, want) {
 		t.Errorf("the step pr is step %d, and is given %v", i, pr.Env)
 	}
 	answer := func(head, draft string) string { return `{"head": {"sha": "` + head + `"}, "draft": ` + draft + `}` }
-	for name, c := range map[string]struct{ number, answer, output string }{
-		"the last commit":         {"7", answer(approvedCommit, "false"), "number=7\nenvironment=tfbraid-apply\n"},
-		"a draft":                 {"7", answer(approvedCommit, "true"), "number=7\n"},
-		"no word about drafts":    {"7", answer(approvedCommit, "null"), "number=7\n"},
-		"another commit":          {"7", answer(strings.Repeat("e", 40), "false"), ""},
-		"no pull request":         {"", answer(approvedCommit, "false"), ""},
-		"a number that is a path": {"7/../8", answer(approvedCommit, "false"), ""},
+	// The repository of the step is the one of newAction.
+	own := newAction(t, "plan").env["GITHUB_REPOSITORY"]
+	if own == "" {
+		t.Fatal("the test has no repository to compare with")
+	}
+	for name, c := range map[string]struct{ repository, number, answer, output string }{
+		"the last commit":         {own, "7", answer(approvedCommit, "false"), "number=7\nenvironment=tfbraid-apply\n"},
+		"a draft":                 {own, "7", answer(approvedCommit, "true"), "number=7\n"},
+		"no word about drafts":    {own, "7", answer(approvedCommit, "null"), "number=7\n"},
+		"another commit":          {own, "7", answer(strings.Repeat("e", 40), "false"), ""},
+		"no pull request":         {own, "", answer(approvedCommit, "false"), ""},
+		"a number that is a path": {own, "7/../8", answer(approvedCommit, "false"), ""},
+		// The run has to be of a branch of this repository, whatever else
+		// the event says about it.
+		"a run of another repository":        {"someone/r", "7", answer(approvedCommit, "false"), ""},
+		"no word about the repository":       {"", "7", answer(approvedCommit, "false"), ""},
+		"the repository in other letters":    {strings.ToUpper(own), "7", answer(approvedCommit, "false"), ""},
+		"a repository that only begins so":   {own + "-fork", "7", answer(approvedCommit, "false"), ""},
+		"a pattern in place of a repository": {"*", "7", answer(approvedCommit, "false"), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a, out, code := runStep(t, pr.Run, c.answer, map[string]string{"NUMBER": c.number, "HEAD": approvedCommit})
+			a, out, code := runStep(t, pr.Run, c.answer, map[string]string{"NUMBER": c.number, "HEAD": approvedCommit, "HEAD_REPOSITORY": c.repository})
 			if code != 0 || a.read("output") != c.output {
 				t.Errorf("exit %d, outputs %q\n%s", code, a.read("output"), out)
 			}
 		})
 	}
-	if a, out, code := runStep(t, pr.Run, "{}", map[string]string{"NUMBER": "7", "HEAD": approvedCommit, "FAIL": "1"}); code == 0 || a.read("output") != "" {
+	if a, out, code := runStep(t, pr.Run, "{}", map[string]string{"NUMBER": "7", "HEAD": approvedCommit, "HEAD_REPOSITORY": own, "FAIL": "1"}); code == 0 || a.read("output") != "" {
 		t.Errorf("GitHub did not answer: exit %d, outputs %q\n%s", code, a.read("output"), out)
 	}
 }

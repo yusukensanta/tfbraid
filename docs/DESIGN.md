@@ -147,6 +147,11 @@ Parallel is the default. A transaction waits only when:
 - it touches the same contention domain of a shared resource class (13.4); or
 - the footprint cannot be computed, which makes the change exclusive (13.1).
 
+In strict mode more changes conflict, and so wait (13.9). Some answers are
+`blocked` and no wait ends them: `STALE_BASE`, `STATE_DRIFT`,
+`MERGED_NOT_APPLIED`, and a transaction in the way that is QUARANTINED, which
+only recover moves; 13.11 says what each one asks for.
+
 ### 3.8 Guarantees and their limits
 Within one coordination scope (one state):
 - **G1 No concurrent conflict.** Two transactions with conflicting footprints
@@ -3034,7 +3039,9 @@ calls during plan. It widens R with objects read by data sources and refresh.
 **Layer 3, guard writes (optional).** During apply the same proxy maps each
 write call to a real ID and compares it with the reservation:
 - `observe` (default when the proxy is on): record, and report calls that were
-  not predicted as UNPREDICTED_CALL. These become policy-file fixes.
+  not predicted as UNPREDICTED_CALL. These become policy-file fixes. The
+  schema of the report has the code already, reserved: nothing emits it until
+  the proxy is built.
 - `enforce`: also refuse a call to an ID reserved by another transaction, before
   it is forwarded. The apply then ends PARTIAL.
 
@@ -7201,7 +7208,7 @@ window and a lease have to be more than nothing.
 repository must have the commits of the transaction. `-base` is the base
 branch as it is now, by default `HEAD`: run it in a checkout of the base
 branch. It takes `-dir`, `-engine`, `-coordinator`, `-input`, `-actor`,
-`-wait`, `-keep-state`, `-json`, and `-markdown` like an apply, `-digest` or `-auto-approve`
+`-wait`, `-keep-state`, `-allow-untested-engine`, `-json`, and `-markdown` like an apply, `-digest` or `-auto-approve`
 for the plan of the rollback, and `-accept-loss address`, once for each lossy
 write that may be undone. It has no `-head` and no `-pr`: the change is the
 transaction. So it has no commit that a digest would have to be given with:
@@ -7311,9 +7318,11 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
     in text it is the word `(withheld)` without quotes.
   - A key on a real object is written as a report writes it (13.5, "Keys that
     people see"), so that a record can be matched with a report; where it is
-    not written as stored, the claim has `id_withheld`. The policy is that of
-    `HEAD`, as for the configuration, or the built-in rules alone where it
-    cannot be read, and the digest key is read and never made.
+    not written as stored, the claim has `id_withheld`. The policy is read
+    from the commit that `.tfbraid/config.yaml` is read from: `HEAD`, or the
+    base of the pull request in a job for one ("Which commit", below). Where
+    it cannot be read, the built-in rules alone are used, and the digest key
+    is read and never made.
   - Addresses are printed with their instance keys, also where a change made a
     key from a value: the reports print them too. `recover` puts no import ID
     in the journal.
@@ -7414,7 +7423,9 @@ and `export` holds counts only and no name, which a list would end.
   touched: one of an epoch above 1, or one that was never committed. An earlier
   attempt of a retried transaction has no actor on record (13.3, "Attempts",
   holds the kind only), and neither has a run that waits or was refused before
-  it reserved; `land` records nobody. A recover that lost its swap to the very
+  it reserved. Who ran `land` is in the journal, as `land_run`, where an
+  attempt wrote one (13.3), and is not listed: `show` of the transaction has
+  the event. A recover that lost its swap to the very
   process it meant to take over, which then committed at epoch 1, is on record
   in the journal and is not listed: nothing but the journal tells such a
   transaction from any other that was committed, and reading every journal is

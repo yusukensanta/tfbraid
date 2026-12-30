@@ -13,7 +13,7 @@ import (
 const day = 24 * time.Hour
 
 // errSpan is what a text that is no time is refused with.
-var errSpan = errors.New("want a duration such as 28d or 72h")
+var errSpan = errors.New("want a time such as 28d or 72h")
 
 // parseSpan reads a duration that can also be given in days, as in 28d or
 // 1d12h: Go has no unit above the hour. It is the one parser of every option

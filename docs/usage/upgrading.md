@@ -45,7 +45,11 @@ holds, about 292 years.
 
 Upgrading from v0.5.0 or older: `tfbraid export` has a new property for each kind,
 `whole_state`, and two new metrics for Prometheus, `tfbraid_attempts_whole_state` and
-`tfbraid_whole_state_ratio`. Nothing that was there changed.
+`tfbraid_whole_state_ratio`. It also has a new property `reconcile`, with `outside` and
+`runs`: the differences that the runs of reconcile put down to a change from outside,
+and the metrics `tfbraid_reconcile_runs` and `tfbraid_reconcile_differences_outside`.
+Nothing that was there changed. A reader that refuses a property or a metric that it
+does not know has to follow.
 
 Upgrading from v0.5.0 or older: every finding `UNSUPPORTED` now has the next action
 `ask_human`. Before, those of a configuration, an engine, or a state that tfbraid does
@@ -146,6 +150,11 @@ the token for it. Copy the job again. It takes `https://` with the name of a hos
 optional port, and no path: for a server behind a path, or one named by an IPv6 address,
 the job fails and the commit is pushed by hand.
 
+Upgrading from v0.5.0 or older, if you copied the workflow of
+[comment and apply](github-actions.md#comment-and-apply): the step `pr` of its job
+`comment` has one variable and one check more. It posts nothing unless the run that it
+answers is of a branch of this repository. Copy the step again.
+
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
 thing before the release, so a transaction that has landed is the only one that has it
@@ -209,6 +218,9 @@ have it; until then a person merges, and the workflow to land follows on the pus
 Upgrading from v0.5.0 or older, with the commands comment and approval of the action, or a
 `github-token` for a job that runs tfbraid: a call to GitHub that gets no answer is now
 ended, after 30 seconds, or 120 for a list of several pages or the download of a plan.
+The questions about the files of a pull request, one for each hundred, have 60 seconds
+together; without that list the comment says that the run will not merge, and a merge
+refuses.
 Before, the step waited until GitHub ended the job. An approval refuses then, command
 comment fails, and a job that ran tfbraid warns and ends as tfbraid did. What `gh` says
 when a call fails is no longer in the log of command comment or of a job that ran
@@ -239,6 +251,49 @@ fails the step, with what it had not yet written, a comment or an output, not wr
 what tfbraid itself gets from a cancel has not changed. `merge.sh` in a run on
 `issue_comment`, while it asks about the approval of the comment, ends that check
 then, and the step has the outputs `merged` `false` and `refusal` `error`.
+
+Upgrading from v0.5.0 or older, if a step gives the action an input that its command
+does not use, such as `digest` with `command: plan`: the step now warns, with the names of
+the input and the command, and goes on as before. A later version refuses such an input,
+so take it out now. An input counts as given where it is neither empty nor its default;
+[the table of inputs](github-actions.md) says which command uses which.
+
+Upgrading from v0.5.0 or older, if a job gives `-actor`, or the input `actor`, with a
+kind that is none, as in `bot:name`: apply, rollback, and `reconcile -apply` now end with
+an error before anything is read or planned, in the wording of the other commands: "want
+kind:name with kind human, agent, or system". Before, they planned first, and the
+reservation refused the actor.
+
+Upgrading from v0.5.0 or older, if a job names a commit for `-base` or `-head` in another
+way than by a branch, `HEAD`, or a whole ID: some names that were taken are errors now.
+
+- A name that says where it is, `refs/…`, `heads/B`, `tags/B`, `remotes/…`, or the name
+  of a remote and a branch, is only the ref that it spells. Where the clone does not have
+  that very ref, it is no commit, whatever else git would take it for.
+- A name of the form of a whole ID, 40 or 64 hexadecimal digits, has to be that commit: a
+  tag or a branch of such a name, and the ID of an annotated tag, are refused.
+- What `git describe` prints, such as `v1.2-3-gabc1234`, a path behind a colon, as in
+  `main:dir`, and a date or `@{upstream}` behind a ref that is named in full, as in
+  `refs/heads/main@{yesterday}`, are no names here.
+
+Name the commit by its ID, or the branch as `origin/NAME`. The error says where the name
+was looked for. See [the life of a change](../usage.md).
+
+Upgrading from v0.5.0 or older: where a plan, an apply, a rollback, reconcile, or recover
+looks back at a commit that landed, and the backend block of that commit cannot be read,
+the earlier configuration now counts as not known. So the state keeps an entry that
+would have been compared before, or the command asks for `-accept-loss` for its
+address. That is so for a block that does not parse, one that names a local or a
+variable that is not there, a value of a tfvars file that is an expression, and a file
+that leads nowhere. No command fails for it that worked. And the message of
+`PLAN_CHANGED` from a rollback, and from `reconcile -apply`, now says "Nothing was
+reserved or applied" and "Nothing of it was reserved or applied", as that of an apply
+does; a program reads the code and not the message.
+
+Upgrading from v0.5.0 or older, if a step after the action reads `FETCH_HEAD` or a ref
+that a fetch of the action left: the action now fetches the base branch into
+`refs/remotes/origin/NAME` and writes nothing else. No tag, no other ref, and, with git
+2.29 or newer, no `FETCH_HEAD`. Fetch in a step of your own what a later step needs.
 
 Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
 older version reserved is met by what this version plans, but it lacks the claims

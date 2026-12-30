@@ -26,7 +26,8 @@ inputs:
       said yes, takes environment, head, pr, base, self-approval, and github-token, and installs
       nothing either. In a run on issue_comment it refuses unless the comment approves a plan, by
       somebody on the list .tfbraid/approvers.json of the default branch, and takes base,
-      plan-workflow, self-approval, merge-method, and github-token.
+      plan-workflow, self-approval, merge-method, and github-token, and, in a later job of the run
+      that asks again, head, digest, and actor as the first one found them.
       merge merges the pull request whose change was applied, in a job of its
       own that runs no code of it: it takes head, pr, base, merge-method, working-directory,
       comment-author, and github-token, and installs nothing. It merges in a run on workflow_run
