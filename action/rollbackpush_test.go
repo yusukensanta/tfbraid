@@ -106,7 +106,7 @@ func TestRollbackPushOption(t *testing.T) {
 			t.Errorf("the job push has %q", word)
 		}
 	}
-	if !strings.Contains(script.Run, "\ngit push -q origin \"$COMMIT:refs/heads/tfbraid-rollback-$TX\"\n") || strings.Count(script.Run, "git push") != 1 || strings.Count(block, "git push") != 1 {
+	if !strings.Contains(script.Run, "\ngit push -q origin \"$COMMIT:refs/heads/tfbraid-rollback-$TX\" ||\n  refuse \"origin did not take the push") || strings.Count(script.Run, "git push") != 1 || strings.Count(block, "git push") != 1 {
 		t.Errorf("the push:\n%s", script.Run)
 	}
 	// The branch is the one that the binary names: the push of its report,
@@ -346,8 +346,11 @@ func TestRollbackPushJob(t *testing.T) {
 	// An object that git does not take: a commit without an author.
 	bad := sh(t, s.clone, `printf 'tree %s\nparent %s\ncommitter t <t@example.invalid> 1 +0000\n\nno author\n' "$(git rev-parse origin/main^{tree})" "$(git rev-parse origin/main)" | git hash-object -t commit -w --literally --stdin`)
 	sh(t, s.clone, "git update-ref refs/tfbraid/revert "+bad+"; git bundle create -q "+filepath.Join(s.top, "bad.bundle")+" origin/main..refs/tfbraid/revert")
-	if out, err := s.push(filepath.Join(s.top, "bad.bundle"), bad, rolledBackTx); err == nil || !strings.Contains(out, "nothing was pushed") || s.refs() != onlyMain {
-		t.Errorf("a malformed commit: %v, origin has %q\n%s", err, s.refs(), out)
+	refusedPush("a malformed commit", filepath.Join(s.top, "bad.bundle"), bad, rolledBackTx, "git finds an object of the commit malformed")
+	// That step is the check, and the script sets nothing else for it: git
+	// 2.43 takes such a commit from a bundle with fetch.fsckObjects set.
+	if !strings.Contains(s.pushStep.Run, "| git index-pack --strict --stdin >/dev/null ||\n  refuse ") || strings.Contains(s.pushStep.Run, "fsckObjects true") {
+		t.Errorf("the check of the objects:\n%s", s.pushStep.Run)
 	}
 
 	// The commit of the rollback: it gets to its branch, and nothing else
@@ -375,8 +378,11 @@ func TestRollbackPushJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if out, err := s.push(file, other, rolledBackTx); err == nil || s.refs() != want {
-		t.Errorf("a branch with another commit: %v, origin has %q\n%s", err, s.refs(), out)
+	// The job says what to do, in a line that the run shows as an error.
+	refusedPush("a branch with another commit", file, other, rolledBackTx, "origin did not take the push to the branch tfbraid-rollback-"+rolledBackTx+". The rollback has applied all the same")
+	if out, _ := s.push(file, other, rolledBackTx); !strings.Contains(out, "delete the branch and run this job again") || !strings.Contains(out, "land the rollback at a machine") ||
+		!strings.Contains(out, ".github/workflows") || strings.Count(out, "::error ") != 1 {
+		t.Errorf("a branch with another commit:\n%s", out)
 	}
 	// For another transaction it is another branch.
 	if out, err := s.push(file, other, theRollback); err != nil || !slices.Contains(strings.Split(s.refs(), "\n"), "refs/heads/tfbraid-rollback-"+theRollback+" "+other) {
@@ -392,6 +398,44 @@ func TestRollbackPushJob(t *testing.T) {
 		}
 		if output, _ := os.ReadFile(filepath.Join(s.runnerOfBundle, "output")); len(output) != 0 {
 			t.Errorf("the step bundle gives %q for %s", output, name)
+		}
+	}
+}
+
+// The token of the job push is given to git for the server of the repository,
+// which GITHUB_SERVER_URL names, also where that is no github.com, and for no
+// other server: git asks the helper only for that address.
+func TestRollbackPushGivesTheTokenToOneServer(t *testing.T) {
+	_, push, _, _ := pushOption(t)
+	var line string
+	for l := range strings.SplitSeq(push.Steps[1].Run, "\n") {
+		if strings.Contains(l, "credential") {
+			if line != "" {
+				t.Fatalf("the script sets up credentials twice:\n%s\n%s", line, l)
+			}
+			line = l
+		}
+	}
+	if !strings.HasPrefix(line, `git config "credential.$GITHUB_SERVER_URL.helper" `) || strings.Contains(push.Steps[1].Run, "credential.helper") {
+		t.Fatalf("the helper is not for the server of the repository alone: %s", line)
+	}
+	for _, server := range []string{"https://github.com", "https://github.example.com"} {
+		repo := t.TempDir()
+		env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + repo, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_TERMINAL_PROMPT=0",
+			"GH_TOKEN=the-token", "GITHUB_SERVER_URL=" + server}
+		fill := func(host string) string {
+			cmd := exec.Command("bash", "-c", "git init -q . 2>/dev/null; "+line+`; printf 'protocol=https\nhost=%s\n\n' "$1" | git credential fill 2>&1`, "fill", host)
+			cmd.Dir, cmd.Env = repo, env
+			out, _ := cmd.CombinedOutput()
+			return string(out)
+		}
+		if got := fill(strings.TrimPrefix(server, "https://")); !strings.Contains(got, "password=the-token\n") || !strings.Contains(got, "username=x-access-token\n") {
+			t.Errorf("%s does not get the token: %s", server, got)
+		}
+		for _, host := range []string{"example.org", "uploads.github.com", "github.com.example.org", "github.example.com.example.org"} {
+			if got := fill(host); strings.Contains(got, "the-token") {
+				t.Errorf("with %s as the server, %s gets the token: %s", server, host, got)
+			}
 		}
 	}
 }

@@ -114,8 +114,8 @@ jobs:
                 repo=$(mktemp -d)
                 git init -q --bare --object-format="$format" "$repo"
                 cd "$repo"
-                git config fetch.fsckObjects true
-                git config credential.helper '!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f'
+                # The token goes to the server of this repository, and to no other.
+                git config "credential.$GITHUB_SERVER_URL.helper" '!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f'
                 git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
                 git fetch -q --no-tags origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" || refuse "the base branch could not be fetched"
                 base=$(git rev-parse --verify -q "refs/remotes/origin/$BASE^{commit}") || refuse "the base branch could not be fetched"
@@ -129,10 +129,12 @@ jobs:
                 [ "$(git rev-list --count "$COMMIT" "^$base")" = 1 ] || refuse "the commit is not one commit on top of the base branch"
                 [ "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2 ] || refuse "the commit does not have one parent"
                 git merge-base --is-ancestor "$COMMIT^1" "$base" || refuse "the parent of the commit is not on the base branch"
-                # Every object that is pushed, as git checks what it receives.
+                # Every object that is pushed, as git checks what it receives. This
+                # is the check: fetch.fsckObjects does not look into a bundle.
                 printf '%s\n^%s\n' "$COMMIT" "$base" | git pack-objects --revs --stdout -q | git index-pack --strict --stdin >/dev/null ||
                   refuse "git finds an object of the commit malformed"
-                git push -q origin "$COMMIT:refs/heads/tfbraid-rollback-$TX"
+                git push -q origin "$COMMIT:refs/heads/tfbraid-rollback-$TX" ||
+                  refuse "origin did not take the push to the branch tfbraid-rollback-$TX. The rollback has applied all the same, and its commit is in the artifact tfbraid-revert for a day. If the branch is there with another commit, as after an earlier rollback of the same transaction, delete the branch and run this job again. If the commit changes a file of .github/workflows, GitHub takes it from no token of a job: a person pushes it. Or land the rollback at a machine. The branch is as it was"
 name: tfbraid rollback
 "on":
     workflow_dispatch:

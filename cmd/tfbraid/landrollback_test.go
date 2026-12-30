@@ -284,7 +284,8 @@ func TestLandCheckedOfARollbackOfAMergedChange(t *testing.T) {
 
 // -checked changes nothing for a landing that the clone can check: a change
 // whose merge is there lands, and so does a rollback that applied the base
-// branch as it is, in a clone of the base branch alone. And it refuses the
+// branch as it is; in a clone of the base branch alone that one lands with a
+// note about the change that it undid. And it refuses the
 // landing of an ordinary change, too, where the clone lacks its commit, as
 // after a squash whose branch is gone.
 func TestLandCheckedOfWhatCanBeChecked(t *testing.T) {
@@ -318,7 +319,27 @@ git add -A && git commit -q -m second`)
 		t.Fatalf("%s", s.stdout.String())
 	}
 	s.sh(without, "git fetch -q origin")
-	got = s.tfbraid(without, exitOK, "land", "-checked", "-base", "refs/remotes/origin/main", "-skip-outputs", rolledBack.Transaction.ID)
+	// The clone has the base branch alone, and not the commits of the change
+	// that was undone: whether the base branch got that change since cannot
+	// be told. The rollback lands, and the report says what was not checked,
+	// as a note, in its JSON and in its markdown.
+	file := filepath.Join(t.TempDir(), "land.md")
+	got = s.tfbraid(without, exitOK, "land", "-checked", "-base", "refs/remotes/origin/main", "-skip-outputs", "-markdown", file, rolledBack.Transaction.ID)
+	if got.Result != "ok" || got.Transaction.Status != "LANDED" || len(got.Findings) != 1 || got.Findings[0].Code != "NOT_MERGED" || got.Findings[0].Blocking ||
+		!strings.Contains(got.Findings[0].Message, "rollback of transaction "+second) ||
+		!strings.Contains(got.Findings[0].Message, "could not be checked: this clone does not have the commits of that change") {
+		t.Errorf("-checked for a rollback that applied the base branch, in a clone without the change: %s", s.stdout.String())
+	}
+	if text, err := os.ReadFile(file); err != nil || !strings.Contains(string(text), "**Note: NOT_MERGED.**") || !strings.Contains(string(text), "does not have the commits of that change") {
+		t.Errorf("the markdown of the landing: %v\n%s", err, text)
+	}
+	// In a clone that has those commits, the answer is plain, and there is
+	// nothing to say: the base branch does not have the change.
+	s.sh(s.dir, "git checkout -q second")
+	third := s.tfbraid(s.dir, exitOK, "apply", "-base", "main", "-auto-approve", "-pr", "o/r#2").Transaction.ID
+	s.sh(s.dir, "git checkout -q main")
+	again := s.tfbraid(s.dir, exitOK, "rollback", "-base", "main", "-auto-approve", third)
+	got = s.tfbraid(s.dir, exitOK, "land", "-checked", "-base", "main", "-skip-outputs", again.Transaction.ID)
 	if got.Result != "ok" || got.Transaction.Status != "LANDED" || len(got.Findings) != 0 {
 		t.Errorf("-checked for a rollback that applied the base branch: %s", s.stdout.String())
 	}

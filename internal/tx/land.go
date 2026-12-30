@@ -337,8 +337,10 @@ func (opt LandOptions) correct(ctx context.Context, rep *report.Report, reg regi
 			return false, nil
 		}
 	}
+	var note *report.Finding
 	if opt.Checked && tx.Kind != "repair" {
-		why, err := opt.unchecked(ctx, tx, commit)
+		var why string
+		why, note, err = opt.unchecked(ctx, tx, commit)
 		if err != nil {
 			return false, err
 		}
@@ -362,6 +364,9 @@ func (opt LandOptions) correct(ctx context.Context, rep *report.Report, reg regi
 	if err != nil || !changed {
 		return false, err
 	}
+	if note != nil {
+		rep.Findings = append(rep.Findings, *note)
+	}
 	if was == "" {
 		logf("transaction %s had landed without a recorded commit of the base branch: it is now recorded with commit %s", tx.ID, commit)
 	} else {
@@ -372,34 +377,38 @@ func (opt LandOptions) correct(ctx context.Context, rep *report.Report, reg regi
 
 // unchecked says why a landing with Checked would not record commit for tx,
 // in a sentence, or nothing if it would: what check asks of a first landing,
-// for a transaction that has landed already.
-func (opt LandOptions) unchecked(ctx context.Context, tx registry.Tx, commit string) (string, error) {
+// for a transaction that has landed already. note is what a first landing
+// would say without refusing (undoneUntold).
+func (opt LandOptions) unchecked(ctx context.Context, tx registry.Tx, commit string) (why string, note *report.Finding, err error) {
 	answer, why, err := opt.mergeOf(ctx, tx, commit)
 	if err != nil {
-		return "", fmt.Errorf("look for the change of transaction %s in the base branch: %w", tx.ID, err)
+		return "", nil, fmt.Errorf("look for the change of transaction %s in the base branch: %w", tx.ID, err)
 	}
 	switch answer {
 	case mergeUnknown:
-		return "whether that commit has the change could not be checked: " + why, nil
+		return "whether that commit has the change could not be checked: " + why, nil, nil
 	case mergeOlder:
-		return "that commit is older than commit " + shortSHA(tx.BaseSHA) + ", the base that the transaction was applied on.", nil
+		return "that commit is older than commit " + shortSHA(tx.BaseSHA) + ", the base that the transaction was applied on.", nil, nil
 	case mergeAbsent:
-		return "that commit does not have the change of the transaction.", nil
+		return "that commit does not have the change of the transaction.", nil, nil
 	}
-	doubt, why, err := opt.doubtOfBase(ctx, tx, commit)
+	found, err := opt.doubtOfBase(ctx, tx, commit)
 	if err != nil {
-		return "", fmt.Errorf("look whether the commit to record follows the base of transaction %s: %w", tx.ID, err)
+		return "", nil, fmt.Errorf("look whether the commit to record follows the base of transaction %s: %w", tx.ID, err)
 	}
-	switch doubt {
+	switch found.doubt {
 	case doubtUnknown:
-		return "whether that commit is of the base branch since the apply could not be checked: " + why, nil
+		return "whether that commit is of the base branch since the apply could not be checked: " + found.why, nil, nil
 	case doubtApart:
-		return "that commit does not contain commit " + shortSHA(tx.BaseSHA) + ", the commit of the base branch that the transaction was applied on, " +
-			"as the commit of a branch that left the base branch before that.", nil
+		return "that commit does not contain commit " + shortSHA(tx.BaseSHA) + ", the commit that the transaction was applied on, " +
+			"as the commit of a branch that left the base branch before that.", nil, nil
 	case doubtUndone:
-		return "that commit has the change of transaction " + tx.Reverts + ", which this rollback undid and which the base branch did not have when the rollback ran.", nil
+		return "that commit has all of the change of transaction " + tx.Reverts + ", which this rollback undid and which the base branch did not have when the rollback ran.", nil, nil
+	case doubtUndoneUntold:
+		f := opt.undoneUntold(tx, commit, found.why)
+		return "", &f, nil
 	}
-	return "", nil
+	return "", nil, nil
 }
 
 // apart reports whether the checkout has other files than the commit that the

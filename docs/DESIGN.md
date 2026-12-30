@@ -4779,36 +4779,68 @@ What `land` does with the transaction that it is given:
      `-checked`, and none for a repair:
 
      - *The commit follows the base commit of the apply.* The transaction
-       records the commit of the base branch that it was applied on, and
+       records the commit that it was applied on, which is what the apply
+       was given for `-base`, and where that is a commit of the base branch
        every commit of the base branch since contains it. A commit that does
        not is refused with `NOT_MERGED`, whatever the merge says: a branch
-       that left the base branch before that commit. Where the clone does
-       not have the base commit, the transaction records none, or the clone
-       is shallow and does not show the way, the answer is "could not be
-       checked", as in 3. A commit that is older than the base commit keeps
-       the message of 2. The cost: a base branch whose history was written
-       anew since the apply is refused, and a person lands without
-       `-checked`.
+       that left the base branch before that commit. A commit that is older
+       than the base commit keeps the message of 2. Two costs, and for both
+       a person looks and lands at a machine without `-checked`:
+       - a base branch whose history was written anew since the apply is
+         refused;
+       - so is a change that was applied on the branch of another pull
+         request (a stacked change), once that branch is merged with a
+         squash or a rebase. Its base commit is the tip of that branch,
+         which the base branch never contains, and the clone cannot tell
+         this from a branch that left the base branch. A merge commit of the
+         parent brings the commit, and then nothing is refused.
+
+       Where this cannot be told, the landing is refused as one that could
+       not be checked, with a message of its own: the merge was found, so it
+       does not offer `-unmerged`, and the way out that it names is a
+       landing without `-checked` at a machine. The next actions say what
+       can help. The clone lacks the base commit: `fetch` with
+       `git fetch origin <ID>`, `retry`, `ask_human`; a commit that origin
+       has on no branch any more is not brought by that. The clone is
+       shallow: `fetch` with `git fetch --unshallow origin`, `retry`,
+       `ask_human`. The transaction records no base commit, or git could
+       not compare: `ask_human` alone, because no fetch brings anything.
      - *A rollback that applied the base branch as it was does not land on a
-       commit that has the change which it undid.* Its base and its head are
-       one commit, so it is "merged" on every commit that follows, also
-       after someone merged the pull request of that change: the base
+       commit that has the whole change which it undid.* Its base and its
+       head are one commit, so it is "merged" on every commit that follows,
+       also after someone merged the pull request of that change: the base
        branch then says what the rollback undid, and a plan from it would
-       write it again. The question is the one of the rollback itself
-       (13.8, "The configuration"): whether taking the change of the other
-       transaction out of the commit gives other files. It is asked for the
-       commit to record and for the base commit of the rollback, and the
-       landing is refused where the first says yes and the second a plain
-       no, so that what the commit has came after the rollback. A change
-       that was merged and taken out again lands. Where the clone lacks the
-       commits of that change, as after a squash whose branch was deleted,
-       where the coordinator no longer has the transaction, or where git
-       gives no plain answer, as for a conflict, nothing is refused and the
-       log says that it was not checked. Refusing there would refuse every
-       such rollback whose pull request was closed and its branch deleted,
-       which is what a person is told to do. So the rule catches a merge
-       that the clone can see, and the order that protects is for people:
-       close the pull request, then land.
+       write it again. The change is what the other transaction applied, as
+       one commit on its base (13.8, "The configuration"), and two questions
+       are asked of the commit to record. Taking the change out gives other
+       files: the commit has some of it. Putting the change in gives the
+       same files: the commit lacks none of it. The landing is refused where
+       both hold, and where taking the change out of the base commit of the
+       rollback changes nothing, so that what the commit has came after the
+       rollback. A change that was merged and taken out again lands.
+
+       A part of the change is no merge of it. Another commit that makes one
+       of the same edits, as to one of two files, answered the first
+       question alone, and the first version of this rule refused for that,
+       with a message that called it a merge (found by a second review). It
+       is not refused now.
+
+       What the rule cannot tell is not refused, and the report says so:
+       `NOT_MERGED` as a note that does not block, with what was missing.
+       That is a part of the change only; a clone without the commits of
+       that change, as after a squash or a rebase whose branch was deleted;
+       a coordinator that does not have the transaction; a base commit of
+       the rollback that had a part of the change already; and lines of the
+       change that were changed again, for which git gives a conflict and no
+       answer. Refusing there would refuse every such rollback whose pull
+       request was closed and its branch deleted, which is what a person is
+       told to do. So the rule is effective only for a merge that the clone
+       can see whole: a merge commit, a fast-forward, or a squash or rebase
+       whose branch still exists, and only while no later commit changed the
+       same lines. The order that protects is for people: close the pull
+       request, then land. The note is in the report, in the summary of the
+       step, and its code is in the last line of the log of the action, so a
+       job that reads none of them still leaves it where a person finds it.
      - *A second landing moves the record only where a first would land.* A
        second `land` of a transaction that has landed releases nothing and
        only records another commit, and by default a person who names one
@@ -4821,7 +4853,14 @@ What `land` does with the transaction that it is given:
        the change would let plans on an old base pass again (13.1). The
        recorded commit again, and without `-base` a checkout that is behind
        it or lacks the change, change nothing and block nothing, as before:
-       that is a job that is run again.
+       that is a job that is run again. A job that is run again with `-base`
+       after the base branch moved names another commit, and is asked: where
+       the clone lost what the first run had, as the branch of the revert of
+       a rollback that was deleted since, the run ends `blocked` although
+       the transaction has landed and nothing is wrong. The record stays,
+       and the message says that it has landed. The note of the second rule
+       comes with a record that moves, as with a first landing. A repair is
+       not asked here either.
 
      *What `-checked` does not ask: which branch is the base branch.* The
      clone does not say, and no name of a ref is read. The commit that a
@@ -7326,7 +7365,10 @@ older than what was applied; for a rollback, `repair_config` with the push
 of the commit that the base branch needs stands in place of the second. With
 `blocking` false it is the note of a landing that went on without proof of
 the merge: the clone could not tell, `-unmerged` was given, or the base branch
-contains the commit and never had its change in that form. `NOT_SETTLED` from
+contains the commit and never had its change in that form. With `-checked`
+it is also the note of the landing of a rollback that applied the base
+branch as it was, where nothing says whether the base branch got the change
+that it undid since (13.7). `NOT_SETTLED` from
 `land` is a note, too: the outputs were left, because another commit than the
 recorded one is checked out, or because a file of Git LFS is only a pointer in
 the work tree; `reconcile` has that second note, too. `land` also has
@@ -7688,7 +7730,13 @@ has the codes of the findings, as for a recover.
 There are two cases (13.8, "The configuration"). A rollback of a change that
 was applied and not merged applied the base branch as it was: its base and
 its head are the same commit, so it is merged by itself (13.7), the landing
-needs no merge, and it records the commit that `base` names. A rollback of a
+needs no merge, and it records the commit that `base` names. Whether the
+pull request of that change was merged since is refused only where the
+clone sees the whole change in the base branch, and is a note of the report
+where it cannot tell (13.7): with `fetch-depth: 0` the clone has the
+branches of origin and not `refs/pull/*`, so a squash or a rebase whose
+branch was deleted is not seen. Closing the pull request before the landing
+is what protects. A rollback of a
 change that was merged applied the revert commit, and lands when the base
 branch has that commit or one since that makes the same change. That the
 revert gets to the base branch by a pull request that people merge is the
@@ -7718,8 +7766,16 @@ follows, with `contents: write` and nothing else: no environment, no role,
 no engine, no tfbraid, and no checkout. It fetches the base branch into a
 repository of its own, and pushes only where the bundle has one ref at the
 commit that the job `apply` named, that commit is one commit on top of the
-base branch with one parent, and git finds its objects well formed; then to
-the branch `tfbraid-rollback-<tx>`, by the ID of the commit, without force.
+base branch with one parent, and git finds its objects well formed
+(`git index-pack --strict`; `fetch.fsckObjects` does not look into a bundle
+and is not set); then to the branch `tfbraid-rollback-<tx>`, by the ID of
+the commit, without force. The helper that gives git the token is set for
+the server of the repository alone. A push that origin does not take ends
+with an error of the run that says what to do: a branch of that name with
+another commit, or, by the documentation of GitHub and not tried here, a
+commit that changes a file under `.github/workflows`, which GitHub takes
+from no token of a job. The rollback has applied by then, and is landed at
+a machine or after a person pushed the commit.
 The script writes the output `revert-commit` from `rollback.revert_commit`
 of the report, for `rollback` only, and only where the value is the whole
 ID of a commit. It writes it for a run that only plans and for one that was

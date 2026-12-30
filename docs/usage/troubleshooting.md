@@ -242,21 +242,49 @@ the apply. What to do depends on why:
   nothing can bring it, look whether the base branch has the change, and
   land at a machine with `-unmerged` and without `-checked`
   ([example](../spec/examples/land-not-checked.json)).
+- The message begins "Commit ..., which this landing would record, has the
+  change" and says that whether it is a commit of the base branch since the
+  apply "could not be checked": the landing ran with `-checked`, found the
+  change, and the clone cannot tell whether the commit follows the commit
+  that the transaction was applied on. `-unmerged` is not the way here: the
+  merge was found. Where the clone lacks that commit or is shallow, the next
+  action has the fetch; a commit that origin has on no branch any more
+  cannot be fetched. Where the transaction records no base commit, no fetch
+  helps. Then a person looks whether the commit is the base branch, and
+  lands at a machine without `-checked`: `tfbraid land -base origin/main <tx>`.
 - The message says that the commit "does not contain commit ..., the commit
-  of the base branch that transaction ... was applied on": the landing ran
-  with `-checked`, and `-base` names a commit that is not of the base branch
-  since the apply, such as a branch that left it earlier. Name the base
-  branch, after a fetch.
-- The message says that the change of the other transaction "was merged
-  since": it is a rollback of a change that was not merged, landed with
-  `-checked`, and the base branch got that change after the rollback. Revert
-  it on the base branch and land then; or, if the change is wanted after
-  all, land at a machine without `-checked` and run `tfbraid reconcile`.
+  that transaction ... was applied on": the landing ran with `-checked`, and
+  `-base` names a commit that is not of the base branch since the apply,
+  such as a branch that left it earlier. Name the base branch, after a
+  fetch. If it is the base branch, the commit that the change was applied
+  on never got there: the change was stacked on the branch of another pull
+  request, and that branch was merged with a squash or a rebase; or the
+  history of the base branch was written anew. tfbraid cannot tell these
+  from a wrong branch. Look whether the base branch has the change, and
+  land at a machine without `-checked`.
+- The message says that the commit has all of the change of the other
+  transaction, and that it "was merged since": it is a rollback of a change
+  that was not merged, landed with `-checked`, and the base branch got the
+  whole change after the rollback. Revert it on the base branch and land
+  then; or, if the change is wanted after all, land at a machine without
+  `-checked` and run `tfbraid reconcile`.
 - The message begins "Transaction ... has landed" and says that the record
   stays as it is: a second landing with `-checked` named another commit
   than the one that is recorded, and that commit is none that a first
   landing with `-checked` would record. Nothing changed. A person who knows
-  the commit records it with `-base` and without `-checked`.
+  the commit records it with `-base` and without `-checked`. A landing job
+  of a rollback that is run again after the base branch moved ends like
+  this where the branch of the revert was deleted in between: the rollback
+  has landed, and nothing is left to do.
+
+A landing with `-checked` that goes through can have `NOT_MERGED` as a note
+that does not block: "Whether commit ... has that change by now could not be
+checked". It is the landing of a rollback of a change that was not merged,
+and the clone could not tell whether the base branch got that change since:
+it lacks the commits of the change, the base branch has a part of it only,
+or the same lines were changed again. If the pull request of the change was
+closed before the landing, nothing is wrong. If it was merged, the base
+branch says what the rollback undid: `tfbraid reconcile` shows it.
 
 `-unmerged` and `-unfinished` are the word of a person about one transaction.
 They land it as it is, and the report has the finding as a note. Do not put

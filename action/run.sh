@@ -423,10 +423,12 @@ case $cmd in
       [ -z "$engine" ] || args+=(-engine "$engine")
       [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
       add_actor
-      base_for "$INPUT_BASE" must
-      # base_for read the name as this part did, or nothing is landed.
-      [ "$base_arg" = "refs/remotes/origin/$land_branch" ] ||
-        fail "with tx, base is the base branch in the form origin/NAME, as origin/main, and nothing was landed"
+      # base_for fetches the branch, or nothing is landed. It is given the
+      # branch as it was read here, by the whole name of its ref: it takes
+      # the name of the branch out of that again, finds it well formed as
+      # this part did, and passes the same ref on. So what was checked above
+      # is what is fetched and what tfbraid records.
+      base_for "refs/remotes/origin/$land_branch" must
       # A landing that tfbraid cannot check is refused, and not done with a
       # note: nobody reads the note before the reservation is gone. What the
       # clone can lack for a rollback of a merged change is the commit that

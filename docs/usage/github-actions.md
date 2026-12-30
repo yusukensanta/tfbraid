@@ -2046,8 +2046,8 @@ repository: it checks the bundle against origin and pushes the one commit.
           repo=$(mktemp -d)
           git init -q --bare --object-format="$format" "$repo"
           cd "$repo"
-          git config fetch.fsckObjects true
-          git config credential.helper '!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f'
+          # The token goes to the server of this repository, and to no other.
+          git config "credential.$GITHUB_SERVER_URL.helper" '!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f'
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git fetch -q --no-tags origin "+refs/heads/$BASE:refs/remotes/origin/$BASE" || refuse "the base branch could not be fetched"
           base=$(git rev-parse --verify -q "refs/remotes/origin/$BASE^{commit}") || refuse "the base branch could not be fetched"
@@ -2061,10 +2061,12 @@ repository: it checks the bundle against origin and pushes the one commit.
           [ "$(git rev-list --count "$COMMIT" "^$base")" = 1 ] || refuse "the commit is not one commit on top of the base branch"
           [ "$(git rev-list --parents -n 1 "$COMMIT" | wc -w)" -eq 2 ] || refuse "the commit does not have one parent"
           git merge-base --is-ancestor "$COMMIT^1" "$base" || refuse "the parent of the commit is not on the base branch"
-          # Every object that is pushed, as git checks what it receives.
+          # Every object that is pushed, as git checks what it receives. This
+          # is the check: fetch.fsckObjects does not look into a bundle.
           printf '%s\n^%s\n' "$COMMIT" "$base" | git pack-objects --revs --stdout -q | git index-pack --strict --stdin >/dev/null ||
             refuse "git finds an object of the commit malformed"
-          git push -q origin "$COMMIT:refs/heads/tfbraid-rollback-$TX"
+          git push -q origin "$COMMIT:refs/heads/tfbraid-rollback-$TX" ||
+            refuse "origin did not take the push to the branch tfbraid-rollback-$TX. The rollback has applied all the same, and its commit is in the artifact tfbraid-revert for a day. If the branch is there with another commit, as after an earlier rollback of the same transaction, delete the branch and run this job again. If the commit changes a file of .github/workflows, GitHub takes it from no token of a job: a person pushes it. Or land the rollback at a machine. The branch is as it was"
 ```
 
 **When the two steps and the job run.** The output `revert-commit` of the
@@ -2095,13 +2097,35 @@ that the push of the report names, by the transaction that was undone. The
 push is without force, and the form of the ID lets no `+` in. If the branch
 is there already with another commit, as after an earlier rollback of the
 same transaction on an older base branch, the push is refused and the job
-fails. The rollback is applied all the same: delete a branch of that name
-that an earlier run left before you start the workflow, or the rollback is
-landed at a machine. Open the pull request of the revert from the branch,
-and keep the branch until the rollback has landed, also where the pull
-request is squashed: the landing looks for the commit in its clone, and the
-branch is what brings it there. The token is given to git by a helper that
-reads it from the environment of the step, and is in no file.
+fails, with an error of the run that says what to do. The rollback is
+applied all the same: delete a branch of that name that an earlier run left
+before you start the workflow, or delete it then and run the job `push`
+again, which has the bundle for a day, or the rollback is landed at a
+machine. Open the pull request of the revert from the branch, and keep the
+branch until the rollback has landed, also where the pull request is
+squashed: the landing looks for the commit in its clone, and the branch is
+what brings it there. The token is given to git by a helper that reads it
+from the environment of the step, and is in no file. The helper is set for
+the server of the repository alone (`GITHUB_SERVER_URL`, which on GitHub
+Enterprise Server is that server), so git gives the token to no other
+address. `git index-pack --strict` is what checks the objects:
+`fetch.fsckObjects` does not look into a bundle (git 2.43), and the script
+does not set it.
+
+**A revert that changes a workflow.** If the change that is undone touched a
+file under `.github/workflows`, the commit of the rollback changes that file
+back, and the job `push` cannot push it: GitHub rejects a push that creates
+or changes a workflow file where the token is the `GITHUB_TOKEN` of a job,
+whatever `permissions` say. This is from the documentation of GitHub and was
+not tried here. By then the rollback has applied, and nothing was pushed:
+the job `apply` is green, the job `push` fails at its last line with the
+same error as for a branch that is taken, and the rollback holds its
+reservation. The ways out are those of a commit that is on no branch: a
+person who has the commit pushes it, with a credential that may change
+workflows, or writes the revert again as a pull request, and the rollback
+is landed at a machine ([land a rollback by hand](#land-a-rollback-by-hand)).
+The bundle is in the artifact `tfbraid-revert` of the run for a day:
+`git fetch <file> refs/tfbraid/revert` in a clone brings the commit.
 
 The price, and what the job does not prove:
 
@@ -2157,14 +2181,27 @@ When to land depends on where the change was:
   two. The landing records the commit of the base branch that `base` names.
   If the pull request was merged after the rollback all the same, the base
   branch has the change again, and a plan from it would write what the
-  rollback undid. This workflow then lands nothing where its clone can
-  see that: tfbraid answers `NOT_MERGED` with exit code 3, and the message
-  says that the change was merged since. The clone can see it where it has
-  the commits of the change, which a merge commit brings and a squash does
-  not once the branch of the pull request is deleted. Where it cannot, the
-  log of the step says so and the rollback lands: closing the pull request
-  first is what protects, and [`tfbraid reconcile`](#reconcile) finds what
-  got through.
+  rollback undid. This workflow then lands nothing where its clone can see
+  the whole change in the base branch: tfbraid answers `NOT_MERGED` with
+  exit code 3, and the message says that the change was merged since.
+
+  That rule catches less than it seems to, so do not count on it. The clone
+  sees the merge only where it has the commits of the change and the base
+  branch has the change as it was applied:
+  - after a merge commit or a fast-forward, which bring the commits;
+  - after a squash or a rebase only while the branch of the pull request
+    still exists. With `fetch-depth: 0` the clone has the branches of
+    origin and not `refs/pull/*`, so once that branch is deleted, the
+    commits are not there and the merge cannot be told;
+  - and only while no later commit changed the same lines again.
+
+  A part of the change, as one of its edits that another commit made as
+  well, is no merge and refuses nothing. Wherever the clone cannot tell, the
+  rollback lands, and the report has `NOT_MERGED` as a note that does not
+  block, which says what was missing: it is in the summary of the step, and
+  the last line of the log of the step names the code. What protects is the
+  order: close the pull request, then land. [`tfbraid reconcile`](#reconcile)
+  finds what got through.
 - **The change was merged.** The rollback applied a commit that is the base
   branch without the change, and the base branch does not have that commit
   yet. Three steps, in this order:
@@ -2197,7 +2234,13 @@ action lands by `tx` only what tfbraid could check (`-checked`), so:
   the report of the rollback has, and that branch is still there. Then
   `fetch-depth: 0` brings it, and the landing is checked: refused before the
   merge, done after it. The branch need not be merged itself, and a squash
-  is enough. Keep the branch until the rollback has landed.
+  is enough. Keep the branch until the rollback has landed. A landing job
+  that is run again later, after the branch was deleted and the base branch
+  got other commits, ends `blocked` with exit code 3 although nothing is
+  wrong: the message begins "Transaction ... has landed", says that whether
+  the commit has the change could not be checked, and that the record stays
+  as it is. The rollback has landed, and nothing is left to do. A run again
+  while the base branch is where the first run recorded it ends `ok`.
 - **The commit is on no branch of origin**: the revert was written again by
   hand, or the branch was deleted. The clone does not have the commit,
   tfbraid cannot tell, and this workflow does not land the rollback, before
@@ -2292,7 +2335,9 @@ The action runs `tfbraid land <tx>` with `-dir`, with `-coordinator` and
 input can make it. `-checked` refuses a landing for which the clone cannot
 tell whether the base branch has the change, which `tfbraid land` without it
 lands with a note, and which records only a commit that follows the base
-commit of the rollback. `base` is required:
+commit of the rollback. What it cannot tell of a rollback of a change that
+was not merged, whether that change got to the base branch since, it does
+not refuse: the report has a note for it (above). `base` is required:
 the run is of no push, so the commit to record is named, in the form
 `origin/NAME`, which is fetched first. The whole ID of a commit, which a
 landing with `pr` takes, is refused with `tx`, and so is a branch whose

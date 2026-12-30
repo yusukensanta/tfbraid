@@ -787,9 +787,10 @@ not given together with -checked.
 
 -checked also refuses a commit that does not follow the base commit of the
 apply, as a branch from before the change, and the landing of a rollback
-that applied the base branch as it was on a commit that has the change which
-it undid, where the clone shows that. Which branch is the base branch, the
-caller says: the commit that a rollback applied passes before it is merged.
+that applied the base branch as it was on a commit that has all of the
+change which it undid. Where the clone cannot tell that, it lands, and the
+report has a note. Which branch is the base branch, the caller says: the
+commit that a rollback applied passes before it is merged.
 
 For a transaction that has landed already, it changes nothing but that record,
 if this run names another commit than the one that was recorded: that is how a
