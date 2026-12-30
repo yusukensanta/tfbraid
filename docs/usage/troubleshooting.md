@@ -65,7 +65,7 @@ a `command`, that is the command to run:
 | `rollback` | roll back the transactions that the finding names, the newest first |
 | `apply_base` | `tfbraid reconcile -apply` in a checkout of the base branch |
 | `repair_config` | change the configuration of the base branch: to what is really there, or for a rollback with the `command` of the action, which puts the revert there |
-| `ask_human` | the finding says what a person has to decide. A `command` beside it is for that person, not for an agent |
+| `ask_human` | the finding says what a person has to decide. A `command` beside it is for that person, not for an agent. Every `UNSUPPORTED` has it: a person changes the repository, the job, or a setting |
 
 ## A base branch that is behind
 

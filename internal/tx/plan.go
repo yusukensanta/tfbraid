@@ -678,9 +678,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 		if header.Version != 4 {
 			rep.Result = report.Unsupported
-			rep.Findings = []report.Finding{{
-				Code: "UNSUPPORTED", Blocking: true, Message: fmt.Sprintf("State format version %d is not supported.", header.Version),
-			}}
+			rep.Findings = []report.Finding{unsupportedState(fmt.Sprintf("State format version %d is not supported.", header.Version))}
 			return p, nil
 		}
 	}

@@ -73,9 +73,18 @@ func (u unsupported) Brief() string {
 	return text
 }
 
-// finding is the finding of a command that refuses the configuration.
+// askHuman is the next action of a finding that no command ends: a person
+// changes the repository, the job, or a setting, and decides which.
+func askHuman() []report.Action { return []report.Action{{Action: "ask_human"}} }
+
+// finding is the finding of a command that refuses the configuration. No
+// program should go on by itself: what helps is a change of the repository
+// or of the job, which the message says.
 func (u unsupported) finding() report.Finding {
-	f := report.Finding{Code: "UNSUPPORTED", Blocking: true, Message: "The configuration uses " + u.what + ", which tfbraid does not support."}
+	f := report.Finding{
+		Code: "UNSUPPORTED", Blocking: true, NextActions: askHuman(),
+		Message: "The configuration uses " + u.what + ", which tfbraid does not support.",
+	}
 	if u.file != "" {
 		f.Keys = []report.Key{{Key: string(footprint.File(u.file)), Mode: string(footprint.Read)}}
 		f.Message += " The key names the file."

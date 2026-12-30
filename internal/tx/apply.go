@@ -600,7 +600,7 @@ func untestedEngine(e interface {
 		return nil
 	}
 	return &report.Finding{
-		Code: "UNSUPPORTED", Blocking: true,
+		Code: "UNSUPPORTED", Blocking: true, NextActions: askHuman(), // a person allows the engine, or names another
 		Message: "tfbraid was not tested with " + e.String() + ". To apply with it all the same, allow untested engines.",
 	}
 }

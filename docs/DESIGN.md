@@ -7436,6 +7436,13 @@ after it, which leaves the resources unprotected in between, and what only the
 earlier commit had unmanaged by any transaction; or a rollback of it first,
 with the loss that its plan shows. tfbraid takes neither by itself.
 
+Every finding that blocks has a next action. `UNSUPPORTED` has `ask_human`,
+whatever is not supported: a file or a name in the commit, a backend that the
+change touches, a pointer of Git LFS, an engine that tfbraid was not tested
+with, a state of another format. A person changes the repository, the job,
+or a setting, and the message says which; no program goes on by itself. A
+test reads the code for a finding that blocks and is made without one.
+
 A finding blocks or does not (`blocking`). `OPAQUE_EFFECT` is both: the
 conflict of two changes that run what no plan shows (13.4), and a note on a
 plan, and on an apply that ends with `PLAN_CHANGED`, that the change runs

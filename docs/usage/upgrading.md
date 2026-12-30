@@ -13,6 +13,11 @@ next action `recover` with its command. Before, each ended with an error and exi
 transaction is in the way of a plan or an apply, the next action of the conflict is
 `recover` for it, where it was `wait`.
 
+Upgrading from v0.5.0 or older: every finding `UNSUPPORTED` now has the next action
+`ask_human`. Before, those of a configuration, an engine, or a state that tfbraid does
+not support had no next action. A program that took a finding without one for something
+to try again has nothing to change; one that counted the actions has to follow.
+
 Upgrading from v0.5.0 or older, if a commit of the repository has an entry `.terraform`
 in a root module: every command that derives the coordinator from the backend now ends
 with an error in a checkout of that commit, as plan and apply refuse such a commit.

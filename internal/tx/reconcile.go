@@ -573,8 +573,14 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 
 func notSupported(rep report.Report, message string) report.Report {
 	rep.Result = report.Unsupported
-	rep.Findings = []report.Finding{{Code: "UNSUPPORTED", Blocking: true, Message: message}}
+	rep.Findings = []report.Finding{unsupportedState(message)}
 	return rep
+}
+
+// unsupportedState is the finding of a state that tfbraid cannot read. An
+// engine that tfbraid knows has to write it first, which a person decides.
+func unsupportedState(message string) report.Finding {
+	return report.Finding{Code: "UNSUPPORTED", Blocking: true, NextActions: askHuman(), Message: message}
 }
 
 // digestsBefore returns the digests, as tx_writes has them (DESIGN.md 13.3),
