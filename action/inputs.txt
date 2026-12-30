@@ -39,6 +39,6 @@ report-file          -      comment
 comment-file         -      comment
 environment          -      comment approval
 self-approval        false  approval
-merge-method         -      comment merge
+merge-method         -      comment approval merge
 plan-workflow        -      approval
 approval-comment     false  comment

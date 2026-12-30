@@ -535,6 +535,7 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 				"INPUT_ENVIRONMENT": "${{ inputs.environment }}", "INPUT_HEAD": "${{ inputs.head }}", "INPUT_PR": "${{ inputs.pr }}",
 				"INPUT_BASE": "${{ inputs.base }}", "INPUT_SELF_APPROVAL": "${{ inputs.self-approval }}", "INPUT_GITHUB_TOKEN": "${{ inputs.github-token }}",
 				"INPUT_DIGEST": "${{ inputs.digest }}", "INPUT_ACTOR": "${{ inputs.actor }}", "INPUT_PLAN_WORKFLOW": "${{ inputs.plan-workflow }}",
+				"INPUT_MERGE_METHOD": "${{ inputs.merge-method }}",
 			}
 			if step.Run != `exec "$GITHUB_ACTION_PATH/action/approval.sh"` || step.If != "inputs.command == 'approval'" || !maps.Equal(step.Env, want) {
 				t.Errorf("the step approval: %+v", step)

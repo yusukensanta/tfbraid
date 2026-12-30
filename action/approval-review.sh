@@ -6,6 +6,8 @@
 
 [ -z "${INPUT_PLAN_WORKFLOW:-}" ] ||
   refuse input "plan-workflow is for an approval by a comment: in a run on workflow_run, GitHub names the plan"
+[ -z "${INPUT_MERGE_METHOD:-}" ] ||
+  refuse input "merge-method is for an approval by a comment, which says whether it approves a merge: after a review, the job that merges takes the method from the comment of the plan"
 environment=${INPUT_ENVIRONMENT:-}
 matches "$environment" '^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,200}$' ||
   refuse input "set environment to the name of the environment that this job names, whose reviewers approve"

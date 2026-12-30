@@ -128,6 +128,7 @@ action builds from source at the pinned commit.
 | `head`, `pr` | approval after a review | required: the commit that was planned, by its full ID, and the pull request |
 | `environment`, `pr` | approval by a comment | refused: the comment is on the pull request, and no reviewers are asked |
 | `plan-workflow` | approval by a comment | required: the file name of the workflow that plans, such as `tfbraid-plan.yml`. Refused after a review |
+| `merge-method` | approval by a comment | the method that the workflow merges with after the apply, `merge`, `squash`, or `rebase`; nothing where it does not merge. A comment that approves a merge is an approval only with this method. The line of the apply alone is one in any case. Refused after a review |
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
 | `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main` (or `remotes/origin/main`, `refs/remotes/origin/main`), which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
 | `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
@@ -197,7 +198,8 @@ a run that was refused have it, too: use it only where `result` is `ok`,
 see [roll back by hand](#roll-back-by-hand)), `transaction`, `report` (path of the JSON),
 `comment-file`, `approvable` (for a comment with `environment` or
 `approval-comment`: whether there is something to approve), `merge-method` (for a
-comment that says that the run merges: how), `committed` (for a comment about an
+comment that says that the run merges: how; for an approval by a comment that also
+approves a merge: its method, and empty where the comment approves the apply alone), `committed` (for a comment about an
 apply: whether the change is applied), `approver` (for approval: the login of who
 approved), for merge `merged` and `merge-commit`, and, after a refusal of a merge or
 of an approval, `refusal`: why, in one word. The words of a merge are under
@@ -392,8 +394,12 @@ the process of the step.
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly
 `tfbraid apply <commit> <digest>`, by somebody on the list
-`.tfbraid/approvers.json` of the default branch. It takes `base`, `plan-workflow`
-(the file name of the workflow that plans), `self-approval`, and `github-token`, and
+`.tfbraid/approvers.json` of the default branch. That line approves the apply alone.
+With ` and merge with method <method>` after the digest, and nothing else, the line
+approves the apply and the merge with that method: it is an approval only where
+`merge-method` gives the step the same method, and the output `merge-method` then has
+it. It takes `base`, `plan-workflow`
+(the file name of the workflow that plans), `self-approval`, `merge-method`, and `github-token`, and
 refuses `environment` and `pr`, which it does not use. `head`, `digest`, and `actor`
 (`human:` and the approver) are what an earlier job of the run found, all three or
 none, and have to be the same again. Its outputs are `approver`, `commit`, and
@@ -435,6 +441,7 @@ with a comment, to write the line as a new comment.
 | `no-plan` | by a comment: GitHub has no plan of this commit for the pull request by the workflow of `plan-workflow`, or the plan left no report that GitHub still keeps | plan again, and approve that plan |
 | `running` | by a comment: a plan of the commit has not ended | wait for it, read it, and write a new comment |
 | `digest` | by a comment: the digest is not that of the last plan of the commit | read that plan, and write the line of its comment |
+| `method` | by a comment: the comment approves a merge, and the workflow does not merge, or merges with another method | write the line as the comment of the last plan shows it; for the apply alone, the line without the words about the merge |
 | `plan-result` | by a comment: the last plan of the commit ended with nothing that can be applied | see the comment of the plan |
 | `plan-report` | by a comment: the artifact of the plan is not the report of tfbraid for this commit, or is larger than one | plan again; see that the workflow uploads the report as the example does |
 | `again` | the run was started again, and an approval counts for one attempt | approve again |

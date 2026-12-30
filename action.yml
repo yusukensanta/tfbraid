@@ -26,7 +26,7 @@ inputs:
       said yes, takes environment, head, pr, base, self-approval, and github-token, and installs
       nothing either. In a run on issue_comment it refuses unless the comment approves a plan, by
       somebody on the list .tfbraid/approvers.json of the default branch, and takes base,
-      plan-workflow, self-approval, and github-token.
+      plan-workflow, self-approval, merge-method, and github-token.
       merge merges the pull request whose change was applied, in a job of its
       own that runs no code of it: it takes head, pr, base, merge-method, working-directory,
       comment-author, and github-token, and installs nothing.
@@ -234,7 +234,9 @@ inputs:
       also merges the pull request with this method after the apply, and lands: the first
       paragraph then says so, and the output merge-method is what to give to merge. Where the
       commit changes files that decide about later runs, which merge leaves to a person, it says
-      that instead, and the output is empty. For merge it
+      that instead, and the output is empty. For approval by a comment, the
+      method that the workflow merges with after the apply, and nothing where it does not merge:
+      a comment that approves a merge is an approval only with this method. For merge it
       is required: that output, so that the run does what the comment said.
     default: ""
   plan-workflow:
@@ -297,8 +299,10 @@ outputs:
   merge-method:
     description: >-
       For comment about a plan, the method of merging that the first paragraph names, for the job
-      that merges. Empty where the comment does not say that the run merges.
-    value: ${{ steps.comment.outputs.merge-method }}
+      that merges. Empty where the comment does not say that the run merges. For approval by a
+      comment, the method that the comment approves a merge with; empty where it approves the
+      apply alone, and nothing is merged then.
+    value: ${{ steps.comment.outputs.merge-method || steps.approval.outputs.merge-method }}
   merged:
     description: >-
       For merge, "true" if the pull request is merged at the commit that was applied, by this
@@ -314,7 +318,7 @@ outputs:
       For approval, why nothing is approved, in one word: input, event, again, runner, timeout,
       unavailable, unreadable, closed, fork, base, moved, who, job, self, pushes-long,
       pushes-incomplete, not-approved, rejected, skipped, undecided, form, app, approvers,
-      not-listed, edited, no-plan, running, plan-report, plan-result, digest, or error
+      not-listed, edited, no-plan, running, plan-report, plan-result, digest, method, or error
     value: ${{ steps.merge.outputs.refusal || steps.approval.outputs.refusal }}
   approver:
     description: >-
@@ -492,6 +496,7 @@ runs:
         INPUT_DIGEST: ${{ inputs.digest }}
         INPUT_ACTOR: ${{ inputs.actor }}
         INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
+        INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: 'exec "$GITHUB_ACTION_PATH/action/approval.sh"'
     # The merge of what was applied, by a job that runs no code of the pull
