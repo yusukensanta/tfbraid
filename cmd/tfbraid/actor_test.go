@@ -194,8 +194,11 @@ func TestModeHasNoDefaultForABot(t *testing.T) {
 }
 
 // The action names who started the workflow by a rule of its own, in its
-// script, until it leaves that to the binary. While it has one, both make
-// the same actor of the same login.
+// script, and passes -actor always: the tfbraid of a job can be older than
+// the default of the binary, and would record a bot as a person. So the rule
+// is written twice, and both make the same actor of the same login. A script
+// without the rule fails here, and is not passed over: then a job with an
+// older tfbraid has lost what the script said for it.
 func TestTheActionNamesTheActorAlike(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -206,8 +209,8 @@ func TestTheActionNamesTheActorAlike(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule := regexp.MustCompile(`(?ms)^add_actor\(\) \{\n.*?^\}\n`).Find(script)
-	if rule == nil || !bytes.Contains(rule, []byte("GITHUB_ACTOR")) {
-		t.Skip("the script has no rule of its own for who started the workflow")
+	if rule == nil || !bytes.Contains(rule, []byte("GITHUB_ACTOR")) || !bytes.Contains(rule, []byte("\n  args+=(-actor \"$actor\")\n}\n")) {
+		t.Fatalf("action/run.sh has no rule of its own for who started the workflow, or does not always pass -actor:\n%s", rule)
 	}
 	// Printed with a mark behind it: a line break at the end of a name counts.
 	program := string(rule) + `INPUT_ACTOR=""; args=(); add_actor; printf '%s|' "${args[@]}"`

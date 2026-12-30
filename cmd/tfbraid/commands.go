@@ -197,7 +197,10 @@ const botLogin = "[bot]"
 // started the workflow (GITHUB_ACTOR), and else who is logged in (USER). The
 // login of a bot, which ends in "[bot]", is an agent, and every other name a
 // person: so a merge by an app is not on record as that of a person. It is
-// the one place that makes this default, and the action records alike.
+// the one place of the binary that makes this default. The action passes
+// -actor always, by the same rule in its script, for a job whose tfbraid is
+// older than this default: TestTheActionNamesTheActorAlike holds the two
+// against each other.
 //
 // On a runner of GitHub Actions, who is logged in is the runner and nobody
 // who asked: without a login there, the name is "unknown". Containers often

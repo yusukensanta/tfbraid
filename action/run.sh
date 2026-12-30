@@ -140,7 +140,13 @@ add_lines() {
 }
 # The files that the plan needs and git does not track.
 add_inputs() { add_lines -input "${INPUT_INPUTS:-}"; }
-# Who asks, for the record of a transaction.
+# Who asks, for the record of a transaction: the input, or who started the
+# workflow, with the login of a bot as an agent. tfbraid has the same default
+# by itself (defaultActor), and the script says it all the same: the tfbraid
+# of a job can be older than that default (the input version, a binary that an
+# earlier step installed), and would record a bot as a person. The rule is
+# written twice for that, and a test holds the two against each other
+# (TestTheActionNamesTheActorAlike in cmd/tfbraid).
 add_actor() {
   local actor=$INPUT_ACTOR
   if [ -z "$actor" ]; then
