@@ -2,9 +2,14 @@ package tx
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
 // staging makes the checkout of a commit in which an engine then works, with
@@ -90,6 +95,41 @@ func (s staging) load(checkout string, converted conversions) (discover.Config, 
 		return nil, stepPointers, err
 	}
 	return cfg, stepConverted, converted.configuration(checkout, modules(cfg)...)
+}
+
+// sharedState is the shared state as a command read it, which its private
+// workspaces start from, with what the state says of itself.
+type sharedState struct {
+	data    []byte // empty for no state
+	serial  int64
+	lineage string
+}
+
+// readShared reads the shared state through the work tree, for a command that
+// plans on it. A state of a format that tfbraid does not read is refused with
+// a finding, and one that is not the state that the coordinator is for, by
+// the transactions of reg, with an error (checkLineage).
+func readShared(ctx context.Context, shared *engine.Dir, reg registry.Registry) (s sharedState, refused *report.Finding, err error) {
+	if s.data, err = pullState(ctx, shared); err != nil {
+		return s, nil, fmt.Errorf("read the state (is the directory initialized?): %w", err)
+	}
+	var header struct {
+		Version int
+		Serial  int64
+		Lineage string
+	}
+	if len(s.data) > 0 {
+		if err := json.Unmarshal(s.data, &header); err != nil {
+			return s, nil, fmt.Errorf("decode the state: %w", err)
+		}
+		if header.Version != 4 {
+			f := unsupportedState(fmt.Sprintf("State format version %d is not supported.", header.Version))
+			return s, &f, nil
+		}
+	}
+	s.serial, s.lineage = header.Serial, header.Lineage
+	// Reserving asks again: a transaction can have registered since.
+	return s, nil, checkLineage(reg, header.Lineage)
 }
 
 // readsPointer refuses a configuration that reads a pointer of Git LFS in the

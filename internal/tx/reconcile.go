@@ -223,27 +223,16 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	} else if err != nil {
 		return rep, err
 	}
-	snapshot, err := pullState(ctx, shared)
+	was, noState, err := readShared(ctx, shared, reg)
 	if err != nil {
-		return rep, fmt.Errorf("read the state (is the directory initialized?): %w", err)
-	}
-	var header struct {
-		Version int
-		Serial  int64
-		Lineage string
-	}
-	if len(snapshot) > 0 {
-		if err := json.Unmarshal(snapshot, &header); err != nil {
-			return rep, fmt.Errorf("decode the state: %w", err)
-		}
-		if header.Version != 4 {
-			return notSupported(rep, fmt.Sprintf("State format version %d is not supported.", header.Version)), nil
-		}
-	}
-	if err := checkLineage(reg, header.Lineage); err != nil {
 		return rep, err
 	}
-	summary.Serial = header.Serial
+	if noState != nil {
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{*noState}
+		return rep, nil
+	}
+	snapshot := was.data
+	summary.Serial = was.serial
 
 	used, err := sharedSelection(opt.Dir)
 	if err != nil {
@@ -335,7 +324,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 		shared: shared, private: priv, stateFile: statePath(root, workspace), tmp: tmp, snapshot: snapshot, origins: origins(full),
 		tx: registry.Tx{
 			ID: newID(plan.now()), Kind: "repair", Actor: reconcileActor, BaseSHA: rep.BaseSHA, HeadSHA: rep.BaseSHA,
-			Lineage: header.Lineage, BaseSerial: header.Serial, SnapshotSeq: seq, Engine: shared.String(),
+			Lineage: was.lineage, BaseSerial: was.serial, SnapshotSeq: seq, Engine: shared.String(),
 		},
 	}
 	// Of what drifted, the entries that stay as they are: the provider can have
@@ -542,7 +531,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	}
 	rep.Reconciliation = summary
 	v := coord.Verification{
-		Seq: seq, Serial: header.Serial, CommitSHA: rep.BaseSHA, At: rep.GeneratedAt,
+		Seq: seq, Serial: was.serial, CommitSHA: rep.BaseSHA, At: rep.GeneratedAt,
 		Checked: summary.Checked, Drifted: summary.Drifted, Repaired: summary.Repaired,
 		ConfigDifferences: summary.ConfigDifferences, Skipped: summary.Skipped,
 	}
@@ -570,12 +559,6 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	}
 	err = opt.judge(ctx, &rep, plan.now(), verified, v)
 	return rep, err
-}
-
-func notSupported(rep report.Report, message string) report.Report {
-	rep.Result = report.Unsupported
-	rep.Findings = []report.Finding{unsupportedState(message)}
-	return rep
 }
 
 // unsupportedState is the finding of a state that tfbraid cannot read. An

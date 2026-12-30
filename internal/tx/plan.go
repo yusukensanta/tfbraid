@@ -664,29 +664,15 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// change does.
 		return p, err
 	}
-	state, err := pullState(ctx, shared)
+	was, noState, err := readShared(ctx, shared, reg)
 	if err != nil {
-		return p, fmt.Errorf("read the state (is the directory initialized?): %w", err)
-	}
-	var header struct {
-		Version int
-		Serial  int64
-		Lineage string
-	}
-	if len(state) > 0 {
-		if err := json.Unmarshal(state, &header); err != nil {
-			return p, fmt.Errorf("decode the state: %w", err)
-		}
-		if header.Version != 4 {
-			rep.Result = report.Unsupported
-			rep.Findings = []report.Finding{unsupportedState(fmt.Sprintf("State format version %d is not supported.", header.Version))}
-			return p, nil
-		}
-	}
-	// Reserving asks again: a transaction can have registered since.
-	if err := checkLineage(reg, header.Lineage); err != nil {
 		return p, err
 	}
+	if noState != nil {
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{*noState}
+		return p, nil
+	}
+	state := was.data
 
 	// The versions of providers that only the state needs: each side looks in
 	// its own commit first, then in the other one, so that both plan with the
@@ -947,7 +933,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			"or the other way round. Where the plan depends on them, it is made from what was read; reconciliation brings the state up to date",
 			len(form))
 	}
-	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
+	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, was.serial, was.lineage
 	// An approval is of the moves of the plan as well (bound).
 	p.bound.moves = found.Moves
 	if p.bound.read, err = readObjects(found, in.Final, state, private); err != nil {
