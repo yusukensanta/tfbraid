@@ -13,7 +13,10 @@ all_pages=120
 all_files=60
 
 # call ARGUMENTS: gh api with the token, and with the standard input and output
-# of the caller. What gh says instead of an answer is not shown: it is text
+# of the caller, or with its output in the file that into names. That is how
+# the functions here say where the answer goes: the output of gh alone, and
+# not that of the script while it waits, which can have something to say when
+# it is told to end. What gh says instead of an answer is not shown: it is text
 # from outside. Every call to GitHub of the scripts that comment, approve, and
 # merge is made here, so that none can hang: a call that takes longer than
 # one_call, or than limit where the caller sets it, is ended, and the code is
@@ -25,7 +28,11 @@ all_files=60
 # would wait for it. The answer goes to a file (ask, take).
 call() {
   local code=0 until=$((SECONDS + ${limit:-$one_call}))
-  GH_TOKEN=$token gh api "$@" <&0 2>/dev/null &
+  if [ -n "${into:-}" ]; then
+    GH_TOKEN=$token gh api "$@" <&0 >"$into" 2>/dev/null &
+  else
+    GH_TOKEN=$token gh api "$@" <&0 2>/dev/null &
+  fi
   calling=$!
   while kill -0 "$calling" 2>/dev/null; do
     if [ "$SECONDS" -ge "$until" ]; then
@@ -42,6 +49,15 @@ call() {
 # The processes that a call waits for now: gh, and what reads its answer.
 calling=""
 reading=""
+
+# end_call: ends what a call waits for now. For a script that is told to end
+# itself: gh is its own process, and would go on.
+end_call() {
+  [ -z "$calling" ] || end_process "$calling"
+  [ -z "$reading" ] || end_process "$reading"
+  calling=""
+  reading=""
+}
 
 # pause: waits a moment, between two looks at a process. It is a tenth of a
 # second where sleep takes a fraction, which is asked once, and a second where
@@ -85,7 +101,7 @@ take() {
   mkfifo -m 600 "$pipe" 2>/dev/null || return 1
   head -c "$((most + 1))" <"$pipe" >"$file" 2>/dev/null &
   reading=$!
-  call "$@" >"$pipe" || code=$?
+  into=$pipe call "$@" || code=$?
   if [ "$code" != 124 ]; then
     while kill -0 "$reading" 2>/dev/null; do
       if [ "$SECONDS" -ge "$until" ]; then
@@ -116,7 +132,7 @@ size_of() {
 ask() {
   local out code=0
   out=$(mktemp "${RUNNER_TEMP:?}/tfbraid-github.XXXXXX")
-  call "$@" >"$out" || code=$?
+  into=$out call "$@" || code=$?
   cat "$out"
   rm -f "$out"
   return "$code"

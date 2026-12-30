@@ -17,7 +17,8 @@
 # It fails closed. Every answer that is missing, has another form, or cannot
 # be had is a refusal, with exit code 1. The outputs of an approval, which the
 # next steps need, are written as the last thing, and whatever else ends the
-# script ends it with 1 as well. What GitHub answers is compared as data, and
+# script ends it with 1 as well, or with 143 or 130 where the runner ended it
+# (TERM, INT): then, too, the output refusal is written and nothing is left. What GitHub answers is compared as data, and
 # none of it is printed but the login of the approver, after its form was
 # checked.
 #
@@ -30,16 +31,32 @@ set -euo pipefail
 approved=no
 refusal=error
 answer=""
+ends_with=1
 ended() {
   [ -z "$answer" ] || rm -f "$answer" "$answer.pipe"
   if [ "$approved" != yes ]; then
     [ "$approved" = refused ] || echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied"
-    # Where the output cannot be written, it is a refusal all the same.
-    [ -z "${GITHUB_OUTPUT:-}" ] || echo "refusal=$refusal" >>"$GITHUB_OUTPUT" 2>/dev/null || true
-    exit 1
+    # Where the output cannot be written, it is a refusal all the same, and
+    # what the shell says about the file is not shown.
+    [ -z "${GITHUB_OUTPUT:-}" ] || { echo "refusal=$refusal" >>"$GITHUB_OUTPUT"; } 2>/dev/null || true
+    exit "$ends_with"
   fi
 }
 trap ended EXIT
+
+# stopped CODE: the runner told the script to end, as it does where a run is
+# cancelled or its time is over. The call that the script waits for is ended
+# as well, since gh is a process of its own and would go on. Then the script
+# ends as every refusal does, with the output and without its files, and with
+# the code of the signal, so that the runner sees what ended it.
+stopped() {
+  trap '' TERM INT
+  if declare -F end_call >/dev/null; then end_call; fi
+  ends_with=$1
+  exit "$1"
+}
+trap 'stopped 143' TERM
+trap 'stopped 130' INT
 
 # refuse WORD WHY: the step fails with the error WHY, and the output refusal is
 # WORD. The words are this script's own: input, event, again, runner, timeout,
@@ -110,7 +127,7 @@ late() {
 answer=$(mktemp "${RUNNER_TEMP:?}/tfbraid-approval.XXXXXX")
 fetch() {
   local code=0
-  call "$@" >"$answer" || code=$?
+  into=$answer call "$@" || code=$?
   [ "$code" != 124 ] || late
   return "$code"
 }

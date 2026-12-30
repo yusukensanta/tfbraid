@@ -3,6 +3,7 @@
 package action
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -442,5 +443,79 @@ exec "REAL" "$@"
 				t.Errorf("sleep was asked %d times, %d of them with a fraction: %v", len(slept), fractions, slept)
 			}
 		})
+	}
+}
+
+// stoppedBy runs the script, waits until a call to GitHub hangs, and sends the
+// signal to the script alone, as a runner does that ends a step. It returns
+// what the script printed and how it ended.
+func (a *action) stoppedBy(sig syscall.Signal) (string, int) {
+	a.t.Helper()
+	script, err := filepath.Abs(a.script)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	cmd := exec.Command("bash", script)
+	for name, value := range a.env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	// Should the program that hangs keep the output, the test does not wait for it.
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Start(); err != nil {
+		a.t.Fatal(err)
+	}
+	for start := time.Now(); a.read("hung-pids") == ""; time.Sleep(50 * time.Millisecond) {
+		if time.Since(start) > 30*time.Second {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			a.t.Fatalf("no call hung:\n%s", out.String())
+		}
+	}
+	if err := cmd.Process.Signal(sig); err != nil {
+		a.t.Fatal(err)
+	}
+	err = cmd.Wait()
+	exit, ok := err.(*exec.ExitError)
+	if !ok {
+		a.t.Fatalf("the script ended with %v:\n%s", err, out.String())
+	}
+	if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		a.t.Errorf("the script was ended by the signal %v itself, and said nothing", status.Signal())
+	}
+	return out.String(), exit.ExitCode()
+}
+
+// A runner that ends a step sends it a signal. The script then still says
+// that nothing is approved, in the log and in its output, ends the call that
+// it waits for, which is a process of its own, and leaves no file. The code
+// is that of the signal.
+func TestApprovalThatIsStoppedSaysSoAndLeavesNothing(t *testing.T) {
+	const unexpected = "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied\n"
+	for name, c := range map[string]struct {
+		sig  syscall.Signal
+		code int
+	}{"TERM": {syscall.SIGTERM, 143}, "INT": {syscall.SIGINT, 130}} {
+		for at, part := range map[string]string{"at an answer in a file": "/pulls/7", "at an answer with a bound": "/activity?"} {
+			for _, deaf := range []bool{false, true} {
+				t.Run(name+" "+at+map[bool]string{false: "", true: ", and gh does not listen"}[deaf], func(t *testing.T) {
+					t.Parallel()
+					g := newGate(t)
+					g.hangsAt(part)
+					if deaf {
+						g.write("deaf", "")
+					}
+					g.write("event.json", g.event)
+					g.write("pull.json", g.pull)
+					g.write("approvals.json", g.approvals)
+					g.writePushes()
+					out, code := g.mustEndSoon(func() (string, int) { return g.stoppedBy(c.sig) })
+					if code != c.code || out != unexpected || g.read("output") != "refusal=error\n" {
+						t.Errorf("exit %d, want %d, outputs %q\n%s", code, c.code, g.read("output"), out)
+					}
+				})
+			}
+		}
 	}
 }
