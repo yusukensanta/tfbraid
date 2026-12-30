@@ -571,7 +571,10 @@ func TestConflictOnATypeHasItsOwnFinding(t *testing.T) {
 	}
 	other := otherTx("OTHER", claim("c", string(kind)), claim("c", string(object)))
 	reg := registry.New()
-	other.Status, reg.Txs = registry.Committed, []registry.Tx{other}
+	// Committed before it is stored: one that is APPLYING without a lease
+	// is QUARANTINED for the reservation, and then recover is the way on.
+	other.Status = registry.Committed
+	reg.Txs = []registry.Tx{other}
 	tx := registry.Tx{ID: "MINE", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "a"}, Claims: mine}
 	if _, d, err := registry.Reserve(reg, tx, false, judged, registry.DefaultOptions()); err != nil || d.Outcome != registry.Granted {
 		t.Fatalf("in aggressive mode: %+v, %v", d, err)

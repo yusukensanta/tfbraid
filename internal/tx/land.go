@@ -116,15 +116,32 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	if err != nil {
 		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
 	}
+	// As the next reservation will see them: an apply that fell silent is
+	// QUARANTINED (DESIGN.md 13.2, "Leases").
+	expired := registry.Expire(reg, opt.plan().now())
 	tx, err := find(reg, opt.TxID, opt.PRRef, registry.Committed, registry.Partial, registry.Landed)
+	if errors.Is(err, registry.ErrNotFound) && opt.TxID == "" {
+		// The pull request has nothing that can land, and a transaction
+		// whose apply was cut off: that one is the answer, and not that
+		// there is none.
+		if cut, none := find(expired, "", opt.PRRef, registry.Quarantined); none == nil {
+			tx, err = cut, nil
+		}
+	}
 	if errors.Is(err, registry.ErrNotFound) {
 		tx, err = opt.forgotten(ctx, reg, err)
 	}
 	if err != nil {
 		return report.Report{}, err
 	}
+	if now, ok := expired.Find(tx.ID); ok && now.Status == registry.Quarantined {
+		tx = now
+	}
 	rep := txReport("land", opt.plan().now(), tx)
 	switch tx.Status {
+	case registry.Quarantined:
+		quarantined(&rep, tx, "So nothing says whether its apply is finished, and nothing was landed.")
+		return rep, nil
 	case registry.Landed:
 		// A second run of the same job, or a record to put right.
 		refused, err := opt.correct(ctx, &rep, reg, tx)

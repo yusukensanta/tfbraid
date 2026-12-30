@@ -6,6 +6,13 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
+that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
+next action `recover` with its command. Before, each ended with an error and exit code
+1, and `land -pr` said that the pull request had no transaction. And where a QUARANTINED
+transaction is in the way of a plan or an apply, the next action of the conflict is
+`recover` for it, where it was `wait`.
+
 Upgrading from v0.5.0 or older, if a commit of the repository has an entry `.terraform`
 in a root module: every command that derives the coordinator from the backend now ends
 with an error in a checkout of that commit, as plan and apply refuse such a commit.

@@ -88,6 +88,9 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	if rep, refused, err := opt.refuseKeepState(ctx, "apply"); refused || err != nil {
 		return rep, err
 	}
+	if rep, refused, err := opt.continuesQuarantined(ctx); refused || err != nil {
+		return rep, err
+	}
 	m := opt.measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {

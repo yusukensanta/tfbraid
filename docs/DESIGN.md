@@ -1469,6 +1469,16 @@ keeps the old footprint too and falls back to PARTIAL, never to ABORTED. Leases 
 different machines, but skew can only release or quarantine early; it cannot let
 two conflicting applies run.
 
+A command that is told to go on with a QUARANTINED transaction does nothing
+and says so in one way: an apply that continues it (`-tx`), a rollback of it,
+and its landing, by its ID or by its pull request, end `blocked` (exit code
+3), with the finding `IN_DOUBT` and the next action `recover` with its
+command. None of them plans or changes the registry, and a transaction whose
+lease has run out counts as the next reservation will see it. A reservation
+that such a transaction is in the way of keeps its conflict finding, with
+`recover` as the next action for that transaction in the place of `wait`:
+waiting does not end it.
+
 **Forgetting.** Every command reads the registry as a whole, and every
 reservation, change of status, and landing writes it as a whole. So it must not
 keep what has ended. The compare-and-swap that grants a reservation, which every
@@ -5880,9 +5890,9 @@ record of writes either, and can be rolled back: the journal names them
 base branch (`reconcile -apply`, 13.9) has a record, and is refused all the
 same, with an error: it applied its base commit as it was, so there is no
 change of its own to take out. To undo it, change the configuration. For a
-transaction that is ABORTED,
-QUARANTINED, or still being applied, the command ends with an error that says
-what to do first.
+transaction that is ABORTED or still being applied, the command ends with an
+error that says what to do first. For one that is QUARANTINED it ends
+`blocked`, with `recover` as the next action (13.2, "Leases").
 
 **Dependent transactions.** Later is said by the log, not by a clock. Every
 transaction counts unless it released its footprint at or before the log

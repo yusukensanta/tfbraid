@@ -1417,10 +1417,6 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 	var out []report.Finding
 	for _, code := range codes {
 		f := byCode[code]
-		var txs []string
-		for _, ref := range f.ConflictsWith {
-			txs = append(txs, ref.Tx)
-		}
 		if d.Outcome == registry.Stale {
 			// The other transaction has landed: plan again on the new state.
 			f.Code, f.Message = "STALE_SNAPSHOT", "A transaction that conflicts with this one landed after the state was read."
@@ -1435,7 +1431,19 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 			if n := len(f.Addresses); n > 0 && n < len(writes) && ours {
 				f.NextActions = append(f.NextActions, report.Action{Action: "split", SplitAddresses: f.Addresses})
 			}
-			f.NextActions = append(f.NextActions, report.Action{Action: "wait", AfterTx: txs})
+			// A transaction that is QUARANTINED ends by recover, and never
+			// by waiting.
+			var wait []string
+			for _, ref := range f.ConflictsWith {
+				if ref.Status == string(registry.Quarantined) {
+					f.NextActions = append(f.NextActions, report.Action{Action: "recover", Command: recoverCommand(ref.Tx)})
+				} else {
+					wait = append(wait, ref.Tx)
+				}
+			}
+			if len(wait) > 0 {
+				f.NextActions = append(f.NextActions, report.Action{Action: "wait", AfterTx: wait})
+			}
 		}
 		out = append(out, *f)
 	}

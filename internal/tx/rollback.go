@@ -153,7 +153,8 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	case registry.Aborted:
 		return rep, false, fmt.Errorf("transaction %s was given up before it changed anything: there is nothing to roll back", x.ID)
 	case registry.Quarantined:
-		return rep, false, fmt.Errorf("transaction %s is QUARANTINED: nobody knows yet what it changed. Run \"tfbraid recover %s\" first", x.ID, x.ID)
+		quarantined(&rep, x, "So nothing says what a rollback has to undo, and nothing was planned or rolled back.")
+		return rep, false, nil
 	default:
 		return rep, false, fmt.Errorf("transaction %s is %s: it is being applied. Roll it back when it has ended", x.ID, x.Status)
 	}
