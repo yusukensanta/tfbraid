@@ -358,6 +358,15 @@ standard output approves nothing and gives `refusal` with `error`. The tests
 of this send the signals themselves, on Linux. It has not run on macOS, whose
 bash is 3.2, or in a run that a runner of GitHub cancelled.
 
+The other steps of the action are their scripts as well, and do nothing of
+their own when the runner stops them. The signal of a cancelled run (INT)
+reaches the script: one that waits for a program at that moment, as the step
+does that runs tfbraid, goes on when the program has ended, and one that is
+between two programs ends at once and fails the step, without the comment or
+the outputs that it had not yet written. What tfbraid itself gets from a
+cancel is what it got before the steps were their scripts: the signal is for
+the process of the step.
+
 In a run on `issue_comment` the same command asks something else: whether the
 comment that started the run is an approval, which is exactly
 `tfbraid apply <commit> <digest>`, by somebody on the list

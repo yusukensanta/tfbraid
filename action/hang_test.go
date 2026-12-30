@@ -715,6 +715,50 @@ func TestApprovalThatIsStoppedSaysSoAndLeavesNothing(t *testing.T) {
 	}
 }
 
+// The step that runs tfbraid is its script, and the signal of a run that is
+// cancelled (INT) reaches the script and not tfbraid. The script has nothing
+// of its own to do then: bash, which waits for tfbraid at that moment, goes
+// on when tfbraid has ended, so the step ends as tfbraid did, with its
+// outputs and its comment. docs/usage/upgrading.md says so.
+func TestRunThatIsCancelledWhileTfbraidRunsGoesOn(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("sleep is not installed")
+	}
+	a := newAction(t, "plan")
+	a.env["INPUT_WORKING_DIRECTORY"] = "."
+	a.report(`{"schema_version": "1", "command": "plan", "result": "ok", "head_sha": "` + approvedCommit + `"}`)
+	slow := strings.Replace(a.standIn(), `cat "$FAKE/report"`, `echo began >"$FAKE/tfbraid-began"; sleep 2; echo ended >"$FAKE/tfbraid-ended"; cat "$FAKE/report"`, 1)
+	if slow == a.standIn() {
+		t.Fatal("the stand-in of tfbraid prints its report in another way")
+	}
+	if err := os.WriteFile(filepath.Join(a.fake, "tfbraid"), []byte(slow), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := a.asTheRunner("run")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); a.read("tfbraid-began") == ""; time.Sleep(50 * time.Millisecond) {
+		if time.Since(start) > 30*time.Second {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("tfbraid was not started:\n%s", out.String())
+		}
+	}
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the step ended with %v:\n%s", err, out.String())
+	}
+	if a.read("tfbraid-ended") == "" || !strings.Contains(a.read("output"), "result=ok\nexit-code=0\n") {
+		t.Errorf("tfbraid ended: %q, outputs %q\n%s", a.read("tfbraid-ended"), a.read("output"), out.String())
+	}
+}
+
 // The runner ends a step by a signal to the process that it started for the
 // step. That process is the script itself, in every step that runs one: a
 // shell between them would end, or wait, and the script would not be told.

@@ -196,6 +196,15 @@ and two more for each line, and cuts at 64000, where GitHub takes 65536 characte
 comment of many short lines, or in letters of several bytes, that GitHub took before
 can be cut now, though it is shorter than GitHub allows.
 
+Upgrading from v0.5.0 or older, with any command of the action: a step of the action is
+now its script and not a shell that waits for it, so the signal of a run that is
+cancelled (INT) reaches `inputs.sh`, `install.sh`, `run.sh`, `comment.sh`, and `merge.sh`
+themselves, where before the shell took it and the script ran on to its end. A script
+that waits for a program at that moment, as the step does that runs tfbraid, still goes
+on when the program has ended, and one that is between two programs ends at once and
+fails the step, with what it had not yet written, a comment or an output, not written;
+what tfbraid itself gets from a cancel has not changed.
+
 Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
 older version reserved is met by what this version plans, but it lacks the claims
 that are new. So a conflict that only this version knows, such as that of the
