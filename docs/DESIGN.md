@@ -1474,7 +1474,11 @@ and says so in one way: an apply that continues it (`-tx`), a rollback of it,
 and its landing, by its ID or by its pull request, end `blocked` (exit code
 3), with the finding `IN_DOUBT` and the next action `recover` with its
 command. None of them plans or changes the registry, and a transaction whose
-lease has run out counts as the next reservation will see it. A reservation
+lease has run out counts as the next reservation will see it. Where the lease
+runs out only while an apply with `-tx` plans, because another apply had the
+transaction and fell silent, the reservation of that apply finds it
+QUARANTINED: the answer is the same, with a plan made and nothing reserved or
+applied. A reservation
 that such a transaction is in the way of keeps its conflict finding, with
 `recover` as the next action for that transaction before `wait`: waiting
 does not end it. The `wait` that follows has it as well. Recover does not

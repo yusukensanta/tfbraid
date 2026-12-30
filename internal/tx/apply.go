@@ -201,12 +201,25 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	}
 
 	// Reserve the whole footprint, or queue for it.
+	//
+	// cut is the transaction that this apply was told to continue, if the
+	// reservation finds it QUARANTINED: another apply had it when this one
+	// was asked, and fell silent while the plan was made, so that its lease
+	// ran out since. The answer is the one from before the plan
+	// (continuesQuarantined), and not the error of a registry that refuses
+	// the step. Nothing is reserved, and the registry is left as it is.
+	var cut *registry.Tx
 	reserved, ended, replan, err := opt.reserveOrQueue(ctx, &rep, m, p, last, func() string { return tx.ID }, func(reg registry.Registry) (registry.Registry, registry.Decision, error) {
+		cut = nil
 		if _, ok := reg.Find(opt.TxID); opt.TxID != "" && !ok {
 			// Reserving would begin another transaction under an ID that
 			// the history may have already.
 			return reg, registry.Decision{}, fmt.Errorf("transaction %s cannot be continued: %w. It has ended, or there never was one; "+
 				"without its ID, the change is applied as a new transaction", opt.TxID, registry.ErrNotFound)
+		}
+		if now, ok := registry.Expire(reg, opt.now()).Find(opt.TxID); opt.TxID != "" && ok && now.Status == registry.Quarantined {
+			cut = &now
+			return reg, registry.Decision{}, nil
 		}
 		if opt.TxID == "" && tx.PRRef != "" {
 			// Continue what an earlier, failed apply of this pull request began.
@@ -222,7 +235,22 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		// one wrote, and Reserve says to plan again.
 		tx = p.continues.retryOf(tx)
 		return opt.reserveIn(reg, tx, registry.Reserve)
-	}, nil)
+	}, func() bool {
+		if cut == nil {
+			return false
+		}
+		if opt.Wait > 0 {
+			// As where the step fails: a place from an earlier round is in
+			// the way of others.
+			opt.leave([]string{tx.ID})
+		}
+		// The report is of the transaction as it is, as before the plan,
+		// and has nothing of the plan: that is not what an apply after
+		// recover will plan.
+		rep = txReport("apply", opt.now(), *cut)
+		quarantined(&rep, *cut, "A plan was made, and nothing was reserved or applied.")
+		return true
+	})
 	if ended || replan || err != nil {
 		return rep, replan, err
 	}

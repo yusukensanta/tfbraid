@@ -121,9 +121,10 @@ func quarantined(rep *report.Report, tx registry.Tx, left string) {
 
 // continuesQuarantined answers an apply that is told to continue a
 // transaction (-tx) that is QUARANTINED, before anything is planned. Only a
-// PARTIAL one is continued, and a reservation would refuse this one with an
-// error after the plan was made. The registry is read as the next
-// reservation will see it: an apply that fell silent is QUARANTINED.
+// PARTIAL one is continued, and the registry refuses the reservation of this
+// one. The registry is read as the next reservation will see it: an apply
+// that fell silent is QUARANTINED. One whose lease runs out only while the
+// plan is made gets the same answer when the apply reserves (attempt).
 func (opt ApplyOptions) continuesQuarantined(ctx context.Context) (report.Report, bool, error) {
 	if opt.TxID == "" {
 		return report.Report{}, false, nil

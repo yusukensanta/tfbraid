@@ -9,7 +9,8 @@ by version.
 Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
 next action `recover` with its command. Before, each ended with an error and exit code
-1, and `land -pr` said that the pull request had no transaction. Where `land -pr` lands
+1, and `land -pr` said that the pull request had no transaction. An `apply -tx` answers
+so as well where the transaction becomes QUARANTINED only while it plans. Where `land -pr` lands
 one transaction of the pull request, or finds that it has landed, and another one is
 QUARANTINED, the landing is done and ends `needs_attention`, with exit code 4 and the
 finding `IN_DOUBT` for that one, with `recover`; before, it ended with exit code 0 and
