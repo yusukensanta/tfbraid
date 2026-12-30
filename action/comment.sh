@@ -276,7 +276,8 @@ fi
 # marker of run.sh, so that either way of commenting finds the other's, if
 # the same identity wrote it.
 dir=${INPUT_WORKING_DIRECTORY:-.}
-key=$(printf '%s' "$dir" | sha256sum | cut -c1-12)
+key=$(printf '%s' "$dir" | sha256 | cut -c1-12) || key=""
+[ -n "$key" ] || fail "could not name the comment: this machine has neither sha256sum nor shasum. Nothing was posted"
 marker="<!-- tfbraid:$about:$key -->"
 body() { printf '%s\n%s\n\n---\n\n%s\n' "$marker" "$banner" "$comment_text"; }
 

@@ -65,7 +65,11 @@ source "$(dirname "${BASH_SOURCE[0]}")/github.sh"
 post() {
   local text key marker comments id
   text=$(cat)
-  key=$(printf '%s' "${INPUT_WORKING_DIRECTORY:-.}" | sha256sum | cut -c1-12)
+  key=$(printf '%s' "${INPUT_WORKING_DIRECTORY:-.}" | sha256 | cut -c1-12) || key=""
+  if [ -z "$key" ]; then
+    echo "tfbraid: warning: could not write the comment: this machine has neither sha256sum nor shasum"
+    return 0
+  fi
   marker="<!-- tfbraid:merge:$key -->"
   comments="repos/$GITHUB_REPOSITORY/issues/$number/comments"
   id=$(ask "$comments?per_page=100" --paginate |

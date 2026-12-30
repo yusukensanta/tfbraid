@@ -149,11 +149,9 @@ if ! guarded download checksums.txt; then
 fi
 guarded download "$archive" || refuse "the archive could not be downloaded"
 
-sha256() {
-  if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | cut -d ' ' -f 1
-}
 want=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/checksums.txt") || want=""
-got=$(sha256 "$work/$archive") || got=""
+# sha256 is of action/shared.sh: sha256sum, or shasum where macOS lacks it.
+got=$(sha256 <"$work/$archive") || got=""
 matches "$want" '^[0-9a-f]{64}$' || refuse "checksums.txt does not name the archive"
 [ "$got" = "$want" ] || refuse "the checksum of the archive is wrong"
 

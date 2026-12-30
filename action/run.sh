@@ -722,26 +722,31 @@ if [ -n "$comment_text" ]; then
     else
       # One comment for each command and directory, replaced by every run.
       # Its text goes to gh as it was read above, not through a file.
-      key=$(printf '%s' "$dir" | sha256sum | cut -c1-12)
+      key=$(printf '%s' "$dir" | sha256 | cut -c1-12) || key=""
       marker="<!-- tfbraid:$cmd:$key -->"
-      comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
-      # Only a comment that this token wrote is replaced, the last such one.
-      # The marker is no secret: anyone who can comment on the pull request
-      # can begin a comment with it, and that comment is never touched.
-      id=$(GH_TOKEN=$comment_token gh api "$comments?per_page=100" --paginate |
-        jq -r --arg author "$comment_author" --arg marker "$marker" '
-          .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
-        tail -n 1) || id=""
-      # An ID is a number, and becomes a part of a path below.
-      matches "$id" '^[0-9]+$' || id=""
-      if [ -n "$id" ]; then
-        printf '%s\n%s\n' "$marker" "$comment_text" |
-          GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
-          echo "tfbraid: warning: could not update the comment (permission pull-requests: write?)"
+      if [ -z "$key" ]; then
+        # The step ends as tfbraid did, with or without a comment.
+        echo "tfbraid: warning: could not write the comment: this machine has neither sha256sum nor shasum"
       else
-        printf '%s\n%s\n' "$marker" "$comment_text" |
-          GH_TOKEN=$comment_token gh api -X POST "$comments" -F "body=@-" --silent ||
-          echo "tfbraid: warning: could not write the comment (permission pull-requests: write?)"
+        comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+        # Only a comment that this token wrote is replaced, the last such one.
+        # The marker is no secret: anyone who can comment on the pull request
+        # can begin a comment with it, and that comment is never touched.
+        id=$(GH_TOKEN=$comment_token gh api "$comments?per_page=100" --paginate |
+          jq -r --arg author "$comment_author" --arg marker "$marker" '
+            .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
+          tail -n 1) || id=""
+        # An ID is a number, and becomes a part of a path below.
+        matches "$id" '^[0-9]+$' || id=""
+        if [ -n "$id" ]; then
+          printf '%s\n%s\n' "$marker" "$comment_text" |
+            GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
+            echo "tfbraid: warning: could not update the comment (permission pull-requests: write?)"
+        else
+          printf '%s\n%s\n' "$marker" "$comment_text" |
+            GH_TOKEN=$comment_token gh api -X POST "$comments" -F "body=@-" --silent ||
+            echo "tfbraid: warning: could not write the comment (permission pull-requests: write?)"
+        fi
       fi
     fi
   fi
