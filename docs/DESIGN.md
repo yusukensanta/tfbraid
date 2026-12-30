@@ -7701,6 +7701,8 @@ the commit of `head`, the plan digest of its input `digest`, and the pull reques
 of `pr`; it takes `plan-workflow` and `self-approval` for it. It refuses with
 `apply-only` after the line of the apply alone, with `method` after another
 method, and with `approval` where the check refuses or its answer is another one.
+That check reads the report of the plan from its artifact, a file that the change
+could have made, in the job whose token can write the repository (ADR 0010, ADR 0011).
 The event of the run decides which approval `command: merge` goes by: the review of
 an environment on `workflow_run` and `workflow_dispatch`, the comment on
 `issue_comment`. On every other event it refuses with `event` before it asks GitHub

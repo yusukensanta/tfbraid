@@ -1609,7 +1609,10 @@ jobs:
       merged: ${{ steps.merge.outputs.merged }}
     steps:
       # The only step. This job has the strongest token of the workflow: no
-      # checkout, no artifact, and nothing that is installed.
+      # checkout, and nothing that is installed. Unlike the job that merges
+      # after a review, the step fetches one thing that the change could have
+      # made: the report of the plan, from its artifact, which the check of
+      # the approval reads.
       - id: merge
         uses: yusukensanta/tfbraid@<full commit SHA>
         with:

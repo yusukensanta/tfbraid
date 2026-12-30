@@ -486,6 +486,19 @@ All of "What it is worth" above, and:
   an environment does (ADR 0010).
 - The token of the job `merge` can read the runs and artifacts as well
   (`actions: read`), which the job of ADR 0010 cannot.
+- **The job that can write contents reads a file that the change could have made.** The
+  job `merge` of ADR 0010 reads nothing that code of the change wrote but a word of the
+  job before it. This one runs the whole check, step 5 included: it downloads the
+  artifact of the plan, a zip that the job that planned made while it ran code of the
+  commit, and reads it with `unzip` and the report in it with `jq`, in the process
+  that has the token with `contents: write`, the name of the branch, and the runs of
+  the plan. The bounds are those of "The zip" above, and they are the whole
+  protection: a fault of `unzip` or `jq` that such a file reaches is here a fault next
+  to a token that writes, where in the job `approval` it is next to one that reads.
+  The check needs the token for every question, so it cannot be run without it. This
+  is so only after a person on the list has named the commit, and that person did not
+  start a plan of it, unless the step has `self-approval: "true"`; whether they opened
+  the pull request or pushed to its branch is asked after the file is read.
 
 ### Not tried on GitHub
 

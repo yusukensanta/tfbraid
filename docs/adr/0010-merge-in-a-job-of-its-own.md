@@ -330,11 +330,31 @@ steps 1 to 3 above, and then runs the script of `command: approval` on the event
 run, with its own method. It merges only if that check passes now, the line is the one
 of a merge with the method of the step, and the commit, the plan digest (a new input
 of the merge, `digest`, from the report of the apply), and the pull request are those
-of the comment. Then steps 4 to 8 follow, unchanged. So the job with the strongest
-token still reads nothing that the code of the change wrote but the two words of the
-job before it, `committed` and the digest, and neither of them can make a merge out of
-a comment that does not approve one. ADR 0011 has the checks, the three new words of a
-refusal (`apply-only`, `method`, `approval`), and what stays unsafe.
+of the comment. Then steps 4 to 8 follow, unchanged. ADR 0011 has the checks, the
+three new words of a refusal (`apply-only`, `method`, `approval`), and what stays
+unsafe.
+
+**The job with the strongest token reads more here than after a review.** After a
+review it reads nothing that the code of the change wrote but one word of the job
+before it. Here it takes two such words, `committed` and the digest, and neither can
+make a merge out of a comment that does not approve one. But it also runs all of the
+script of `command: approval`, and that script downloads the artifact of the plan and
+reads it: a zip that the code of the change could have made, since the job that
+planned ran that code. The zip is read by `unzip`, and the report in it by `jq`, in a
+process that holds the token of this job, with `contents: write`, and that has the name
+of the branch and the runs of the plan from GitHub. So a fault in `unzip` or `jq` that
+such a file could use is, in this job, a fault beside a token that can write the
+repository; in the job `approval` it is one beside a token that can read. The script
+bounds what it reads, as ADR 0011 says under "The zip": 8 MiB of the download, one
+entry by its whole name that is no link, 4 MiB of it as a stream, no file but the zip
+itself, and the tools get neither the token nor a name from the file as an argument.
+The file is read only after a person on the list has named the commit, who did not
+start a plan of it unless the step has `self-approval: "true"`; who opened the pull
+request and who pushed is asked after it. The check cannot run without the
+token, since every question of it is one to GitHub, so this is said here and not
+taken away. A check in a job of its own, with a token that reads, whose answer the
+job `merge` takes, would be the word of a job before it again, which is what this
+decision is against.
 
 **The event decides the path, and the command takes three.** At first every event but
 `issue_comment` was merged on as after a review, so a merge step in a run on
