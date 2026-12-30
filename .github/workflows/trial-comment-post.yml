@@ -1,0 +1,97 @@
+name: trial-comment-post
+
+# The second third of the trial of issue 223: it posts the plan with the two
+# lines that approve it. GitHub runs this file from the default branch.
+#
+# It is the job comment of the example "Comment and apply" of
+# docs/usage/github-actions.md, with approval-comment and merge-method as
+# "Approve the merge with the comment" has them. What differs, and why:
+# - The base is the branch of the trial and never main: for a pull request to
+#   any other branch nothing is posted. A draft gets nothing either.
+# - For the pull request of case A, a last step writes the line of an approval
+#   as github-actions[bot]. GitHub starts no run for what the token of a job
+#   writes, and the check refuses a bot: the trial shows the first of the two.
+on:
+  workflow_run:
+    workflows: [trial-comment-plan]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # to download the artifact of the other run
+      pull-requests: write
+    steps:
+      # The pull request, where GitHub names it, for a run of a branch of this
+      # repository, and only if its last commit is the one that was planned and
+      # its base is the branch of the trial. Names are compared and never
+      # passed on: what becomes an output is written here.
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: |
+          if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+            echo "the run is not of a branch of this repository: nothing is posted"
+            exit 0
+          fi
+          if ! [[ $NUMBER =~ ^[0-9]+$ ]]; then
+            echo "the run names no pull request of this repository: nothing is posted"
+            exit 0
+          fi
+          now=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '"\(.head.sha) \(.draft) \(.base.ref) \(.head.ref)"')
+          read -r sha draft base ref <<<"$now"
+          if [ "$sha" != "$HEAD" ] || [ "$draft" != false ]; then
+            echo "pull request $NUMBER is a draft or has another last commit than the run: nothing is posted"
+            exit 0
+          fi
+          if [ "$base" != trial-comment-base ]; then
+            echo "pull request $NUMBER is not for the branch of the trial: nothing is posted"
+            exit 0
+          fi
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+          if [ "$ref" = trial-comment-a ]; then echo "bot=true" >> "$GITHUB_OUTPUT"; fi
+      # Into a new directory of the runner, never into a checkout.
+      - if: steps.pr.outputs.number != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-plan
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tfbraid-plan
+      - id: comment
+        if: steps.pr.outputs.number != ''
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: comment
+          about: plan
+          report-file: ${{ runner.temp }}/tfbraid-plan/tfbraid-plan-report.json
+          comment-file: ${{ runner.temp }}/tfbraid-plan/tfbraid-plan-comment.md
+          head: ${{ github.event.workflow_run.head_sha }}
+          pr: ${{ github.repository }}#${{ steps.pr.outputs.number }}
+          working-directory: e2e/merge
+          approval-comment: "true"
+          merge-method: squash
+          github-token: ${{ github.token }}
+      # Of the trial alone: the line that approves the apply and the merge, as a
+      # comment of its own by github-actions[bot]. The commit and the digest are
+      # the outputs of the step before, and are taken only in their forms.
+      # Expected: no run of trial-comment-merge starts for it.
+      - if: steps.pr.outputs.bot == 'true' && steps.comment.outputs.approvable == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.pr.outputs.number }}
+          COMMIT: ${{ steps.comment.outputs.commit }}
+          DIGEST: ${{ steps.comment.outputs.digest }}
+        run: |
+          [[ $COMMIT =~ ^[0-9a-f]{40}$ && $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh api --silent -X POST "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" \
+            -f body="tfbraid apply $COMMIT $DIGEST and merge with method squash"
+          echo "the line is written as a comment of the token of this job, at $(date -u +%Y-%m-%dT%H:%M:%SZ)" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,58 @@
+name: trial-comment-plan
+
+# The first third of the trial of issue 223, a comment that approves the apply
+# and the merge. It is the example "Plan" of docs/usage/github-actions.md.
+# What differs, and why:
+# - It runs for pull requests to the branch of the trial only, which change
+#   e2e/merge. None goes to main.
+# - It has no id-token and no credentials. The state is empty in every run,
+#   and the coordinator is a file.
+# - It uploads that file. The key of the digests is in it, and the job that
+#   applies is another machine, where another key would make another digest.
+#   This is for a trial that has nothing to lose: a real coordinator is never
+#   taken from a job that ran the code of a change.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [trial-comment-base]
+    paths: [e2e/merge/**]
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # tfbraid refuses a SQLite coordinator on a runner of GitHub, where every
+      # job is a new machine. Here the file is handed on.
+      TFBRAID_ALLOW_LOCAL_COORDINATOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: ~1.13.0 }
+      - run: tofu init -input=false
+        working-directory: e2e/merge
+      - id: plan
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: plan
+          working-directory: e2e/merge
+          coordinator: sqlite:${{ runner.temp }}/trial-log.db
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-plan
+          retention-days: 7
+          path: |
+            ${{ steps.plan.outputs.report }}
+            ${{ steps.plan.outputs.comment-file }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-log
+          retention-days: 7
+          if-no-files-found: error
+          path: ${{ runner.temp }}/trial-log.db
