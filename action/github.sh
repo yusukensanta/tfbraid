@@ -33,7 +33,7 @@ call() {
       calling=""
       return 124
     fi
-    sleep 0.1
+    pause
   done
   wait "$calling" 2>/dev/null || code=$?
   calling=""
@@ -43,13 +43,28 @@ call() {
 calling=""
 reading=""
 
+# pause: waits a moment, between two looks at a process. It is a tenth of a
+# second where sleep takes a fraction, which is asked once, and a second where
+# it does not: a sleep that fails at once would have the script look without a
+# rest, for as long as the call takes.
+tick=""
+pause() {
+  if [ -z "$tick" ]; then
+    tick=0.1
+    sleep 0.1 2>/dev/null || tick=1
+    return 0
+  fi
+  sleep "$tick" 2>/dev/null || true
+}
+
 # end_process ID: the process is asked to end, and ended a second later if it
 # has not: a program that does not listen must not hold the script either.
 end_process() {
   kill "$1" 2>/dev/null || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     kill -0 "$1" 2>/dev/null || break
-    sleep 0.1
+    pause
+    [ "$tick" = 0.1 ] || break
   done
   kill -9 "$1" 2>/dev/null || true
   wait "$1" 2>/dev/null || true
@@ -77,7 +92,7 @@ take() {
         code=124
         break
       fi
-      sleep 0.1
+      pause
     done
   fi
   if [ "$code" = 124 ]; then end_process "$reading"; else wait "$reading" 2>/dev/null || true; fi

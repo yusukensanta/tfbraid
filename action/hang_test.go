@@ -396,3 +396,51 @@ func TestRunEndsWhereGitHubHangs(t *testing.T) {
 		}
 	}
 }
+
+// A sleep that takes whole seconds only, as some systems have it: the script
+// asks once whether it takes a fraction, and then waits a second between two
+// looks at the call. It must not ask again and again without a rest.
+func TestCallWaitsWhereSleepTakesNoFraction(t *testing.T) {
+	real, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep is not installed")
+	}
+	const whole = `#!/usr/bin/env bash
+echo "$*" >>"$FAKE/slept"
+case "$1" in *[!0-9]*) echo "sleep: invalid time interval" >&2; exit 1 ;; esac
+exec "REAL" "$@"
+`
+	for name, hangs := range map[string]bool{"a call that hangs": true, "calls that answer": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newGate(t)
+			g.hangsAt("/pulls/7")
+			if !hangs {
+				g.write("hangs", "no call\n")
+			}
+			if err := os.WriteFile(filepath.Join(g.fake, "bin", "sleep"), []byte(strings.Replace(whole, "REAL", real, 1)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out, code := g.ask()
+			if hangs {
+				if code != 1 || out != "::error title=tfbraid::"+notInTime+"run the plan again, which makes a new run to approve\n" || g.read("output") != "refusal=timeout\n" {
+					t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
+				}
+			} else if code != 0 || g.read("output") != "approver=reviewer\ncommit="+approvedCommit+"\n" {
+				t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
+			}
+			// One question with a fraction, and then whole seconds: a few for
+			// each call, and no more than the limits of the three calls have.
+			slept := strings.Fields(g.read("slept"))
+			fractions := 0
+			for _, asked := range slept {
+				if asked != "1" && asked != "600" { // 600 is the call that hangs
+					fractions++
+				}
+			}
+			if fractions != 1 || len(slept) > 20 {
+				t.Errorf("sleep was asked %d times, %d of them with a fraction: %v", len(slept), fractions, slept)
+			}
+		})
+	}
+}
