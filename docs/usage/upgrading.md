@@ -174,6 +174,22 @@ where they are given none. See
 [Settings in the repository](settings.md#settings-in-the-repository) for the ways on. A job
 whose file is the same on the base branch goes on as before.
 
+Upgrading from v0.5.0 or older, with an approval by a comment: nothing changes for the
+comments that are there, and for a workflow that is there. The line `tfbraid apply
+<commit> sha256:<digest>` approves the apply alone, as before, and no version merges
+after it. New is a second line, which ends with ` and merge with method <method>` and
+approves the apply and the merge; the comment of a plan shows it only where its step
+is given `merge-method` beside `approval-comment`, which was refused before. A step
+`approval` of an older version refuses that line as no approval, and so does a step of
+this version that is given no `merge-method`, with the refusal `method`. `command:
+merge` in a run on `issue_comment` now asks GitHub whether the comment of the run
+approves the merge, and needs `digest` and `plan-workflow` for it: a workflow that
+merged there on its own design, which no example had, fails until it is set up as
+[approve the merge with the comment](github-actions.md#approve-the-merge-with-the-comment)
+has it. A merge after a review of an environment is as it was. A step `approval` after a
+review that is given `merge-method`, which was a warning, is refused: the method there
+comes from the comment of the plan.
+
 Upgrading from v0.5.0 or older, with the commands comment and approval of the action, or a
 `github-token` for a job that runs tfbraid: a call to GitHub that gets no answer is now
 ended, after 30 seconds, or 120 for a list of several pages or the download of a plan.

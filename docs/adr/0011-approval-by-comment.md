@@ -12,6 +12,8 @@ has is in the pages of [docs/usage/](../usage/)); and the workflow of a trial
 removed since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
 says at which commit it was last there).
 Under "What the trial showed" is what is known from it, and what is not.
+The line that also approves a merge, and `command: merge` after a comment, are under
+"Decided on 27 December 2026": built, tested with the stand-in, and not tried on GitHub.
 
 This is the second way that [ADR 0009](0009-approval-on-github.md) names under
 "Consequences", for issue 151. What 0009 decided stays: where an environment can
@@ -323,15 +325,154 @@ and ignored is not known, and a check that passes there would promise too much.
 - One root module for each repository, as in the examples of docs/usage.md. With
   several, each would have a workflow, and each of them would answer every comment.
   The name of the artifact is fixed for the same reason.
-- **Left out: the merge in the same run** ([ADR 0010](0010-merge-in-a-job-of-its-own.md)).
-  `command: comment` refuses `merge-method` together with `approval-comment`, so no
-  comment promises a merge that nothing does. `command: merge` could follow `apply`
+- **Left out at first: the merge in the same run** ([ADR 0010](0010-merge-in-a-job-of-its-own.md)).
+  `command: comment` refused `merge-method` together with `approval-comment`, so no
+  comment promised a merge that nothing did. `command: merge` could follow `apply`
   here, too. But the method that the approver read would have to come from the run that
-  wrote the comment, and the run that a comment starts does not know it. Until that is
-  designed, a person merges.
+  wrote the comment, and the run that a comment starts does not know it. That is
+  designed since: the line itself says it, see "Decided on 27 December 2026" below.
 - CodeQL looks at checkouts on `issue_comment` and takes the environment as
   protection for a commit by its ID [17]. Its result for the new workflow has to be
   seen before the merge.
+
+## Decided on 27 December 2026: a comment can approve the merge as well
+
+Issue 223. Until then `command: merge` was for a run after a review of an environment
+only. An approval by a comment may lead to the merge and the landing in the same way,
+**if the line that is copied says so.** What the run does after the apply is then the
+word of the approver, in the comment that GitHub keeps as theirs, and of nothing that
+a job hands on.
+
+### The two lines
+
+```
+tfbraid apply <all digits of the commit> sha256:<64 digits>
+tfbraid apply <all digits of the commit> sha256:<64 digits> and merge with method <method>
+```
+
+- **The first is the line of the decision above, and means the apply alone, for
+  ever.** No version merges after it, whatever the workflow has. Every comment that
+  was written before the second line existed is of this form, so none of them can
+  become an approval of a merge.
+- **The second approves the apply and the merge,** and names the method: `merge`,
+  `squash`, or `rebase`. In words, and after the digest, so that somebody who reads
+  the line before they send it sees what it adds, and so that a workflow whose `if`
+  asks for `tfbraid apply ` and ` sha256:` starts for both.
+- **Both are taken in one way.** The whole body, from its first character, in these
+  letters, with single spaces, and only white space after it. A line with a word
+  more, in other letters, with a method that is not one of the three, or inside a
+  block or a quote is no approval at all, of the apply either. Checks 1 to 7 above are
+  the same for both lines: one text of code, with one expression for the form.
+- **A step of an older version** takes the second line for no approval (`form`).
+  Nothing of an older version reads it as the first.
+
+### What the check adds
+
+`command: approval` on `issue_comment` gets the input `merge-method`: the method that
+the workflow merges with after the apply, or nothing where it does not merge. After a
+review the input is refused, as `plan-workflow` is.
+
+- The line of the apply alone is an approval with any value of it.
+- The line of a merge is an approval only if its method is that value. Otherwise the
+  step refuses with `method`, before GitHub is asked anything and so before anything is
+  applied: a comment must not be taken for less than it says, and the run would not do
+  what it approves. So a workflow that never merges takes no such line.
+- The output `merge-method` is the method of the line, and is not written for the line
+  of the apply alone. It is for the `if` of a job. It decides nothing (below).
+
+### What the comment of the plan shows
+
+`command: comment` takes `merge-method` together with `approval-comment`. The first
+paragraph then has both lines, each alone in a block: first the line of a merge with
+that method, after the sentence that says what the run then does, and then the line
+of the apply alone. Without `merge-method` the paragraph is as before, so a repository
+that does not merge never shows the other line. Where the commit changes files that
+decide about later runs, which no run merges (ADR 0010), there is the line of the
+apply alone and the reason.
+
+### How the job that merges learns of the approval
+
+By asking, and not by being told. The job `merge` is in the run that the comment
+started, after `apply` and the job that posts its report, as in
+[ADR 0010](0010-merge-in-a-job-of-its-own.md): no checkout, nothing of the pull
+request, `contents: write`. Its event is the event of the run, which has the comment
+as it was written. In a run on `issue_comment`, `command: merge`:
+
+1. looks at the pull request, finds a merge that is there, and stops in a second
+   attempt, as every merge does;
+2. **runs the script of `command: approval`** as a process of its own, with the token,
+   `base`, `plan-workflow`, `self-approval`, and its own method as `merge-method`, and
+   with none of `head`, `digest`, and `actor`. That is every check of this record, with
+   the answers of GitHub at that moment: the form, the person and the list, the
+   comment read again, who started the plan, the plan and its digest, the pull request
+   and its last commit, who pushed. One implementation, so the two cannot differ;
+3. takes the outputs of that process from a file that only this step has, in their
+   exact form, and compares by itself: the commit is `head`; the digest is the input
+   `digest`, which the workflow takes from the report of the apply as the job that
+   posted it read it; the method is there, and is the method of the step; and the
+   comment is on the pull request of `pr`;
+4. goes on as after a review: no files that decide about later runs, no merge queue, a
+   request that names the commit and passes no rule.
+
+It refuses with a word of its own, and merges nothing: `apply-only` after the line of
+the apply alone; `method` after a line with another method; `approval` where the check
+refuses (the sentence names its word, and its error stands before in the log), where
+its answer has another form, or where commit, digest, or pull request are not those of
+the job. In a run on another event the three inputs of the check are refused, and
+nothing else is different there.
+
+**What the outputs of the earlier jobs are for.** `needs.approval.outputs.merge-method`
+is in the `if` of the job `merge`, so that a comment for the apply alone skips it and
+leaves no failed job. `committed` says, as in ADR 0010, that the report of the apply
+names a COMMITTED transaction of this commit and pull request. Neither says that a
+merge is approved, and a workflow that drops them from the `if` still merges only after
+the second line: a test has that name, "a comment that approves the apply alone never
+merges", and goes over the methods, `self-approval`, and what a job could hand on.
+
+**The method is written in the workflow,** in the step `merge` and in both steps
+`approval`, and in the step that posts the plan. If one of them is changed, the line of
+an older comment is refused, which is the safe side.
+
+### Several comments
+
+Each run answers the comment that started it, and reads no other: that was the rule
+for the apply, and the merge has the same. A later comment for the apply alone starts
+a run of its own, which merges nothing, and does not stop the run of an earlier
+comment that approves a merge. A rule by which the last line of an approver decides
+was looked at and left out: the job would have to read every comment of the pull
+request and decide for each whether it is an approval, by a list that can have
+changed since, and a comment of anybody in the right form could then stop a merge or,
+with a mistake in that code, allow one. **What takes an approval back is an edit or
+the deletion of its comment,** as before: the job `merge` asks once more, before the
+merge.
+
+### What it is worth
+
+All of "What it is worth" above, and:
+
+- **The workflow that any comment starts now has a job that may write contents.** It
+  runs after the jobs that it needs, and checks by itself; but whoever can change the
+  default branch changes that, as before.
+- **Between the check and the merge** are the questions for the files and the rules,
+  some seconds. An edit of the comment in that time comes too late. GitHub compares
+  the commit at the merge itself.
+- **The approver has to read the line,** and not only the commit: whoever may edit the
+  comment of the plan can swap the two blocks, or the sentences before them. The line
+  says in its own words what it approves, and that is why the method is no code or
+  flag in it.
+- **The approval of the comment is no review.** If the base branch asks for nothing,
+  one comment of one person on the list brings the commit into it, as one approval of
+  an environment does (ADR 0010).
+- The token of the job `merge` can read the runs and artifacts as well
+  (`actions: read`), which the job of ADR 0010 cannot.
+
+### Not tried on GitHub
+
+The scripts are tested with the stand-in for `gh`, and the example by tests of its
+structure. No run on GitHub has shown: that the event of a job late in the run still
+has the comment; that the token of a job with `contents: write` and `actions: read`
+gets every answer of the check; that the environment of the landing admits a run on
+`issue_comment`; and how long the check takes before a merge.
 
 ## How it can be tested
 

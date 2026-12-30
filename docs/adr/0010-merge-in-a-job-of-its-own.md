@@ -12,7 +12,8 @@ has is in the pages of [docs/usage/](../usage/)); and the workflows of a trial
 since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
 says at which commit they were last there). Under "What the
 trial showed" is what is known from it, and what is still open. `apply_on: merge`
-is not built. A number in brackets is a source at the end, which was read.
+is not built. The merge after an approval by a comment is under "Decided on 27 December
+2026": built, tested with the stand-in, and not tried on GitHub. A number in brackets is a source at the end, which was read.
 "Reasoned" marks what follows from those and was not tried.
 
 ## Context
@@ -297,6 +298,50 @@ the push.
 - **No switch.** An input that turns this off, for a repository whose rules ask for
   a review by code owners, is possible later. Until somebody needs it, there is one
   behaviour to explain.
+
+## Decided on 27 December 2026: the merge after an approval by a comment
+
+Issue 223. All of the above is about a run on `workflow_run`, in which the reviewers of
+an environment approved. Where a comment approves
+([ADR 0011](0011-approval-by-comment.md)), the same two jobs follow the apply, in the
+run that the comment started:
+
+```
+approval  reads; is the comment an approval?        actions, contents,
+                                                    pull-requests: read
+apply     environment tfbraid-apply; the same       runs code of the commit
+          check, then apply of commit and digest    the same, and the role
+applied   checks the report of the apply, posts     pull-requests: write
+          it; outputs committed and digest
+merge     only if committed; command: merge asks    actions: read, contents: write,
+          about the comment again, then merges      pull-requests: write
+land      only if merged; as above                  contents: read, and the role
+```
+
+**What says that the merge may be** is another thing here. After a review it is the
+paragraph that the reviewers read, and its output `merge-method`. A run that a comment
+starts has no such output: the comment of the plan is of another run, and anyone with
+write access can edit it. So the approver says it, in the line that they write:
+`... and merge with method <method>` after the digest. The line without those words
+approves the apply alone, and is never merged.
+
+**The job asks by itself.** In a run on `issue_comment`, `command: merge` goes through
+steps 1 to 3 above, and then runs the script of `command: approval` on the event of the
+run, with its own method. It merges only if that check passes now, the line is the one
+of a merge with the method of the step, and the commit, the plan digest (a new input
+of the merge, `digest`, from the report of the apply), and the pull request are those
+of the comment. Then steps 4 to 8 follow, unchanged. So the job with the strongest
+token still reads nothing that the code of the change wrote but the two words of the
+job before it, `committed` and the digest, and neither of them can make a merge out of
+a comment that does not approve one. ADR 0011 has the checks, the three new words of a
+refusal (`apply-only`, `method`, `approval`), and what stays unsafe.
+
+**Nothing changes after a review.** In a run on any other event the command is as
+above. It refuses the inputs of the check there (`digest`, `plan-workflow`,
+`self-approval`), which would otherwise look as if they were compared.
+
+**Still open,** beside what is under "What the trial showed": the whole of this on
+GitHub. It is tested with the stand-in only.
 
 ## `apply_on: merge`: an issue of its own
 
