@@ -75,6 +75,10 @@ type action struct {
 	script string
 	// real is a tfbraid built from this source.
 	real string
+	// clone is the repository that newAction made for run.sh. A test that
+	// names the working directory "." runs there, and not in the checkout of
+	// these tests, which is a shallow one in a job for a pull request.
+	clone string
 }
 
 // tfbraid builds the program once for all tests, and TestMain deletes it. The
@@ -122,6 +126,7 @@ func newAction(t *testing.T, command string) *action {
 		t.Fatal(err)
 	}
 	a := &action{t: t, fake: t.TempDir(), dir: t.TempDir(), script: "run.sh", real: real}
+	a.clone = a.dir
 	bin := filepath.Join(a.fake, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -183,6 +188,9 @@ func (a *action) runIn(dir string) (out string, code int) {
 	script, err := filepath.Abs(a.script)
 	if err != nil {
 		a.t.Fatal(err)
+	}
+	if dir == "" && a.clone != "" && a.script == "run.sh" && a.env["INPUT_WORKING_DIRECTORY"] == "." {
+		dir = a.clone
 	}
 	cmd := exec.Command("bash", script)
 	cmd.Dir = dir
