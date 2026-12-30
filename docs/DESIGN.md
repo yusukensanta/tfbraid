@@ -3907,7 +3907,11 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
   - *The provider refuses to work.* If a transaction of another change holds
     the whole state, as every change with a new `provider` block does (13.1),
     the answer is `blocked` with EXCLUSIVE_CHANGE and that transaction to wait
-    for: whatever this change turned out to be, it would have to wait. An
+    for: whatever this change turned out to be, it would have to wait. A
+    transaction of the pull request that asks counts where it is
+    QUARANTINED: the next action for it is `recover`, and no `wait` (13.2,
+    "Leases"). One of the pull request that moves does not count, and the
+    error stands. An
     apply with `-wait` does not queue then, since it has no footprint to queue
     with. A rollback and `reconcile -apply` end with the error in place of
     `blocked`: the transaction that holds the whole state can be the one that

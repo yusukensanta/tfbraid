@@ -145,6 +145,68 @@ func TestProviderThatHoldsTheWholeState(t *testing.T) {
 	}
 }
 
+// The transaction that holds the whole state is of the pull request that
+// asks, and QUARANTINED: its apply was cut off. A later commit of the pull
+// request cannot be planned, because the provider needs settings that the
+// state got from that transaction. The answer is no error of the engine but
+// a finding with recover for that transaction, and no wait for it; with a
+// transaction of another pull request that holds the state as well, the
+// wait for that one follows. Another pull request waits for both. Nothing is
+// reserved or applied.
+func TestWholeStateHeldByAQuarantinedTransactionOfThePullRequest(t *testing.T) {
+	for _, needed := range []bool{false, true} {
+		f, p := newProviderFixture(t)
+		f.branch("names", map[string]string{"p.tf": pluginTF + stubRegion + stubP})
+		if needed {
+			p.will("settings", "needed")
+		}
+		id := f.ok(f.apply(f.options("names")), "create stub_object.p").Transaction.ID
+		f.cutOff(id)
+		recoverIt := report.Action{Action: "recover", Command: []string{"tfbraid", "recover", id}}
+		before, txs := f.raw(), len(f.txs())
+		asked := func(when, pr string, holders []string, want ...report.Action) {
+			t.Helper()
+			opt := f.options("d")
+			opt.PRRef = pr
+			plan, err := Plan(ctx, opt.PlanOptions)
+			if err != nil {
+				t.Errorf("settings needed %t, %s: the plan ends with an error: %v", needed, when, err)
+				return
+			}
+			applied, err := Apply(ctx, opt)
+			if err != nil {
+				t.Errorf("settings needed %t, %s: the apply ends with an error: %v", needed, when, err)
+				return
+			}
+			for what, rep := range map[string]report.Report{"plan": plan, "apply": applied} {
+				fd := finding(rep, "EXCLUSIVE_CHANGE")
+				var got []string
+				for _, ref := range fd.ConflictsWith {
+					got = append(got, ref.Tx+" "+ref.Status)
+				}
+				if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 || !fd.Blocking || !slices.Equal(got, holders) ||
+					!reflect.DeepEqual(fd.NextActions, want) || !strings.Contains(fd.Message, "Transaction "+id+" is QUARANTINED") {
+					t.Errorf("settings needed %t, %s, %s: %+v %+v", needed, when, what, rep, rep.Findings)
+				}
+				doc, err := json.Marshal(rep)
+				if err != nil || strings.Contains(string(doc), "stub") || strings.Contains(string(doc), "needs a region") {
+					t.Errorf("the report has a name or the words of the engine, %v: %s", err, doc)
+				}
+			}
+		}
+		asked("its own, alone", "o/r#names", []string{id + " QUARANTINED"}, recoverIt)
+		asked("another pull request", "o/r#d", []string{id + " QUARANTINED"}, recoverIt, report.Action{Action: "wait", AfterTx: []string{id}})
+		f.busy("BUSY", "o/r#z", claim("w", "*"))
+		asked("its own, and one of another", "o/r#names", []string{id + " QUARANTINED", "BUSY APPLYING"},
+			recoverIt, report.Action{Action: "wait", AfterTx: []string{"BUSY"}})
+		asked("another pull request, and one of a third", "o/r#d", []string{id + " QUARANTINED", "BUSY APPLYING"},
+			recoverIt, report.Action{Action: "wait", AfterTx: []string{id, "BUSY"}})
+		if f.raw() != before || len(f.txs()) != txs+1 || f.status(id) != registry.Quarantined {
+			t.Errorf("settings needed %t: the state changed (%t), %d transactions, %s", needed, f.raw() != before, len(f.txs()), f.status(id))
+		}
+	}
+}
+
 // Nobody holds the whole state, and the provider needs settings: an error
 // that says so, without the words of the engine in what gets into a report.
 func TestProviderThatNeedsSettings(t *testing.T) {

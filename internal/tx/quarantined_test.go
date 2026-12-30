@@ -248,6 +248,39 @@ func TestEveryFindingNamesRecoverForAQuarantinedHolder(t *testing.T) {
 	// A QUARANTINED transaction of the same pull request is in the way all
 	// the same: it is recovered, and like a moving one of it not waited for.
 	opt := PlanOptions{Now: func() time.Time { return now }, PRRef: "o/r#1"}
+	mine := busy
+	mine.ID, mine.PRRef = "MINE", "o/r#1"
+	landsFirst := "Plan again when the transaction has landed, on a base branch that has its change."
+	for name, tt := range map[string]struct {
+		txs       []registry.Tx
+		conflicts []string
+		want      []report.Action
+	}{
+		"quarantined":             {[]registry.Tx{cut}, []string{"CUT"}, []report.Action{recoverCut}},
+		"with one of another":     {[]registry.Tx{busy, cut}, []string{"BUSY", "CUT"}, []report.Action{recoverCut, {Action: "wait", AfterTx: []string{"BUSY"}}}},
+		"with a moving one of it": {[]registry.Tx{mine, cut}, []string{"CUT"}, []report.Action{recoverCut}},
+		"a moving one of it":      {[]registry.Tx{mine}, nil, nil},
+	} {
+		for _, command := range []string{"plan", "apply"} {
+			f, ok := opt.wholeStateHeld(registry.Registry{Txs: tt.txs}, command)
+			var got []string
+			for _, ref := range f.ConflictsWith {
+				got = append(got, ref.Tx)
+			}
+			if ok != (tt.want != nil) || !slices.Equal(got, tt.conflicts) || !reflect.DeepEqual(f.NextActions, tt.want) ||
+				strings.Contains(f.Message, landsFirst) != slices.Contains(tt.conflicts, "BUSY") {
+				t.Errorf("of the same pull request, %s, %s, the whole state: %t %+v", name, command, ok, f)
+			}
+			if ok && (!f.Blocking || !strings.HasPrefix(f.Message, "Another transaction holds the whole state. This change could not be planned beside it: ") ||
+				!strings.Contains(f.Message, " What the engine said is in the log of the run. Transaction CUT is QUARANTINED")) {
+				t.Errorf("of the same pull request, %s, %s: %+v", name, command, f)
+			}
+		}
+	}
+	// It may be the very transaction that is rolled back, or repaired.
+	if f, ok := opt.wholeStateHeld(registry.Registry{Txs: []registry.Tx{cut}}, "rollback"); ok {
+		t.Errorf("a rollback: %+v", f)
+	}
 	fs, err := (&prepared{}).mayBeElsewhere(opt, registry.Registry{Txs: []registry.Tx{cut}}, []string{"t.a"}, nil)
 	if err != nil || len(fs) != 1 || !reflect.DeepEqual(fs[0].NextActions, []report.Action{recoverCut, {Action: "ask_human"}}) {
 		t.Errorf("of the same pull request: %+v, %v", fs, err)
@@ -328,5 +361,40 @@ func TestLandOfAPullRequestNamesItsQuarantinedTransaction(t *testing.T) {
 	if rep, err := Land(ctx, LandOptions{Coordinator: c, Dir: s.repo, PRRef: "o/r#7", SkipOutputs: true}); err != nil ||
 		rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
 		t.Errorf("%+v, %v", rep, err)
+	}
+}
+
+// cutOff makes a transaction QUARANTINED in the registry, as an apply that
+// was cut off leaves it.
+func (f *applyFixture) cutOff(id string) {
+	f.t.Helper()
+	_, err := coord.Update(ctx, f.c, func(reg registry.Registry) (registry.Registry, error) {
+		reg.Txs = slices.Clone(reg.Txs)
+		for i := range reg.Txs {
+			if reg.Txs[i].ID == id {
+				reg.Txs[i].Status, reg.Txs[i].LeaseUntil, reg.Txs[i].UpdatedAt = registry.Quarantined, time.Time{}, time.Now()
+			}
+		}
+		return reg, nil
+	})
+	if err != nil || f.status(id) != registry.Quarantined {
+		f.t.Fatalf("transaction %s is %s, %v", id, f.status(id), err)
+	}
+}
+
+// busy puts a transaction of another pull request that is being applied
+// into the registry, with its claims, whatever else holds them: no
+// reservation would give it beside a holder of the whole state.
+func (f *applyFixture) busy(id, pr string, claims ...footprint.Claim) {
+	f.t.Helper()
+	_, err := coord.Update(ctx, f.c, func(reg registry.Registry) (registry.Registry, error) {
+		reg.Txs = append(slices.Clone(reg.Txs), registry.Tx{
+			ID: id, PRRef: pr, Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "other"}, Status: registry.Applying, Epoch: 1,
+			LeaseUntil: time.Now().Add(time.Hour), CreatedAt: time.Now(), UpdatedAt: time.Now(), Claims: claims,
+		})
+		return reg, nil
+	})
+	if err != nil {
+		f.t.Fatal(err)
 	}
 }

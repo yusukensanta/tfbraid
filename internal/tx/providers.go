@@ -195,27 +195,40 @@ func explain(strange []string, err error) error {
 }
 
 // wholeStateHeld returns the finding for a change that cannot be planned
-// because of a strange provider while transactions of others hold the whole
-// state. A change that brings a provider with its settings does hold it, and
-// whatever this one turned out to be, it would have to wait for them.
+// because of a strange provider while transactions hold the whole state. A
+// change that brings a provider with its settings does hold it, and whatever
+// this one turned out to be, it would have to wait for them.
+//
+// The holders are those of others, which are waited for, and one of the pull
+// request that asks if it is QUARANTINED: that one is recovered, and not
+// waited for, as in a conflict (refusedBy). Without it the plan would end
+// with the error of the engine and nothing to do next, while a transaction
+// that only recover ends is in the way. A holder of the pull request that
+// moves is none: it ends with the merge, and the error says what there is
+// to do.
 func (opt PlanOptions) wholeStateHeld(reg registry.Registry, command string) (report.Finding, bool) {
 	f := report.Finding{
 		Code: string(footprint.ExclusiveChange), Blocking: true, Keys: []report.Key{{Key: string(footprint.All), Mode: string(footprint.Write)}},
 		Message: "Another transaction holds the whole state. This change could not be planned beside it: the state has objects of a provider " +
-			"that this configuration does not use, and the engine could not work with that provider. " +
-			"Plan again when the transaction has landed, on a base branch that has its change. What the engine said is in the log of the run.",
+			"that this configuration does not use, and the engine could not work with that provider. ",
 	}
 	if command == "rollback" || len(opt.repair) > 0 {
 		return f, false // it may be the very transaction that is rolled back
 	}
+	others := false
 	for _, tx := range registry.Expire(reg, opt.now()).Txs {
 		ref := report.TxRef{Tx: tx.ID, Status: string(tx.Status), PRRef: tx.PRRef}
 		whole := slices.ContainsFunc(tx.Claims, func(c footprint.Claim) bool { return c.Key == footprint.All && c.Mode == footprint.Write })
-		if tx.Status.Holds() && whole && !opt.own(ref) {
+		if tx.Status.Holds() && whole && (!opt.own(ref) || tx.Status == registry.Quarantined) {
 			f.ConflictsWith = append(f.ConflictsWith, ref)
+			others = others || !opt.own(ref)
 		}
 	}
-	f.NextActions = afterHolders(f.ConflictsWith, nil, nil)
+	if others {
+		f.Message += "Plan again when the transaction has landed, on a base branch that has its change. "
+	}
+	f.Message += "What the engine said is in the log of the run."
+	f.NextActions = afterHolders(f.ConflictsWith, opt.own, nil)
 	f.Message += holdsAfterRecover(f.ConflictsWith)
 	return f, len(f.ConflictsWith) > 0
 }
