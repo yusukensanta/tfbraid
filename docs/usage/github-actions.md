@@ -40,6 +40,15 @@ the branch, and the settings are read from it as the clone has it. Where the clo
 has none, the step fails before tfbraid is started. In a clone with
 `fetch-depth: 1` the fetch brings the history of the base branch along.
 
+That is for a run on `pull_request` or `pull_request_target`, the only events for which
+GitHub sets `GITHUB_BASE_REF`. In a run for another event that checks the change out,
+tfbraid reads these settings from what is checked out, as before: a run for
+`merge_group`, a run for `issue_comment` that checks out the head of the pull request,
+and a run by hand (`workflow_dispatch`) on the branch of a pull request. Pass `base`
+with the base branch, as `origin/main`, to land, reconcile, recover, and rollback there,
+and run status and export in a job that checks out the base branch. This is from
+GitHub's documentation, and was not tried with these events.
+
 Before `land`, the action also fetches the head
 of the pull request, for the check that it is merged; if that fails, nothing is
 said and tfbraid lands with a note. It does not land from the checkout of a

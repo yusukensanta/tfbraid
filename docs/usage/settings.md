@@ -80,6 +80,23 @@ error that says so, and does not read the file of the change. `tfbraid show` rea
 `.tfbraid/policy.yaml`, by which it writes keys, from the same commit as the file.
 `-coordinator` and `TFBRAID_COORDINATOR` win over the file as anywhere.
 
+**In every other run `HEAD` is read, as before.** tfbraid knows a pull request by
+`GITHUB_BASE_REF` alone, and GitHub sets that variable only in a run for `pull_request`
+or `pull_request_target`. So a command whose base is `HEAD` reads the file of the
+change wherever a job of another event checks the change out:
+
+- a run for `merge_group`, whose checkout is the branch of the merge queue, with the
+  change merged in;
+- a run for `issue_comment` that checks out the head of the pull request;
+- a run by hand (`workflow_dispatch`) on the branch of a pull request;
+- another CI.
+
+There, give `-base` and the base branch, such as `origin/main` after a fetch, to the
+commands that take it: land, recover, rollback, and reconcile, for which the action has
+the input `base`. Run status, show, export, and mode in a checkout of the base branch.
+What is said here of the three events is from GitHub's documentation of the variable
+and of the events; none of them was tried with tfbraid.
+
 Only the name `HEAD` is replaced so, given or not. Every other value of `-base` is what
 the command was told, and the file is read from that commit: a branch, the ID of a
 commit, and also `@` or `HEAD~0`, which name the commit that is checked out.
