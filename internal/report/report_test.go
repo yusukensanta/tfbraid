@@ -173,6 +173,25 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	if !strings.Contains(string(docs["note"]), `"next_actions":[]`) {
 		t.Errorf("a finding without next actions: %s", docs["note"])
 	}
+	// A finding that blocks says what to do next: the schema refuses one that
+	// does not, and takes the same finding as a note.
+	stuck := New("plan", now)
+	stuck.Result = Blocked
+	stuck.Findings = []Finding{{Code: "WRITE_WRITE", Blocking: true, Message: "m"}}
+	doc, err := json.Marshal(stuck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(t, doc); err == nil {
+		t.Errorf("the schema takes a finding that blocks and has no next action: %s", doc)
+	}
+	stuck.Findings[0].NextActions = []Action{{Action: "ask_human"}}
+	if doc, err = json.Marshal(stuck); err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(t, doc); err != nil {
+		t.Errorf("with a next action: %v\n%s", err, doc)
+	}
 }
 
 // modeReport is the answer of the mode command after a switch in both ways.

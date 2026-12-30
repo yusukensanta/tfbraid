@@ -845,14 +845,20 @@ jobs:
       digest: ${{ steps.comment.outputs.digest }}
       approvable: ${{ steps.comment.outputs.approvable }}
     steps:
-      # The pull request, where GitHub names it, and only if its last commit
-      # is the one that was planned. A draft is commented and not offered.
+      # The pull request, where GitHub names it, for a run of a branch of
+      # this repository, and only if its last commit is the one that was
+      # planned. A draft is commented and not offered.
       - id: pr
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
           HEAD: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
+          if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+            echo "the run is not of a branch of this repository: nothing is posted"
+            exit 0
+          fi
           if ! [[ $NUMBER =~ ^[0-9]+$ ]]; then
             echo "the run names no pull request of this repository: nothing is posted"
             exit 0
@@ -970,6 +976,16 @@ was asked. The commit comes from the event of the run, which GitHub fills in, an
 the digest from the report of the plan, if that names the same commit. If the
 state has changed so that the commit plans to something else, the apply ends
 with `PLAN_CHANGED`.
+
+**The checkout of a job that applies, recovers, or rolls back** leaves the token
+of the job in the clone, as `actions/checkout` does by default, where the code
+of the configuration can read it; with `contents: read` it can read the
+repository and no more. The action needs it to fetch the base branch of a
+private repository, and git needs it for files in Git LFS. Set
+`persist-credentials: false` on the checkout where the repository is public,
+or where neither is needed: in a private repository an apply then warns and
+goes on with the base branch as the clone has it, and a recover or a rollback
+whose `base` is `origin/NAME` fails.
 
 **What is refused**, before anything is checked out: a run that nobody approved, or
 that somebody rejected, or that an administrator started without an approval; the

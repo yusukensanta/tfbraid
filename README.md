@@ -58,9 +58,9 @@ Running in parallel is the default, so the safety nets matter:
    plan is still the one that was approved, for the same commit.
 3. **A private workspace.** Each apply works on a copy of the state and writes
    back only the resources that it changed.
-4. **Recover and reconcile.** Every step is in a journal. `recover` finishes
-   or releases an apply that died, and `reconcile` finds and repairs what
-   differs from the real resources.
+4. **Recover and reconcile.** Every step is in a journal. `recover` finds out
+   what an apply that died did and brings the state up to date, and
+   `reconcile` finds and repairs what differs from the real resources.
 
 tfbraid runs the unmodified `terraform` or `tofu` binary and keeps your backend
 and your state as they are. It needs no server: jobs find each other through a

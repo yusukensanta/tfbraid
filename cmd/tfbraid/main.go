@@ -51,9 +51,10 @@ Commands:
 
 Run "tfbraid <command> -help" for the options of a command.
 
-Exit codes: 0 ok, 1 error, 3 blocked: nothing was applied, and the report says
-whether to wait, to have the plan approved, or what else to do, 4 a transaction needs attention, or reconcile found a difference that it does
-not repair or switched strict mode on, 5 unsupported.
+Exit codes: 0 ok, 1 error, 3 blocked (nothing was applied, and the report
+says whether to wait, to have the plan approved, or what else to do), 4 needs
+attention (a transaction, a difference that reconcile found and does not
+repair, or a run of reconcile that switched strict mode on), 5 unsupported.
 `
 
 func main() {

@@ -83,9 +83,14 @@ jobs:
             - env:
                 GH_TOKEN: ${{ github.token }}
                 HEAD: ${{ github.event.workflow_run.head_sha }}
+                HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
                 NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
               id: pr
               run: |
+                if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+                  echo "the run is not of a branch of this repository: nothing is posted"
+                  exit 0
+                fi
                 if ! [[ $NUMBER =~ ^[0-9]+$ ]]; then
                   echo "the run names no pull request of this repository: nothing is posted"
                   exit 0
