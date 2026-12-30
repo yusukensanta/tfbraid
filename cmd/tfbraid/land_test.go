@@ -67,6 +67,10 @@ func TestLandOptions(t *testing.T) {
 		{nil, 3, []string{partial, unmerged}},
 		{[]string{"-unfinished"}, 3, []string{unmerged}},
 		{[]string{"-unmerged"}, 3, []string{partial}},
+		// -checked is no word about either: here the clone can tell.
+		{[]string{"-checked"}, 3, []string{partial, unmerged}},
+		{[]string{"-checked", "-unfinished"}, 3, []string{unmerged}},
+		{[]string{"-checked", "-unfinished", "-unmerged"}, exitError, []string{"-checked and -unmerged are not for the same landing, and nothing was landed"}},
 		{[]string{"-unfinished", "-unmerged", "-actor", "agent:lander"}, exitOK, []string{"is `LANDED`", "**Note: PARTIAL_APPLY.**", "**Note: NOT_MERGED.**"}},
 	} {
 		var stdout bytes.Buffer
@@ -76,8 +80,9 @@ func TestLandOptions(t *testing.T) {
 			t.Fatalf("%v: exit code %d, want %d\n%s%s", tt.options, code, tt.code, stdout.String(), stderr.String())
 		}
 		for _, want := range tt.want {
-			if !strings.Contains(stdout.String(), want) {
-				t.Errorf("%v: missing %q in:\n%s", tt.options, want, stdout.String())
+			// The report, or for an error what is said in its place.
+			if said := stdout.String() + stderr.String(); !strings.Contains(said, want) {
+				t.Errorf("%v: missing %q in:\n%s", tt.options, want, said)
 			}
 		}
 	}

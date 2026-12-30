@@ -1,0 +1,28 @@
+jobs:
+    land:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-base
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+            - run: terraform init
+            - uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: origin/main
+                command: land
+                tx: ${{ inputs.tx }}
+name: tfbraid land a rollback
+"on":
+    workflow_dispatch:
+        inputs:
+            tx:
+                description: ID of the rollback, as the output transaction of its run and tfbraid status show it
+                required: true
+permissions: {}
+run-name: land rollback ${{ inputs.tx }}

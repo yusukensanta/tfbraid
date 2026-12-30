@@ -1,0 +1,25 @@
+{
+  "schema_version": "1",
+  "command": "land",
+  "result": "blocked",
+  "generated_at": "2026-12-29T09:00:00Z",
+  "engine": "opentofu 1.13.11",
+  "base_sha": "5a1c3e7f9b2d4f6081a3c5e7f9b1d3f507294b6d",
+  "head_sha": "0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d",
+  "transaction": {
+    "id": "01KD4N7C3W5X8Y0Z2A4B6D8F9G", "kind": "rollback", "status": "COMMITTED",
+    "base_serial": 18, "plan_digest": "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea"
+  },
+  "findings": [
+    {
+      "code": "NOT_MERGED",
+      "blocking": true,
+      "message": "Whether the base branch has the change of transaction 01KD4N7C3W5X8Y0Z2A4B6D8F9G could not be checked: this clone does not have the commit 0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d that was applied, and no branch that it has brought it. The push of the report of the rollback puts it on the branch tfbraid-rollback-01KD4M2Y1F5G8H0J3K6M9P2R4S of origin: fetch that branch before the landing. Nothing was landed, and the transaction keeps its reservation: -checked lands only where this clone can tell. Bring what is missing into the clone, and land again. It is a rollback, and the commit that it applied was written where the rollback ran, on no branch: if it was pushed to a branch, fetch that branch, and keep the branch until the rollback has landed. Or a person looks whether the base branch has the change, and lands at a machine with -unmerged and without -checked, as in \"tfbraid land -unmerged -base origin/main 01KD4N7C3W5X8Y0Z2A4B6D8F9G\"; \"tfbraid reconcile\" then shows a difference if there is one.",
+      "next_actions": [
+        { "action": "fetch", "command": ["git", "fetch", "origin", "+refs/heads/tfbraid-rollback-01KD4M2Y1F5G8H0J3K6M9P2R4S:refs/remotes/origin/tfbraid-rollback-01KD4M2Y1F5G8H0J3K6M9P2R4S"] },
+        { "action": "retry" },
+        { "action": "ask_human" }
+      ]
+    }
+  ]
+}

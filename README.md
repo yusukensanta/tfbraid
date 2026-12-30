@@ -143,7 +143,7 @@ says whom each can trust and what an approval of a plan means.
 | | |
 |---|---|
 | **Commands** | `plan`, `apply`, `land`, `status`, `show`, `recover`, `reconcile`, `rollback`, `export`, `mode` |
-| **In the GitHub Action** | all but `show` and `mode`; of `recover`, the recovery of one transaction; of `rollback`, one transaction, approved by the digest of its plan. A rollback from the action is landed at a machine for now |
+| **In the GitHub Action** | all but `show` and `mode`; of `recover`, the recovery of one transaction; of `rollback`, one transaction, approved by the digest of its plan; `land` takes the pull request of a change, or the ID of a rollback; a rollback of a merged change lands there only where its revert commit was pushed to a branch, and otherwise at a machine |
 | **Engines** | Terraform 1.6 to 1.17, OpenTofu 1.6 to 1.13. The tests run on 1.6 and on the three newest minors of each: Terraform 1.15 to 1.17, OpenTofu 1.11 to 1.13 |
 | **Coordinator** | S3; Google Cloud Storage and Azure Blob Storage, tried with emulators only; a local SQLite file for one machine |
 | **Tested with** | built-in resources, and the AWS provider against an emulator; the basic flow on a real AWS account with each engine |

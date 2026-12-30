@@ -470,6 +470,147 @@ func TestLandGoesOnWhereItCannotTell(t *testing.T) {
 	}
 }
 
+// With Checked, a landing that the clone cannot check is refused, whatever it
+// is that the clone lacks, for a change and for a rollback alike: nothing
+// changes in the registry, and the finding says how to make the check
+// possible, and that a person who looked lands with -unmerged. Without
+// Checked the same landing goes on with a note, as before, and so it does
+// with the word of a person.
+func TestLandWithCheckedRefusesWhereItCannotTell(t *testing.T) {
+	s := newLandScene(t)
+	// The change is in the history and not to be seen at its end, and the
+	// revert of it is a commit on no branch of a clone.
+	s.script("echo m > moved; git add -A; git commit -q -m moved\n" + mergeScripts["squash"] + "\necho a2 > a; git commit -q -a -m later")
+	main := s.git("rev-parse main")
+	s.script("git checkout -q --detach main; echo a0 > a; echo b0 > b; git commit -q -a -m 'the change taken out'")
+	revert := s.git("rev-parse HEAD")
+	s.script("git checkout -q main; git checkout -q --orphan alone; git commit -q -m alone; git checkout -q main")
+	clone := func(args string) string {
+		dir := filepath.Join(t.TempDir(), "clone")
+		gitScript(t, s.repo, "git clone -q "+args+" file://"+s.repo+" "+dir)
+		return dir
+	}
+	change := func(edit func(*registry.Tx)) registry.Tx {
+		tx := s.tx("A")
+		if edit != nil {
+			edit(&tx)
+		}
+		return tx
+	}
+	rollback := registry.Tx{Kind: "rollback", Reverts: "X", BaseSHA: main, HeadSHA: revert}
+	long := newLandScene(t)
+	var in strings.Builder
+	for i := range maxMergeSearch + 1 {
+		from := ""
+		if i == 0 {
+			from = "from " + long.base + "\n"
+		}
+		fmt.Fprintf(&in, "commit refs/heads/main\ncommitter t <t@example.invalid> %d +0000\ndata 1\nx\n%s\n", 1700000000+i, from)
+	}
+	file := filepath.Join(t.TempDir(), "import")
+	if err := os.WriteFile(file, []byte(in.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	long.script("git fast-import --quiet < " + file + "; git reset -q --hard")
+
+	unshallow, byID := []string{"git", "fetch", "--unshallow", "origin"}, []string{"git", "fetch", "origin", s.head}
+	for name, tt := range map[string]struct {
+		dir   string
+		tx    registry.Tx
+		why   string
+		fetch []string
+	}{
+		"no checkout":                {t.TempDir(), change(nil), "no commit of the base branch", nil},
+		"no head recorded":           {s.repo, change(func(tx *registry.Tx) { tx.HeadSHA = "" }), "does not say which commit", nil},
+		"no base in the clone":       {s.repo, change(func(tx *registry.Tx) { tx.BaseSHA = strings.Repeat("1", 40) }), "does not have the base commit", nil},
+		"the head is not there":      {clone("--single-branch --branch main"), change(nil), "does not have the commit " + s.head, byID},
+		"shallow, with the head":     {clone("--depth 1 --no-single-branch"), change(nil), "This clone is shallow", unshallow},
+		"shallow, without the head":  {clone("--depth 1"), change(nil), "This clone is shallow", unshallow},
+		"beyond the bound":           {long.repo, long.tx("A"), "first " + strconv.Itoa(maxMergeSearch), nil},
+		"git cannot compare":         {s.repo, change(func(tx *registry.Tx) { tx.HeadSHA = s.git("rev-parse alone") }), "could not compare", nil},
+		"a rollback, without commit": {clone("--single-branch --branch main"), rollback, "does not have the commit " + revert, fetchCommand("origin", "tfbraid-rollback-X")},
+		"a rollback, shallow":        {clone("--depth 1"), rollback, "This clone is shallow", unshallow},
+		"a rollback of the base":     {clone("--single-branch --branch main"), registry.Tx{Kind: "rollback", Reverts: "X", BaseSHA: s.git("rev-parse alone"), HeadSHA: s.git("rev-parse alone")}, "does not have the commit", []string{"git", "fetch", "origin", s.git("rev-parse alone")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := logOf(t)
+			tt.tx.ID = "A"
+			applied(t, c, tt.tx)
+			var log strings.Builder
+			opt := LandOptions{Dir: tt.dir, TxID: "A", SkipOutputs: true, Checked: true, Log: &log}
+			f := refusedLanding(t, c, opt, "NOT_MERGED")
+			for _, text := range []string{"could not be checked", tt.why, "Nothing was landed", "keeps its reservation", "-checked", `"tfbraid land -unmerged -base origin/main A"`} {
+				if !strings.Contains(f.Message, text) {
+					t.Errorf("the message lacks %q: %s", text, f.Message)
+				}
+			}
+			if strings.Contains(f.Message, "not refused") || !strings.Contains(log.String(), "could not check") {
+				t.Errorf("%s; log %s", f.Message, log.String())
+			}
+			if strings.Contains(f.Message, "It is a rollback") != (tt.tx.Kind == "rollback" && tt.tx.HeadSHA != tt.tx.BaseSHA) {
+				t.Errorf("the word about a rollback: %s", f.Message)
+			}
+			want := []report.Action{{Action: "fetch", Command: tt.fetch}, {Action: "retry"}, {Action: "ask_human"}}
+			if !reflect.DeepEqual(f.NextActions, want) {
+				t.Errorf("next actions %+v, want %+v", f.NextActions, want)
+			}
+			if tx, _ := loaded(t, c).Find("A"); tx.Status != registry.Committed || tx.LandedSHA != "" {
+				t.Errorf("after the refusal the transaction is %s, landed at %q", tx.Status, tx.LandedSHA)
+			}
+			// Both words together are for no landing.
+			opt.Unmerged = true
+			if rep, err := Land(ctx, withCoordinator(opt, c)); err == nil || !strings.Contains(err.Error(), "-checked and -unmerged") || rep.Transaction != nil {
+				t.Errorf("with both: %+v, %v", rep, err)
+			}
+			if tx, _ := loaded(t, c).Find("A"); tx.Status != registry.Committed {
+				t.Errorf("with both, the transaction is %s", tx.Status)
+			}
+			// Without Checked it lands with the note, as before.
+			opt.Checked, opt.Unmerged = false, false
+			if f := landedNote(t, c, opt, "NOT_MERGED"); !strings.Contains(f.Message, "could not be checked") || !strings.Contains(f.Message, "not refused") {
+				t.Errorf("without -checked: %s", f.Message)
+			}
+		})
+	}
+}
+
+// Checked refuses only what cannot be told. A change that the base branch
+// has lands with it, and so does one whose head it contains without its
+// change, which is a note of its own; one that it certainly lacks is refused
+// as without it, and a repair has no merge to check.
+func TestLandWithCheckedLandsWhatItCanTell(t *testing.T) {
+	for how, merge := range mergeScripts {
+		s, c := newLandScene(t), logOf(t)
+		applied(t, c, s.tx("A"))
+		opt := LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true, Checked: true}
+		f := refusedLanding(t, c, opt, "NOT_MERGED")
+		if !strings.Contains(f.Message, "does not have the change") || strings.Contains(f.Message, "could not be checked") || strings.Contains(f.Message, "-checked") {
+			t.Errorf("%s, before the merge: %s", how, f.Message)
+		}
+		s.script(merge + "\necho a2 > a; git commit -q -a -m later")
+		opt.Coordinator = c
+		if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+			t.Errorf("%s, after the merge: %+v, %v", how, rep, err)
+		}
+	}
+	s, c := newLandScene(t), logOf(t)
+	s.script("git checkout -q pr; echo a0 > a; echo b0 > b; git commit -q -a -m 'taken out again'; git checkout -q main; git merge -q --no-ff --no-edit pr")
+	applied(t, c, s.tx("A"))
+	if f := landedNote(t, c, LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true, Checked: true}, "NOT_MERGED"); !strings.Contains(f.Message, "never had its change in that form") {
+		t.Errorf("a change that was dropped: %s", f.Message)
+	}
+	logTx(t, c, registry.Tx{ID: "REPAIR", Kind: "repair", BaseSHA: s.base, HeadSHA: s.base}, toPartial...)
+	rep, err := Land(ctx, LandOptions{Dir: t.TempDir(), Base: "", TxID: "REPAIR", SkipOutputs: true, Checked: true, Coordinator: c})
+	if err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+		t.Errorf("a repair: %+v, %v", rep, err)
+	}
+}
+
+func withCoordinator(opt LandOptions, c coord.Coordinator) LandOptions {
+	opt.Coordinator = c
+	return opt
+}
+
 // A PARTIAL transaction does not land without the flag, with every finding
 // that applies. A repair does: it has no retry, and no merge to wait for.
 func TestLandRefusesWhatIsNotFinished(t *testing.T) {
@@ -965,5 +1106,485 @@ func TestLandOfARollbackAfterItsMerge(t *testing.T) {
 	land.Coordinator = f.c
 	if rep, err := Land(ctx, land); err != nil || rep.Result != report.OK || len(rep.Findings) != 0 || rep.Transaction.Status != "LANDED" {
 		t.Errorf("%+v, %v", rep, err)
+	}
+}
+
+// With Checked, the commit to record follows the base commit that the
+// transaction recorded: a branch that left the base branch before that is
+// refused, although merging the head there changes no file, and so is a
+// commit for which the clone cannot tell. Without Checked the same landings
+// go on, as before.
+func TestLandWithCheckedRecordsOnlyWhatFollowsTheBase(t *testing.T) {
+	// A rollback of a merged change, whose commit is on no branch, and a
+	// branch from before the change: taking the change out changes nothing
+	// where it never was.
+	rollbackScene := func(t *testing.T) (s *landScene, rollback registry.Tx) {
+		s = newLandScene(t)
+		s.script(mergeScripts["squash"])
+		merged := s.git("rev-parse main")
+		s.script("git checkout -q --detach main; git revert --no-edit HEAD >/dev/null")
+		revert := s.git("rev-parse HEAD")
+		s.script("git checkout -q -b side " + s.base + "; echo z > z; git add -A; git commit -q -m side; git checkout -q main")
+		return s, registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: merged, HeadSHA: revert}
+	}
+	// A change that was applied on a later commit of the base branch than the
+	// one that a side branch left it at, and merged into that side branch.
+	changeScene := func(t *testing.T) (s *landScene, change registry.Tx) {
+		s = newLandScene(t)
+		s.script("echo m > moved; git add -A; git commit -q -m moved; git checkout -q -b side " + s.base + "; git merge -q --no-ff --no-edit pr; git checkout -q main")
+		change = s.tx("RB")
+		change.BaseSHA = s.git("rev-parse main")
+		return s, change
+	}
+	for name, scene := range map[string]func(*testing.T) (*landScene, registry.Tx){"a rollback": rollbackScene, "a change": changeScene} {
+		t.Run(name, func(t *testing.T) {
+			s, tx := scene(t)
+			c := logOf(t)
+			applied(t, c, tx)
+			var log strings.Builder
+			opt := LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "side", Log: &log}
+			f := refusedLanding(t, c, opt, "NOT_MERGED")
+			for _, text := range []string{"does not contain commit " + tx.BaseSHA[:12], s.git("rev-parse side")[:12], "Nothing was landed", "keeps its reservation", "-checked", "without -checked"} {
+				if !strings.Contains(f.Message, text) {
+					t.Errorf("the message lacks %q: %s", text, f.Message)
+				}
+			}
+			if strings.Contains(f.Message, "could not be checked") || !strings.Contains(log.String(), "does not contain commit "+tx.BaseSHA) {
+				t.Errorf("%s; log %s", f.Message, log.String())
+			}
+			if want := []report.Action{{Action: "fetch"}, {Action: "ask_human"}}; !reflect.DeepEqual(f.NextActions, want) {
+				t.Errorf("next actions %+v, want %+v", f.NextActions, want)
+			}
+			// By the ID of the commit as by the name of the branch.
+			opt.Base = s.git("rev-parse side")
+			refusedLanding(t, c, opt, "NOT_MERGED")
+			if tx, _ := loaded(t, c).Find("RB"); tx.Status != registry.Committed || tx.LandedSHA != "" {
+				t.Errorf("after the refusals the transaction is %s, landed at %q", tx.Status, tx.LandedSHA)
+			}
+			// Without Checked nothing changed: git finds the change there.
+			opt.Checked, opt.Coordinator = false, c
+			if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+				t.Errorf("without -checked: %+v, %v", rep, err)
+			}
+		})
+	}
+
+	// A base commit that the clone does not have, or that is not recorded:
+	// whether the commit follows it cannot be told, and that is refused. The
+	// merge was found, so -unmerged is no way out, and the next actions are
+	// what can help: the fetch of the commit by its ID, or only a person.
+	// The head is in the commit, so without Checked there is nothing to say.
+	gone := strings.Repeat("1", 40)
+	for name, tt := range map[string]struct {
+		base    string
+		texts   []string
+		actions []report.Action
+	}{
+		"no base in the clone": {gone, []string{"does not have the commit " + gone, `"git fetch origin ` + gone + `"`, "Bring what is missing into the clone, and land again"},
+			[]report.Action{{Action: "fetch", Command: []string{"git", "fetch", "origin", gone}}, {Action: "retry"}, {Action: "ask_human"}}},
+		"no base recorded": {"", []string{"does not say which commit of the base branch it was applied on", "No fetch brings that"},
+			[]report.Action{{Action: "ask_human"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newLandScene(t), logOf(t)
+			s.script(mergeScripts["merge commit"])
+			tx := s.tx("A")
+			tx.BaseSHA = tt.base
+			applied(t, c, tx)
+			opt := LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true, Checked: true}
+			f := refusedLanding(t, c, opt, "NOT_MERGED")
+			for _, text := range append(tt.texts, "has the change of transaction A", "could not be checked", "follows it", "Nothing was landed", "keeps its reservation", "-checked",
+				`lands at a machine without -checked, as in "tfbraid land -base origin/main A"`) {
+				if !strings.Contains(f.Message, text) {
+					t.Errorf("the message lacks %q: %s", text, f.Message)
+				}
+			}
+			if strings.Contains(f.Message, "-unmerged") || strings.Contains(f.Message, "Fetch the base branch") ||
+				(tt.base == "") == strings.Contains(f.Message, "Bring what is missing") {
+				t.Errorf("advice that cannot help: %s", f.Message)
+			}
+			if !reflect.DeepEqual(f.NextActions, tt.actions) {
+				t.Errorf("next actions %+v, want %+v", f.NextActions, tt.actions)
+			}
+			opt.Checked, opt.Coordinator = false, c
+			if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+				t.Errorf("without -checked: %+v, %v", rep, err)
+			}
+		})
+	}
+	// A shallow clone that has the head in its history, so that the merge is
+	// found, and the base commit without the way to it.
+	t.Run("shallow", func(t *testing.T) {
+		s, c := newLandScene(t), logOf(t)
+		s.script(mergeScripts["fast-forward"] + "\necho later > later; git add -A; git commit -q -m later; echo more > later; git commit -q -a -m more")
+		dir := filepath.Join(t.TempDir(), "clone")
+		gitScript(t, s.repo, "git clone -q --depth 3 file://"+s.repo+" "+dir+"; git -C "+dir+" fetch -q --depth 1 origin "+s.base)
+		applied(t, c, s.tx("A"))
+		f := refusedLanding(t, c, LandOptions{Dir: dir, TxID: "A", SkipOutputs: true, Checked: true}, "NOT_MERGED")
+		if !strings.Contains(f.Message, "could not be checked") || !strings.Contains(f.Message, "follows the base commit of the apply") || !strings.Contains(f.Message, "shallow") ||
+			strings.Contains(f.Message, "-unmerged") {
+			t.Errorf("%s", f.Message)
+		}
+		want := []report.Action{{Action: "fetch", Command: []string{"git", "fetch", "--unshallow", "origin"}}, {Action: "retry"}, {Action: "ask_human"}}
+		if !reflect.DeepEqual(f.NextActions, want) {
+			t.Errorf("next actions %+v, want %+v", f.NextActions, want)
+		}
+	})
+}
+
+// What the binary cannot refuse with Checked: the commit that a rollback
+// applied, by its ID or by the branch that it was pushed to, before the base
+// branch has it. It follows the base commit of the rollback and contains
+// itself, and after a fast-forward the base branch is that very commit, so
+// nothing in the commits tells the two apart. Which branch is the base branch
+// is for the caller to say: the action takes only origin/NAME for a landing by
+// its ID, and no branch of that name (action/landtx_test.go).
+func TestLandWithCheckedTakesTheBaseBranchAtItsWord(t *testing.T) {
+	for name, base := range map[string]string{"the branch of the rollback": "tfbraid-rollback-A", "the ID of its commit": "", "the base branch after a fast-forward": "main"} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newLandScene(t), logOf(t)
+			s.script(mergeScripts["squash"])
+			merged := s.git("rev-parse main")
+			s.script("git checkout -q --detach main; git revert --no-edit HEAD >/dev/null")
+			revert := s.git("rev-parse HEAD")
+			s.script("git checkout -q main; git branch tfbraid-rollback-A " + revert)
+			if base == "main" {
+				s.script("git merge -q --ff-only tfbraid-rollback-A")
+			}
+			applied(t, c, registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: merged, HeadSHA: revert})
+			rep, err := Land(ctx, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: cmpOr(base, revert), Coordinator: c})
+			if err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+				t.Fatalf("%+v, %v", rep, err)
+			}
+			if tx, _ := loaded(t, c).Find("RB"); tx.LandedSHA != revert {
+				t.Errorf("recorded %q, want %s", tx.LandedSHA, revert)
+			}
+		})
+	}
+}
+
+// A transaction that has landed gets another commit recorded by a second
+// landing with Checked only where a first landing with Checked would record
+// it. Else the record stays, and the run is blocked. Without Checked, a
+// person who names a commit gets it recorded, as before.
+func TestLandWithCheckedMovesARecordOnlyToWhatItChecked(t *testing.T) {
+	s, c := newLandScene(t), logOf(t)
+	s.script("git checkout -q -b side; echo z > z; git add -A; git commit -q -m side; git checkout -q main\n" + mergeScripts["squash"])
+	first := s.git("rev-parse main")
+	s.script("echo later > later; git add -A; git commit -q -m later; git checkout -q --orphan alone; git commit -q -m alone; git checkout -q main")
+	applied(t, c, s.tx("A"))
+	landedAt(t, c, "A", first)
+	single := filepath.Join(t.TempDir(), "clone")
+	gitScript(t, s.repo, "git clone -q --single-branch --branch main file://"+s.repo+" "+single)
+	for name, tt := range map[string]struct{ dir, base, why string }{
+		"from before the change":      {s.repo, s.base, "does not have the change"},
+		"a branch without the change": {s.repo, "side", "does not have the change"},
+		"another history":             {s.repo, "alone", "could not be checked"},
+		"a clone without the head":    {single, "origin/main", "could not be checked: this clone does not have the commit " + s.head},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log strings.Builder
+			opt := LandOptions{Dir: tt.dir, TxID: "A", SkipOutputs: true, Checked: true, Base: tt.base, Log: &log}
+			f := refusedLanding(t, c, opt, "NOT_MERGED")
+			for _, text := range []string{"has landed", "commit " + first[:12] + " recorded", tt.why, "The record stays as it is", "-checked", "without -checked"} {
+				if !strings.Contains(f.Message, text) {
+					t.Errorf("the message lacks %q: %s", text, f.Message)
+				}
+			}
+			if strings.Contains(f.Message, "keeps its reservation") || !strings.Contains(log.String(), "its record stays as it is") {
+				t.Errorf("%s; log %s", f.Message, log.String())
+			}
+			if tx, _ := loaded(t, c).Find("A"); tx.Status != registry.Landed || tx.LandedSHA != first {
+				t.Errorf("the transaction is %s, landed at %q", tx.Status, tx.LandedSHA)
+			}
+		})
+	}
+	// The same commit again is the second run of a job, and blocks nothing.
+	opt := LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true, Checked: true, Base: first, Coordinator: c}
+	if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Errorf("the recorded commit again: %+v, %v", rep, err)
+	}
+	// A later commit of the base branch has the change, and is recorded.
+	opt.Base = "main"
+	if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Errorf("a later commit: %+v, %v", rep, err)
+	}
+	if tx, _ := loaded(t, c).Find("A"); tx.LandedSHA != s.git("rev-parse main") {
+		t.Errorf("recorded %q, want the base branch as it is", tx.LandedSHA)
+	}
+	// Without Checked, the commit that a person names is recorded, whatever
+	// it has.
+	opt.Checked, opt.Base = false, "side"
+	if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Errorf("without -checked: %+v, %v", rep, err)
+	}
+	if tx, _ := loaded(t, c).Find("A"); tx.LandedSHA != s.git("rev-parse side") {
+		t.Errorf("without -checked, recorded %q", tx.LandedSHA)
+	}
+	// A rollback of a merged change, landed, is not moved to a branch from
+	// before the change either, which has "the change" of the rollback.
+	s, c = newLandScene(t), logOf(t)
+	s.script(mergeScripts["squash"])
+	merged := s.git("rev-parse main")
+	s.script("git revert --no-edit HEAD >/dev/null; git checkout -q -b side " + s.base + "; echo z > z; git add -A; git commit -q -m side; git checkout -q main")
+	applied(t, c, registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: merged, HeadSHA: s.git("rev-parse main")})
+	landedAt(t, c, "RB", s.git("rev-parse main"))
+	f := refusedLanding(t, c, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "side"}, "NOT_MERGED")
+	if !strings.Contains(f.Message, "does not contain commit "+merged[:12]) || !strings.Contains(f.Message, "The record stays as it is") {
+		t.Errorf("a rollback: %s", f.Message)
+	}
+}
+
+// A rollback that applied the base branch as it was undid a change that was
+// not merged. With Checked it does not land on a commit that has that change:
+// the pull request was merged since, and the base branch says what the
+// rollback undid. Without Checked it lands, as before.
+func TestLandWithCheckedRefusesARollbackWhoseChangeWasMergedSince(t *testing.T) {
+	rollback := func(s *landScene) registry.Tx {
+		return registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: s.base, HeadSHA: s.base}
+	}
+	for how, merge := range mergeScripts {
+		t.Run(how, func(t *testing.T) {
+			s, c := newLandScene(t), logOf(t)
+			applied(t, c, s.tx("A"))
+			applied(t, c, rollback(s))
+			s.script(merge + "\necho later > later; git add -A; git commit -q -m later")
+			var log strings.Builder
+			opt := LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "main", Log: &log}
+			f := refusedLanding(t, c, opt, "NOT_MERGED")
+			for _, text := range []string{"rollback of transaction A", s.git("rev-parse main")[:12], "merged since", "Nothing was landed", "keeps its reservation", "without -checked", `"tfbraid reconcile"`} {
+				if !strings.Contains(f.Message, text) {
+					t.Errorf("the message lacks %q: %s", text, f.Message)
+				}
+			}
+			if want := []report.Action{{Action: "ask_human"}}; !reflect.DeepEqual(f.NextActions, want) || !strings.Contains(log.String(), "has the change of transaction A") {
+				t.Errorf("next actions %+v; log %s", f.NextActions, log.String())
+			}
+			// Taken out of the base branch again, it lands.
+			s.script("echo a0 > a; echo b0 > b; git commit -q -a -m 'taken out again'")
+			opt.Coordinator = c
+			if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+				t.Errorf("after the change was taken out: %+v, %v", rep, err)
+			}
+		})
+	}
+	// Without Checked nothing changed.
+	s, c := newLandScene(t), logOf(t)
+	applied(t, c, s.tx("A"))
+	applied(t, c, rollback(s))
+	s.script(mergeScripts["squash"])
+	if rep, err := Land(ctx, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Base: "main", Coordinator: c}); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+		t.Errorf("without -checked: %+v, %v", rep, err)
+	}
+	// And it does not move the record of one that has landed.
+	s, c = newLandScene(t), logOf(t)
+	applied(t, c, s.tx("A"))
+	applied(t, c, rollback(s))
+	landedAt(t, c, "RB", s.base)
+	s.script(mergeScripts["squash"])
+	if f := refusedLanding(t, c, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "main"}, "NOT_MERGED"); !strings.Contains(f.Message, "has all of the change of transaction A") || !strings.Contains(f.Message, "The record stays as it is") {
+		t.Errorf("a record: %s", f.Message)
+	}
+
+	// What lands with Checked: a base branch that never got the change, with
+	// whatever else it got; and one for which the clone cannot tell. That is
+	// not refused, and it is a note in the report, which says what was
+	// missing: the pull request is closed before the rollback lands, by
+	// people.
+	for name, tt := range map[string]struct {
+		known, single bool
+		after, said   string
+	}{
+		"not merged":                  {true, false, "", ""},
+		"merged, a clone without":     {true, true, mergeScripts["squash"], "this clone does not have the commits of that change"},
+		"merged, no such transaction": {false, false, mergeScripts["squash"], "the coordinator does not have transaction A"},
+		// Another commit made one of the two edits of the change: that is no
+		// merge of it, and nothing of "was merged since" would be true.
+		"a part of the change": {true, false, "echo a1 > a; git commit -q -a -m 'the same edit to one file'", "that commit has a part of that change and not all of it"},
+		// The whole change, and the same line changed again since: git
+		// gives a conflict, which is no answer and never a "has".
+		"merged, and changed again": {true, false, mergeScripts["squash"] + "\necho a2 > a; git commit -q -a -m again", "git gives no plain answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := newLandScene(t), logOf(t)
+			if tt.known {
+				applied(t, c, s.tx("A"))
+			}
+			applied(t, c, rollback(s))
+			s.script(tt.after + "\necho later > later; git add -A; git commit -q -m later")
+			dir := s.repo
+			if tt.single {
+				dir = filepath.Join(t.TempDir(), "clone")
+				gitScript(t, s.repo, "git clone -q --single-branch --branch main file://"+s.repo+" "+dir)
+			}
+			var log strings.Builder
+			opt := LandOptions{Dir: dir, TxID: "RB", SkipOutputs: true, Checked: true, Base: "HEAD", Log: &log}
+			if tt.said == "" {
+				opt.Coordinator = c
+				if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 || strings.Contains(log.String(), "could not check") {
+					t.Fatalf("%+v, %v; log %s", rep, err, log.String())
+				}
+				return
+			}
+			f := landedNote(t, c, opt, "NOT_MERGED")
+			for _, text := range []string{"rollback of transaction A", s.git("rev-parse main")[:12], "could not be checked: " + tt.said, "The landing is not refused for this", `"tfbraid reconcile"`} {
+				if !strings.Contains(f.Message, text) {
+					t.Errorf("the message lacks %q: %s", text, f.Message)
+				}
+			}
+			if strings.Contains(f.Message, "merged since") || len(f.NextActions) != 0 {
+				t.Errorf("%s, next actions %+v", f.Message, f.NextActions)
+			}
+			if !strings.Contains(log.String(), "could not check whether commit") || !strings.Contains(log.String(), tt.said) {
+				t.Errorf("the log: %s", log.String())
+			}
+		})
+	}
+
+	// The whole change, made by other commits than those of the pull request:
+	// the base branch says what the rollback undid, however it got there.
+	t.Run("the whole change by other commits", func(t *testing.T) {
+		s, c := newLandScene(t), logOf(t)
+		applied(t, c, s.tx("A"))
+		applied(t, c, rollback(s))
+		s.script("echo a1 > a; git commit -q -a -m 'one edit'; echo b1 > b; git commit -q -a -m 'the other'")
+		f := refusedLanding(t, c, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "main"}, "NOT_MERGED")
+		if !strings.Contains(f.Message, "has all of that change") {
+			t.Errorf("%s", f.Message)
+		}
+	})
+
+	// The rollback ran on a commit that had a part of the change already, as
+	// one of its two edits. What the base branch got since is then not the
+	// change: nothing is refused, although the commit now has all of it.
+	t.Run("a base that had a part of it", func(t *testing.T) {
+		s, c := newLandScene(t), logOf(t)
+		applied(t, c, s.tx("A"))
+		s.script("echo a1 > a; git commit -q -a -m 'the same edit to one file'")
+		ran := s.git("rev-parse main")
+		applied(t, c, registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: ran, HeadSHA: ran})
+		s.script("echo b1 > b; git commit -q -a -m 'the other edit'")
+		rep, err := Land(ctx, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "main", Coordinator: c})
+		if err != nil || rep.Result != report.OK || rep.ExitCode() != 0 || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 1 || rep.Findings[0].Blocking || rep.Findings[0].Code != "NOT_MERGED" {
+			t.Fatalf("%+v, %v", rep, err)
+		}
+		if f := rep.Findings[0]; !strings.Contains(f.Message, "the commit that the rollback ran on has a part of that change itself") {
+			t.Errorf("%s", f.Message)
+		}
+		// The note is in the summary of a step, which is this text.
+		if text := rep.Markdown(); !strings.Contains(text, "NOT_MERGED") || !strings.Contains(text, "could not be checked: the commit that the rollback ran on") {
+			t.Errorf("the markdown of the report lacks the note:\n%s", text)
+		}
+	})
+
+	// A rollback of a merged change applied a commit of its own, and is not
+	// asked: the base branch had the change when it ran. The change comes
+	// back later, and the landing has nothing to say of that.
+	t.Run("a rollback of a merged change", func(t *testing.T) {
+		s, c := newLandScene(t), logOf(t)
+		applied(t, c, s.tx("A"))
+		s.script(mergeScripts["squash"])
+		merged := s.git("rev-parse main")
+		s.script("git revert --no-edit HEAD >/dev/null")
+		applied(t, c, registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: merged, HeadSHA: s.git("rev-parse main")})
+		s.script("echo a1 > a; echo b1 > b; git commit -q -a -m 'the change again'")
+		var log strings.Builder
+		rep, err := Land(ctx, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "main", Coordinator: c, Log: &log})
+		if err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 || strings.Contains(log.String(), "could not check") {
+			t.Errorf("%+v, %v; log %s", rep, err, log.String())
+		}
+	})
+
+	// A second landing that moves the record says the same as a first one.
+	t.Run("a record that moves", func(t *testing.T) {
+		s, c := newLandScene(t), logOf(t)
+		applied(t, c, rollback(s))
+		landedAt(t, c, "RB", s.base)
+		s.script("echo later > later; git add -A; git commit -q -m later")
+		rep, err := Land(ctx, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "main", Coordinator: c})
+		if err != nil || rep.Result != report.OK || len(rep.Findings) != 1 || rep.Findings[0].Blocking || rep.Findings[0].Code != "NOT_MERGED" ||
+			!strings.Contains(rep.Findings[0].Message, "the coordinator does not have transaction A") {
+			t.Fatalf("%+v, %v", rep, err)
+		}
+		if tx, _ := loaded(t, c).Find("RB"); tx.LandedSHA != s.git("rev-parse main") {
+			t.Errorf("recorded %q", tx.LandedSHA)
+		}
+		// The same commit again has nothing to move, and nothing to say.
+		if rep, err := Land(ctx, LandOptions{Dir: s.repo, TxID: "RB", SkipOutputs: true, Checked: true, Base: "main", Coordinator: c}); err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
+			t.Errorf("again: %+v, %v", rep, err)
+		}
+	})
+}
+
+// A repair applied a commit of the base branch, and a second landing with
+// Checked is not asked for a merge, as a first one is not: its record moves
+// to the commit that is named, also where the clone lacks its commits.
+func TestLandWithCheckedMovesTheRecordOfARepair(t *testing.T) {
+	s, c := newLandScene(t), logOf(t)
+	gone := strings.Repeat("3", 40)
+	applied(t, c, registry.Tx{ID: "R", Kind: "repair", BaseSHA: gone, HeadSHA: gone})
+	landedAt(t, c, "R", s.base)
+	s.script("echo later > later; git add -A; git commit -q -m later")
+	rep, err := Land(ctx, LandOptions{Dir: s.repo, TxID: "R", SkipOutputs: true, Checked: true, Base: "main", Coordinator: c})
+	if err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if tx, _ := loaded(t, c).Find("R"); tx.LandedSHA != s.git("rev-parse main") {
+		t.Errorf("recorded %q, want the commit that was named", tx.LandedSHA)
+	}
+	// A change with the same commits is asked, and its record stays.
+	applied(t, c, registry.Tx{ID: "C", BaseSHA: gone, HeadSHA: gone})
+	landedAt(t, c, "C", s.base)
+	refusedLanding(t, c, LandOptions{Dir: s.repo, TxID: "C", SkipOutputs: true, Checked: true, Base: "main"}, "NOT_MERGED")
+}
+
+// A change that was applied on the branch of another pull request has the
+// tip of that branch as its base commit. After that branch is merged with a
+// squash, the base branch never contains it, and Checked refuses the landing
+// although the change is merged: the clone cannot tell this from a branch
+// that left the base branch. The message says so, and a person lands it.
+func TestLandWithCheckedRefusesAStackedChange(t *testing.T) {
+	s, c := newLandScene(t), logOf(t)
+	s.script(`git checkout -q -b parent; echo p > p; git add -A; git commit -q -m parent
+git checkout -q -b child; echo c > c; git add -A; git commit -q -m child; git checkout -q main
+git merge -q --squash parent; git commit -q -m 'parent, squashed'
+git merge -q --squash child; git commit -q -m 'child, squashed'`)
+	stacked := registry.Tx{ID: "S", PRRef: "o/r#8", BaseSHA: s.git("rev-parse parent"), HeadSHA: s.git("rev-parse child")}
+	applied(t, c, stacked)
+	opt := LandOptions{Dir: s.repo, TxID: "S", SkipOutputs: true, Checked: true, Base: "main"}
+	f := refusedLanding(t, c, opt, "NOT_MERGED")
+	for _, text := range []string{"does not contain commit " + stacked.BaseSHA[:12], "the branch of another pull request that was merged with a squash or a rebase", "lands at a machine without -checked"} {
+		if !strings.Contains(f.Message, text) {
+			t.Errorf("the message lacks %q: %s", text, f.Message)
+		}
+	}
+	if strings.Contains(f.Message, "-unmerged") {
+		t.Errorf("the merge was found, and -unmerged is no way out: %s", f.Message)
+	}
+	opt.Checked, opt.Coordinator = false, c
+	if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+		t.Errorf("without -checked: %+v, %v", rep, err)
+	}
+}
+
+// For a rollback, the commit that a clone lacks is on the branch that the
+// rollback was pushed to, or on the base branch, and on no ref of a pull
+// request: the message names where it is.
+func TestMergeOfSaysWhereTheCommitOfARollbackIs(t *testing.T) {
+	s := newLandScene(t)
+	s.script(mergeScripts["squash"])
+	gone := strings.Repeat("2", 40)
+	for name, tt := range map[string]struct {
+		tx   registry.Tx
+		want string
+	}{
+		"of a merged change": {registry.Tx{Kind: "rollback", Reverts: "A", BaseSHA: s.git("rev-parse main"), HeadSHA: gone}, "tfbraid-rollback-A"},
+		"of the base branch": {registry.Tx{Kind: "rollback", Reverts: "A", BaseSHA: gone, HeadSHA: gone}, "Fetch the base branch"},
+	} {
+		answer, why, err := (LandOptions{Dir: s.repo}).mergeOf(ctx, tt.tx, s.git("rev-parse main"))
+		if answer != mergeUnknown || err != nil || !strings.Contains(why, "does not have the commit "+gone) || !strings.Contains(why, tt.want) ||
+			strings.Contains(why, "pull") || strings.Contains(why, "squash") {
+			t.Errorf("%s: %d, %s, %v", name, answer, why, err)
+		}
 	}
 }

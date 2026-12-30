@@ -752,6 +752,70 @@ func TestRunRollbackSaysWhatItFound(t *testing.T) {
 	}
 }
 
+// The output revert-commit is the commit that the report of a rollback names
+// as the base branch without the change, and only a value that is the whole
+// ID of a commit becomes one: it is what a later step pushes. A rollback that
+// applied the base branch as it is has none, and no other command has the
+// output at all.
+func TestRunRollbackGivesTheRevertCommit(t *testing.T) {
+	const prefix = `{"schema_version": "1", "command": "rollback", "result": "ok", "head_sha": "` + approvedCommit + `",
+		"transaction": {"id": "` + theRollback + `", "kind": "rollback", "status": "COMMITTED", "plan_digest": "` + approvedDigest + `"}`
+	other := strings.Repeat("b", 40)
+	for name, c := range map[string]struct{ rollback, want string }{
+		"a commit":                {`{"reverts": "` + rolledBackTx + `", "revert_commit": "` + other + `"}`, other},
+		"a commit of 64 digits":   {`{"revert_commit": "` + strings.Repeat("c", 64) + `"}`, strings.Repeat("c", 64)},
+		"none":                    {`{"reverts": "` + rolledBackTx + `"}`, ""},
+		"empty":                   {`{"revert_commit": ""}`, ""},
+		"no rollback":             {`null`, ""},
+		"a part of an ID":         {`{"revert_commit": "` + other[:39] + `"}`, ""},
+		"too long":                {`{"revert_commit": "` + other + `b"}`, ""},
+		"capital letters":         {`{"revert_commit": "` + strings.ToUpper(other) + `"}`, ""},
+		"a branch":                {`{"revert_commit": "main"}`, ""},
+		"a refspec":               {`{"revert_commit": "` + other + `:refs/heads/main"}`, ""},
+		"an option":               {`{"revert_commit": "--force"}`, ""},
+		"a second line":           {`{"revert_commit": "` + other + `\nresult=ok"}`, ""},
+		"a line before it":        {`{"revert_commit": "digest=x\n` + other + `"}`, ""},
+		"space behind it":         {`{"revert_commit": "` + other + ` "}`, ""},
+		"a number":                {`{"revert_commit": 7}`, ""},
+		"a list":                  {`{"revert_commit": ["` + other + `"]}`, ""},
+		"the head of the report":  {`{}`, ""},
+		"a rollback that is text": {`"` + other + `"`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, "rollback")
+			a.stub(0)
+			a.report(prefix + `, "rollback": ` + c.rollback + `}`)
+			a.env["INPUT_DIGEST"] = approvedDigest
+			out, code := a.run()
+			outputs := a.read("output")
+			if code != 0 || strings.Count(outputs, "revert-commit=") != 1 || !strings.Contains(outputs, "\nrevert-commit="+c.want+"\n") {
+				t.Errorf("exit %d, outputs %q, want revert-commit=%s\n%s", code, outputs, c.want, out)
+			}
+			// The output commit is for a plan and an apply, and stays empty.
+			if !strings.Contains(outputs, "\ncommit=\n") || strings.Count(outputs, "\n") != 8 {
+				t.Errorf("the outputs: %q", outputs)
+			}
+		})
+	}
+	// A rollback that only plans has the commit as well: the report of the
+	// plan names it.
+	a := newAction(t, "rollback")
+	a.stub(3)
+	a.report(strings.Replace(planned, `"rollback": {`, `"rollback": {"revert_commit": "`+other+`", `, 1))
+	if out, code := a.run(); code != 0 || !strings.Contains(a.read("output"), "\nrevert-commit="+other+"\n") {
+		t.Errorf("a plan: exit %d, outputs %q\n%s", code, a.read("output"), out)
+	}
+	// No other command has the output, whatever its report says.
+	for _, command := range []string{"plan", "apply", "land", "recover", "reconcile", "status"} {
+		a := newAction(t, command)
+		a.report(`{"schema_version": "1", "command": "` + command + `", "result": "ok", "rollback": {"revert_commit": "` + other + `"}}`)
+		a.env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+		if out, _ := a.run(); strings.Contains(a.read("output"), "revert") || !strings.Contains(a.read("output"), "result=") {
+			t.Errorf("%s: outputs %q\n%s", command, a.read("output"), out)
+		}
+	}
+}
+
 // The example of docs/usage/github-actions.md for a rollback: a person starts
 // it with the ID of the transaction. One job plans and gives the digest, the
 // other applies that digest and no other. Both are behind the environment of

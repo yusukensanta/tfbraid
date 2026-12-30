@@ -287,6 +287,38 @@ newer_base() {
   args+=(-base "refs/remotes/origin/$branch")
 }
 
+# The landing of the transaction of a pull request, after its merge.
+land_by_pr() {
+  # The checkout of a pull request that is not merged: the ref of the event
+  # says so, which is that of the base branch once it is merged. It contains
+  # the head of the pull request, so tfbraid would take it for merged.
+  if [ -z "$INPUT_BASE" ] && [[ ${GITHUB_REF:-} == refs/pull/* ]]; then
+    checked_out=$(git_in_dir rev-parse HEAD 2>/dev/null) || checked_out=""
+    if [ -n "$checked_out" ] && { [ "$checked_out" = "${GITHUB_SHA:-}" ] || [ "$checked_out" = "${PR_HEAD_SHA:-}" ]; }; then
+      fail "this is the checkout of a pull request, not of the base branch: land after the merge, on the push to the base branch, or name the base branch with base"
+    fi
+  fi
+  [ -z "$engine" ] || args+=(-engine "$engine")
+  [ -n "$pr" ] || fail "set pr: the pull request whose transaction lands, as owner/repo#number"
+  args+=(-pr "$pr")
+  [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
+  [ "${INPUT_UNFINISHED:-false}" != true ] || args+=(-unfinished)
+  [ "${INPUT_UNMERGED:-false}" != true ] || args+=(-unmerged)
+  add_actor
+  # The commit that is recorded as the one of the base branch that has the
+  # change is what is checked out, unless base names it: for a job whose
+  # checkout is not the base branch.
+  if [ -n "$INPUT_BASE" ]; then
+    base_for "$INPUT_BASE" must
+    args+=(-base "$base_arg")
+  fi
+  if [ -z "$INPUT_BASE" ]; then newer_base; fi
+  fetch_head
+}
+
+# The ID of the transaction that a landing was started for, where it was
+# started for one and not for a pull request.
+land_tx=""
 case $cmd in
   plan | apply)
     base=$INPUT_BASE
@@ -334,31 +366,78 @@ case $cmd in
     ;;
   land)
     args+=(-dir "$dir")
-    # The checkout of a pull request that is not merged: the ref of the event
-    # says so, which is that of the base branch once it is merged. It contains
-    # the head of the pull request, so tfbraid would take it for merged.
-    if [ -z "$INPUT_BASE" ] && [[ ${GITHUB_REF:-} == refs/pull/* ]]; then
-      checked_out=$(git_in_dir rev-parse HEAD 2>/dev/null) || checked_out=""
-      if [ -n "$checked_out" ] && { [ "$checked_out" = "${GITHUB_SHA:-}" ] || [ "$checked_out" = "${PR_HEAD_SHA:-}" ]; }; then
-        fail "this is the checkout of a pull request, not of the base branch: land after the merge, on the push to the base branch, or name the base branch with base"
+    if [ -n "${INPUT_TX:-}" ]; then
+      # By the ID of the transaction, for one that has no pull request: a
+      # rollback, which holds its reservation until it lands. It is the
+      # landing of one transaction that a person asks for, so it runs where a
+      # recover and a rollback run, on workflow_dispatch and no other event,
+      # and takes the ID in the form that they take it in.
+      [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] ||
+        fail "land with tx is for a run started by hand or through the API: the workflow runs on workflow_dispatch and takes the ID of the transaction as its input. On any other event a landing takes pr"
+      matches "$INPUT_TX" '^[0-9A-Za-z]{1,40}$' ||
+        fail "tx is not the ID of a transaction, as tfbraid status shows it, and nothing was landed. It has letters and digits only, 40 at most"
+      [ -z "$INPUT_PR" ] ||
+        fail "land takes pr or tx, and not both, and nothing was landed: tx is the ID of one transaction, and pr names the transaction of a pull request"
+      # The two words of a person that land a transaction although a check
+      # refuses it are not for this landing. A rollback that did not finish
+      # is gone on with, by the rollback again, and one whose commit the base
+      # branch lacks waits for that commit: landed all the same, nothing
+      # would hold what it wrote, and a plan from the base branch would write
+      # the change again. So they are refused and not passed over: whoever
+      # set one expects a landing.
+      [ "${INPUT_UNFINISHED:-false}" != true ] ||
+        fail "unfinished is not for a landing with tx, and nothing was landed: take it out of the step. A rollback that did not finish is gone on with by command rollback, and tfbraid land -unfinished is for a person at a machine"
+      [ "${INPUT_UNMERGED:-false}" != true ] ||
+        fail "unmerged is not for a landing with tx, and nothing was landed: take it out of the step. A rollback lands when the base branch has its commit, and tfbraid land -unmerged is for a person at a machine"
+      # The run is of no push, so what is checked out says nothing about the
+      # base branch of now: the commit to record is named, and fetched.
+      [ -n "$INPUT_BASE" ] ||
+        fail "set base: a landing with tx records the base branch as origin has it now, as origin/main"
+      # And it is named as a branch of origin. tfbraid checks that the commit
+      # has the change of the rollback and follows the commit that the
+      # rollback ran on, and the commit of the rollback itself does both
+      # before the base branch has it: which branch is the base branch, only
+      # the workflow says. So no ID of a commit, which names any commit of the
+      # repository, and not the branch that the commit of a rollback is
+      # pushed to for its pull request.
+      case $INPUT_BASE in
+        origin/?*) land_branch=${INPUT_BASE#origin/} ;;
+        remotes/origin/?*) land_branch=${INPUT_BASE#remotes/origin/} ;;
+        refs/remotes/origin/?*) land_branch=${INPUT_BASE#refs/remotes/origin/} ;;
+        *) fail "with tx, base is the base branch in the form origin/NAME, as origin/main, and nothing was landed: the ID of a commit, or another name, can be a commit that is not of the base branch, as the commit of the rollback before it is merged. Write the branch into the workflow, and take it from no input of the run" ;;
+      esac
+      git check-ref-format "refs/heads/$land_branch" 2>/dev/null ||
+        fail "with tx, base is the base branch in the form origin/NAME, as origin/main, and nothing was landed: the name is none that a branch can have"
+      [[ $land_branch != tfbraid-rollback-* ]] ||
+        fail "with tx, base is the base branch, and nothing was landed: a branch that is called tfbraid-rollback-... has the commit of a rollback for its pull request, and that commit is not on the base branch before the pull request is merged. Write the base branch into the workflow, as origin/main, and take it from no input of the run"
+      # In a shallow clone tfbraid cannot tell whether the base branch has
+      # the commit of the rollback, and would refuse the landing: this says
+      # what to change before anything is started.
+      if [ "$(git_in_dir rev-parse --is-shallow-repository)" = true ]; then
+        fail "the checkout is shallow, so the commits of the transaction are missing: set fetch-depth: 0 on actions/checkout"
       fi
+      # No pull request: none is named to tfbraid, no head is fetched, and
+      # no comment is written.
+      land_tx=$INPUT_TX
+      PR_NUMBER=""
+      [ -z "$engine" ] || args+=(-engine "$engine")
+      [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
+      add_actor
+      # base_for fetches the branch, or nothing is landed. It is given the
+      # branch as it was read here, by the whole name of its ref: it takes
+      # the name of the branch out of that again, finds it well formed as
+      # this part did, and passes the same ref on. So what was checked above
+      # is what is fetched and what tfbraid records.
+      base_for "refs/remotes/origin/$land_branch" must
+      # A landing that tfbraid cannot check is refused, and not done with a
+      # note: nobody reads the note before the reservation is gone. What the
+      # clone can lack for a rollback of a merged change is the commit that
+      # the rollback applied, which is on a branch only where it was pushed.
+      # Nothing else of land: not -unfinished, not -unmerged, and not -pr.
+      args+=(-checked -base "$base_arg" "$land_tx")
+    else
+      land_by_pr
     fi
-    [ -z "$engine" ] || args+=(-engine "$engine")
-    [ -n "$pr" ] || fail "set pr: the pull request whose transaction lands, as owner/repo#number"
-    args+=(-pr "$pr")
-    [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
-    [ "${INPUT_UNFINISHED:-false}" != true ] || args+=(-unfinished)
-    [ "${INPUT_UNMERGED:-false}" != true ] || args+=(-unmerged)
-    add_actor
-    # The commit that is recorded as the one of the base branch that has the
-    # change is what is checked out, unless base names it: for a job whose
-    # checkout is not the base branch.
-    if [ -n "$INPUT_BASE" ]; then
-      base_for "$INPUT_BASE" must
-      args+=(-base "$base_arg")
-    fi
-    if [ -z "$INPUT_BASE" ]; then newer_base; fi
-    fetch_head
     ;;
   status | export)
     # Without a coordinator, tfbraid takes it from the backend of the root module.
@@ -521,16 +600,25 @@ commit=""
 if [ "$cmd" = plan ] || [ "$cmd" = apply ]; then
   commit=$(jq -r '.head_sha // ""' <<<"$report_json" 2>/dev/null || true)
 fi
+# The commit that a rollback applied where the base branch has the change:
+# the base branch without it, which is in the clone of this job and on no
+# branch. A later step can push it by this output.
+revert_commit=""
+if [ "$cmd" = rollback ]; then
+  revert_commit=$(jq -r '.rollback.revert_commit // ""' <<<"$report_json" 2>/dev/null || true)
+fi
 # Only values of the expected form become outputs.
 matches "$result" '^[a-z_]+$' || result=error
 matches "$digest" '^sha256:[0-9a-f]{64}$' || digest=""
 matches "$transaction" '^[0-9A-Za-z]+$' || transaction=""
 matches "$commit" '^([0-9a-f]{40}|[0-9a-f]{64})$' || commit=""
+matches "$revert_commit" '^([0-9a-f]{40}|[0-9a-f]{64})$' || revert_commit=""
 {
   echo "result=$result"
   echo "exit-code=$code"
   echo "digest=$digest"
   echo "commit=$commit"
+  [ "$cmd" != rollback ] || echo "revert-commit=$revert_commit"
   echo "transaction=$transaction"
   echo "report=$report"
   echo "comment-file=$markdown"
@@ -554,8 +642,11 @@ if matches "$transaction" '^[0-9A-HJKMNP-TV-Z]{26}$'; then
   esac
 fi
 # What a recover found, and what a rollback says of its plan or of what it
-# did: the codes of the findings, which are words of tfbraid.
-if [ "$cmd" = recover ] || [ "$cmd" = rollback ]; then
+# did: the codes of the findings, which are words of tfbraid. The landing of
+# one transaction has them, too: NOT_MERGED beside a landing that was refused
+# is for a base branch that lacks the commit, and for a clone that cannot
+# tell, and the report says which.
+if [ "$cmd" = recover ] || [ "$cmd" = rollback ] || [ -n "$land_tx" ]; then
   codes=$(jq -r '[.findings[]? | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
   if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then said="$said, findings $codes"; fi
 fi
@@ -634,7 +725,9 @@ if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ] || [ "$waits_for_approval" = true ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
 if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
-  if [ "$cmd" = land ]; then
+  if [ -n "$land_tx" ]; then
+    echo "tfbraid: blocked: the base branch does not have the commit of the transaction, the clone of this job cannot tell whether it has, or its apply is not finished; see the report"
+  elif [ "$cmd" = land ]; then
     echo "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report"
   elif [ "$waits_for_approval" = true ]; then
     echo "tfbraid: the rollback is planned, and nothing is reserved or applied: it waits for its approval. The summary shows what it would write, and the output digest is what a run with the input digest applies"

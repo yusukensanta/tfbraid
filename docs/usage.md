@@ -202,7 +202,19 @@ branch ──plan──▶ review ──apply──▶ merge ──land
      and a rebase all count, also if the same lines were changed since. If the
      change is certainly not there, the landing is refused (`NOT_MERGED`):
      see [a landing that is refused](usage/troubleshooting.md#a-landing-that-is-refused). If the clone
-     cannot tell, `land` goes on and says so.
+     cannot tell, `land` goes on and says so. With `-checked` it refuses that
+     landing as well, with the same code: that is for a job that nobody
+     watches, and the action passes it where it lands a rollback by its ID.
+     `-checked` also records only a commit that follows the base commit of
+     the apply, so not a branch from before the change; it does not land a
+     rollback of a change that was not merged on a commit that has all of
+     that change by now, and where the clone cannot tell that, it lands with
+     `NOT_MERGED` as a note; and it moves the record of a transaction that
+     has landed only to a commit that it would land on. A change that was
+     applied on the branch of another pull request is refused once that
+     branch is squashed: land it at a machine without `-checked`.
+     Which branch is the base branch it takes at your word, as `land` always
+     does. `-checked` and `-unmerged` together are an error.
 
    `-skip-outputs` releases without bringing outputs up to date, and does not
    run the engine. It is for the case that this step fails: `land` then ends

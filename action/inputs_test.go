@@ -311,9 +311,10 @@ func TestExamplesGiveNoInputThatIsNotUsed(t *testing.T) {
 		}
 	}
 	// As many as docs/usage.md had as one page, the workflow that recovers,
-	// and the one that rolls back.
-	if yamlBlocks != 26 {
-		t.Errorf("the pages have %d blocks of YAML, and 26 are known", yamlBlocks)
+	// the one that rolls back, the step that pushes the commit of a rollback,
+	// and the workflow that lands a rollback.
+	if yamlBlocks != 28 {
+		t.Errorf("the pages have %d blocks of YAML, and 28 are known", yamlBlocks)
 	}
 	steps := 0
 	for name, text := range texts {
