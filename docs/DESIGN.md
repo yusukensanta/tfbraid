@@ -7698,11 +7698,21 @@ script ignores the signals. `refusal` is written wherever the script can write
 it: not where a signal ends the process before the first lines of the script
 have set up how it ends, nor where the signal is KILL. Such a step fails by the
 signal and has no output, of an approval or of a refusal. A report that is cut for a comment keeps its end
-only where the script can follow the whole text to it and the end is outside of
-every block there. An end that is inside a block of code, a `<details>`, or a
-comment of HTML in the whole report is left out, and so is one below something
-that the script does not follow: a block of HTML such as `<pre>`, or a block of
-code in a list item. A report of tfbraid has none of these. The stops are
+only where every line down to it, and the end itself, is of a kind that the
+script follows wholly, and the end is outside of every block there: a block
+of code whose marks begin a line, text in backticks that its line closes, and
+`<details>`, `<summary>…</summary>`, `</details>`, and the marker of a comment,
+each alone on its line in exactly that form. Otherwise the end is left out,
+with a note: below any other `<` before a letter, `/`, `!`, or `?`, backticks
+that their line does not close, a backslash, a `$`, a link with a title or
+with an address that is not plain, a bar inside backticks, a tab at the
+beginning of a line, or a control character
+(docs/usage/github-actions.md has the list). The script does not name what such a line begins. The rule is
+turned this way because Markdown and HTML have more that hides lines, or shows
+them as code, than a list can hold: an end that was hidden in the whole report
+must not be shown as the end of the report once the middle is cut. The reports
+of the tests keep their end, among them reports with such marks in addresses
+and names, which tfbraid writes in backticks. The stops are
 tested on Linux with signals that the tests send: nothing of this ran on macOS,
 whose bash is 3.2, or in a run that a runner of GitHub cancelled.
 `command: comment` with

@@ -278,21 +278,67 @@ exec "` + wc + `" "$@"`,
 // are whole in every case, which cutBelowTheLine says.
 func TestCommentClosesWhatTheCutLeavesOpen(t *testing.T) {
 	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
-	for name, c := range map[string]struct{ opens, closes string }{
-		"a block of code":            {"```hcl\n", "```\n"},
-		"a block with a longer mark": {"~~~~\n```\n~~~\n", "~~~~\n"},
-		"a block that is indented":   {"   ```\n", "```\n"},
-		"details":                    {"<details><summary>all</summary>\n\n", "</details>\n"},
-		"details in details":         {"<details>\n<details>\n", "</details>\n</details>\n"},
-		"a block that was closed":    {"```\nx\n```\n", ""},
-		"details that were closed":   {"<details>\nx\n</details>\n", ""},
-		"marks inside of a line":     {"x ``` x\n", ""},
-		"four spaces, which is text": {"\n    ```\n\n", ""},
+	for name, c := range map[string]struct {
+		opens, closes string
+		// left: the end is left out although it is outside of every block,
+		// because the text has a line that the script does not follow.
+		left bool
+	}{
+		"a block of code":            {"```hcl\n", "```\n", false},
+		"a block with a longer mark": {"~~~~\n```\n~~~\n", "~~~~\n", false},
+		"a block that is indented":   {"   ```\n", "```\n", false},
+		"details":                    {"<details>\n<summary>all</summary>\n\n", "</details>\n", false},
+		"details in details":         {"<details>\n<details>\n\n", "</details>\n</details>\n", false},
+		"a block that was closed":    {"```\nx\n```\n", "", false},
+		"details that were closed":   {"<details>\n\nx\n</details>\n\n", "", false},
+		// Closed all the same, where the tags are not each on a line of
+		// their own, or have text right below them.
+		"details and summary in a line":            {"<details><summary>all</summary>\n\n", "</details>\n", true},
+		"details with text below":                  {"<details>\n", "</details>\n", true},
+		"four spaces before tildes, which is text": {"\n    ~~~\n\n", "", false},
+		// Each of these alone, on a line that nothing follows: the script
+		// does not ask what it begins.
+		"a bracket that its line does not close": {"a [ b\n\n", "", true},
+		"a bracket that closes none of its line": {"a ] b\n\n", "", true},
+		"a bar in backticks":                     {"`a|b`\n\n", "", true},
+		"a backslash":                            {"a \\ b\n\n", "", true},
+		"a dollar":                               {"a $ b\n\n", "", true},
+		"a link that the text names":             {"[a]: b\n\n", "", true},
+		"a link with a title":                    {"[a](http://example.invalid \"b\")\n\n", "", true},
+		"a link with a space in its address":     {"[a]( b)\n\n", "", true},
+		"a tag":                                  {"a <b>b</b>\n\n", "", true},
+		"a tag that ends":                        {"a </b>\n\n", "", true},
+		"a declaration":                          {"a <!b>\n\n", "", true},
+		"an instruction":                         {"a <?b?>\n\n", "", true},
+		"a comment that is not the marker":       {"<!-- a -->\n\n", "", true},
+		"a control character":                    {"a \x01 b\n\n", "", true},
+		"a carriage return":                      {"a\r\n\n", "", true},
+		"a tab at the beginning":                 {"\ta\n\n", "", true},
+		"a tab behind spaces at the beginning":   {"  \ta\n\n", "", true},
+		// And these are followed: the end is kept.
+		"a link":                            {"[a](http://example.invalid/b?c=d#e) and [f][g] and (h) \"i\" 'j'\n\n", "", false},
+		"a tag in backticks":                {"a `<details>` and ``<!-- ` -->`` b\n\n", "", false},
+		"a less-than sign":                  {"a < b, a <1, a <= b, <\n\n", "", false},
+		"a tab in a line":                   {"a\tb\n\n", "", false},
+		"a list, and an item that is empty": {"- a\n-\n1. b\n2.\n> c\n\n", "", false},
+		"the markers of comments":           {"<!-- tfbraid -->\n<!-- tfbraid:plan:0123456789ab -->\n\n", "", false},
+		// A </details> where none is open: the script has not seen what it
+		// closes.
+		"details closed that were not open": {"</details>\n\n", "", true},
+		// Backticks that their line does not close can be closed by a later
+		// one, with all that is in between as code.
+		"marks inside of a line":     {"x ``` x\n", "", true},
+		"four spaces, which is text": {"\n    ```\n\n", "", true},
 	} {
 		// Open at the cut, and closed before the end: the end follows.
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+c.opens+lines+c.closes+endOfPlan)
-			if want := "x\n" + c.closes + endFollows + endOfPlan; !strings.HasSuffix(body, want) {
+			want := "x\n" + c.closes + endFollows + endOfPlan
+			if c.left {
+				want = "x\n" + c.closes + endLeftOut
+			}
+			if !strings.HasSuffix(body, want) {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 200)])
 			}
 		})
@@ -301,6 +347,7 @@ func TestCommentClosesWhatTheCutLeavesOpen(t *testing.T) {
 		}
 		// Open at the cut, and at the end as well: the end is left out.
 		t.Run(name+", never closed", func(t *testing.T) {
+			t.Parallel()
 			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+c.opens+lines+endOfPlan)
 			if want := "x\n" + c.closes + endLeftOut; !strings.HasSuffix(body, want) || strings.Contains(body, planTx) {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 200)])
@@ -424,17 +471,21 @@ func TestCommentFitsWithALongMarkToClose(t *testing.T) {
 // workflow stay in every case.
 //
 // A comment or a <details> that is open at the cut and never closed has the
-// end inside of it, in the whole text: that end is left out as well.
+// end inside of it, in the whole text: that end is left out as well. And so
+// is the end below a comment of several lines that was closed, or below tags
+// that are not each alone on a line: what is open at the cut is closed as far
+// as the script can tell, and the end is kept only below lines that it
+// follows wholly (the tests below).
 func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
 	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	for name, c := range map[string]struct{ opens, want string }{
 		"a comment of HTML":                    {"<!--\n", "-->\n" + endLeftOut},
-		"a comment that ends before the end":   {"<!--\n" + lines + "-->\n", "-->\n" + endFollows + endOfPlan},
+		"a comment that ends before the end":   {"<!--\n" + lines + "-->\n", "-->\n" + endLeftOut},
 		"a comment that begins behind another": {"<!-- one --><!--\n```\n", "```\n" + endLeftOut},
 		"a comment that was closed":            {"<!--\n```\n<details>\n--> <details>\n", "</details>\n" + endLeftOut},
-		"and the details behind it as well":    {"<!--\n```\n<details>\n--> <details>\n" + lines + "</details>\n", "</details>\n" + endFollows + endOfPlan},
+		"and the details behind it as well":    {"<!--\n```\n<details>\n--> <details>\n" + lines + "</details>\n", "</details>\n" + endLeftOut},
 		"details closed before any was open":   {"</details></details>\n<details>\n<details>\n", "</details>\n</details>\n" + endLeftOut},
-		"and those opened closed again":        {"</details></details>\n<details>\n<details>\n" + lines + "</details>\n</details>\n", "</details>\n</details>\n" + endFollows + endOfPlan},
+		"and those opened closed again":        {"</details></details>\n<details>\n<details>\n" + lines + "</details>\n</details>\n", "</details>\n</details>\n" + endLeftOut},
 		"a comment that begins in a line":      {"text <!--\n", endLeftOut},
 		"a block of code in a list item":       {"- ```\n", endLeftOut},
 		"a block of code in a block quote":     {"> ```\n", endLeftOut},
@@ -467,7 +518,7 @@ func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
 		// Markdown do not agree.
 		"a comment of no text":               {"<!-->\n", endLeftOut},
 		"a comment of one dash":              {"<!--->\n", endLeftOut},
-		"a comment below details and a line": {"<details>\n\n<!--\n" + lines + "-->\n</details>\n", "-->\n</details>\n" + endFollows + endOfPlan},
+		"a comment below details and a line": {"<details>\n\n<!--\n" + lines + "-->\n</details>\n", "-->\n</details>\n" + endLeftOut},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+c.opens+lines+endOfPlan, "-->\n")
@@ -516,16 +567,22 @@ func TestCommentKeepsNoEndThatWasInsideABlock(t *testing.T) {
 	forged := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("f", 64) + "`\n" +
 		"\nAn approval is of this plan and this commit together:\n\n"
 	command := "tfbraid apply -digest sha256:" + strings.Repeat("f", 64) + "\n"
-	for name, c := range map[string]struct{ opens, end, closes string }{
+	for name, c := range map[string]struct {
+		opens, end, closes string
+		// left: the same end below the block is left out as well, because
+		// the script does not follow the block wholly.
+		left bool
+	}{
 		// The first is what was found: in a block of four backticks, a line
 		// of three does not end the block, and two of them are a pair alone.
-		"four backticks around three":   {"````\n", forged + "```\n" + command + "```\n```\n````\n", "````\n"},
-		"three backticks, opened again": {"```\n", forged + "~~~\n" + command + "~~~\n```\n```\n```\n", "```\n"},
-		"tildes around backticks":       {"~~~~\n", forged + "```\n" + command + "```\n~~~\n~~~~\n", "~~~~\n"},
-		"five tildes around four":       {"~~~~~\n", forged + "~~~~\n" + command + "~~~~\n~~~~~\n", "~~~~~\n"},
-		"details":                       {"<details>\n", forged + "```\n" + command + "```\n</details>\n", "</details>\n"},
-		"a comment of HTML":             {"<!--\n", forged + "```\n" + command + "```\n-->\n", "-->\n"},
-		"a block in details":            {"<details>\n\n```\n", forged + "~~~\n" + command + "~~~\n```\n</details>\n", "```\n</details>\n"},
+		"four backticks around three":   {"````\n", forged + "```\n" + command + "```\n```\n````\n", "````\n", false},
+		"three backticks, opened again": {"```\n", forged + "~~~\n" + command + "~~~\n```\n```\n```\n", "```\n", false},
+		"tildes around backticks":       {"~~~~\n", forged + "```\n" + command + "```\n~~~\n~~~~\n", "~~~~\n", false},
+		"five tildes around four":       {"~~~~~\n", forged + "~~~~\n" + command + "~~~~\n~~~~~\n", "~~~~~\n", false},
+		"details":                       {"<details>\n\n", forged + "```\n" + command + "```\n</details>\n", "</details>\n", false},
+		"details with text below":       {"<details>\n", forged + "```\n" + command + "```\n</details>\n", "</details>\n", true},
+		"a comment of HTML":             {"<!--\n", forged + "```\n" + command + "```\n-->\n", "-->\n", true},
+		"a block in details":            {"<details>\n\n```\n", forged + "~~~\n" + command + "~~~\n```\n</details>\n", "```\n</details>\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body := cutBelowTheLine(t, "### tfbraid plan: error\n\n"+c.opens+lines+c.end, "-->\n", "~~~~~\n", "````\n")
@@ -533,23 +590,123 @@ func TestCommentKeepsNoEndThatWasInsideABlock(t *testing.T) {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 300)])
 			}
 		})
-		// The same end outside of a block is an end as tfbraid writes it.
+		// The same end outside of a block, below an empty line, is an end
+		// as tfbraid writes it.
 		t.Run(name+", closed before the end", func(t *testing.T) {
 			end := forged + "```\n" + command + "```\n"
-			body := cutBelowTheLine(t, "### tfbraid plan: error\n\n"+c.opens+lines+c.closes+end, "-->\n", "~~~~~\n", "````\n")
-			if want := "x\n" + c.closes + endFollows + "\n" + end; !strings.HasSuffix(body, want) {
+			body := cutBelowTheLine(t, "### tfbraid plan: error\n\n"+c.opens+lines+c.closes+"\n"+end, "-->\n", "~~~~~\n", "````\n")
+			want := "x\n" + c.closes + endFollows + "\n" + end
+			if c.left {
+				want = "x\n" + c.closes + endLeftOut
+			}
+			if !strings.HasSuffix(body, want) {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 300)])
 			}
 		})
 	}
 }
 
+// The end is kept only below lines that the script follows wholly. Markdown
+// and HTML have many things that go on over several lines and hide what is in
+// them, or show it as code, and the script names none of them: a line that
+// could begin one is enough. Each of these has the line that names a
+// transaction hidden, or shown as code, in the whole text, and at the top
+// once the middle is cut. So has a </details> that is no tag and closes
+// nothing, where the script would count it.
+func TestCommentKeepsNoEndBelowWhatItDoesNotFollow(t *testing.T) {
+	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
+	forged := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("f", 64) + "`\n"
+	for name, c := range map[string]struct{ opens, closes string }{
+		"an attribute over lines":             {"<img alt=\"\n", "\">\n"},
+		"an attribute behind text":            {"x <img alt=\"\n", "\">\n"},
+		"the title of a tag":                  {"<a title=\"\n", "\"></a>\n"},
+		"the title of a link":                 {"[x](http://example.invalid \"\n", "\")\n"},
+		"a title in single quotes":            {"[x](http://example.invalid '\n", "')\n"},
+		"a title in round brackets":           {"[x](http://example.invalid (\n", "))\n"},
+		"a title behind a quote that is none": {"[x](http://example.invalid \"\\\"\n", "\")\n"},
+		"a link that the text names":          {"[x]: http://example.invalid '\n", "'\n"},
+		"the text of an image":                {"![\n", "](http://example.invalid/x.png)\n"},
+		"the text of a link":                  {"[\n", "](http://example.invalid)\n"},
+		"text in backticks over lines":        {"x ``\n", "``\n"},
+		"backticks in the middle of lines":    {"x `` y\n", "z `` w\n"},
+		"pre behind text":                     {"x <pre>\n", "</pre>\n"},
+		"a tag that is not known":             {"<x-y>\n", "</x-y>\n"},
+		"a formula":                           {"$$\n", "$$\n"},
+		"a tab before a block of code":        {"- a\n\n\t~~~\n", "\t~~~\n"},
+		// A carriage return ends a line for the program that shows the text:
+		// the mark behind it closes the block, or opens one. The marks below
+		// the line are a pair for a script that reads whole lines only.
+		"a carriage return before the end of a block": {"```\nx\r```\n```\n", "```\n```\n"},
+		"a carriage return before a block":            {"x\r~~~\n", "~~~\n~~~\n"},
+		"a form feed in a block":                      {"```\nx\f```\n```\n", "```\n"},
+		// A title that begins behind an address with a quote in it, and has
+		// the bracket that the line lacks.
+		"a title behind a quote in the address": {"[x](http://example.invalid/'a ')\n", "')\n"},
+		"a title behind a quote and a bracket":  {"\") [x](http://example.invalid \"\n", "\")\n"},
+		// In a table the bars part a line before anything else is read, and
+		// backticks with a bar between them are in two cells: the tag is one.
+		"a tag between backticks of two cells": {"| a | b | c |\n|---|---|---|\n| x `a | <pre> | b` |\n", ""},
+		// A backtick in the address of a link is none.
+		"a tag behind a backtick in an address": {"[x](http://example.invalid/`a) <pre> `\n", "</pre>\n"},
+		// A block of code in a list item ends where the item ends, at a
+		// line that is not indented. The next mark opens a block then, where
+		// a script that had followed the first one would see it closed.
+		"a block of code that ends with its list item":    {"- ~~~\nx\n~~~\n", "~~~\n~~~\n"},
+		"a block below a list item that ends with it":     {"- a\n\n  ~~~\nx\n~~~\n", "~~~\n~~~\n"},
+		"a block in a block quote that ends with it":      {"> ~~~\nx\n~~~\n", "~~~\n~~~\n"},
+		"a block below a numbered item that ends with it": {"1. a\n\n   ~~~\nx\n~~~\n", "~~~\n~~~\n"},
+		// A backslash takes the meaning from a backtick, and the backticks
+		// of the line are other pairs then: one row is left open, where a
+		// script that counted them all would see them closed.
+		"backticks behind a backslash": {"\\``` a `` b ```\n", "x ``` c `` d \\```\n"},
+		// The text of an image is not shown. Its brackets are a pair on
+		// each line for a script that only counts them.
+		"the text of an image, with brackets that pair": {"a ] b ![\n", "c ](http://example.invalid/x.png) [ d\n"},
+		// A mark of a block that is indented by four does not end it.
+		"a block that an indented mark does not end": {"```\n    ```\n", "```\n```\n"},
+		// A comment that ends in its line, with a tag behind it: the line
+		// is HTML as it is.
+		"a tag behind a comment in its line": {"<!-- x --> <pre> <!-- y -->\n", "</pre>\n"},
+		// A </details> that closes nothing where it stands.
+		"details closed in an attribute":               {"<details>\n\n<img alt=\"</details>\">\n\n", "\n</details>\n"},
+		"details closed in the title of a tag":         {"<details>\n\n<span title='</details>'>x</span>\n\n", "\n</details>\n"},
+		"details closed in the title of a link":        {"<details>\n\n[x](http://example.invalid \"</details>\")\n\n", "\n</details>\n"},
+		"details closed in a link that the text names": {"<details>\n\n[x]: http://example.invalid \"</details>\"\n\n", "\n</details>\n"},
+		"details closed behind a backslash":            {"<details>\n\n\\</details>\n\n", "\n</details>\n"},
+		"details closed by a longer name":              {"<details>\n\n</detailsx>\n\n", "\n</details>\n"},
+		"details closed by a tag without an end":       {"<details>\n\n</details x\n\n", "\n</details>\n"},
+		"details closed in a block below a tab":        {"<details>\n\n- a\n\n\t~~~\n  </details>\n\t~~~\n\n", "\n</details>\n"},
+		"details closed in a comment":                  {"<details>\n\n<!-- </details> -->\n\n", "\n</details>\n"},
+		"details closed twice in a line":               {"<details>\n\n</details></details>\n<details>\n\n", "\n</details>\n"},
+		"details closed with nothing open":             {"</details>\n\n<details>\n\n", "\n</details>\n"},
+		"details closed in backticks over lines":       {"<details>\n\nx ``\n</details>\n`` y\n\n", "\n</details>\n"},
+	} {
+		for where, whole := range map[string]string{
+			"below the cut":  "### tfbraid plan: ok\n\n" + lines + c.opens + forged + c.closes + "\nbelow\n",
+			"around the cut": "### tfbraid plan: ok\n\n" + c.opens + lines + forged + c.closes + "\nbelow\n",
+		} {
+			t.Run(name+", "+where, func(t *testing.T) {
+				t.Parallel()
+				body := cutBelowTheLine(t, whole, "-->\n", "~~~\n")
+				if _, below, _ := strings.Cut(body, "(The report is cut here"); !strings.HasSuffix(body, endLeftOut) || strings.Contains(below, "ffff") {
+					t.Errorf("the comment ends in %q", body[max(0, len(body)-900):])
+				}
+			})
+		}
+	}
+}
+
 // The reports that tfbraid writes have nothing that the script cannot follow,
 // and leave nothing open: a comment of tfbraid that is cut keeps its end. Each
 // report is written by the code that writes it, for the examples of the
-// specification and for a run that failed with an error of many marks. Lines
-// follow it here, so that the cut is behind all of the report, and then an
-// end: the end follows, with nothing to close before the note.
+// specification, for a run that failed with an error of many marks, and for
+// addresses and names with marks of Markdown and HTML in them. Lines follow
+// it here, so that the cut is behind all of the report, and then an end: the
+// end follows, with nothing to close before the note.
+//
+// This is said of these reports, and not of every one: what a finding says
+// is worded by tfbraid, and a message with a mark that the script does not
+// follow outside of backticks would lose the end, which is the safe side.
 func TestCommentOfTfbraidIsFollowedToItsEnd(t *testing.T) {
 	examples, err := filepath.Glob(filepath.Join("..", "docs", "spec", "examples", "*.json"))
 	if err != nil || len(examples) < 5 {
@@ -559,6 +716,27 @@ func TestCommentOfTfbraidIsFollowedToItsEnd(t *testing.T) {
 		"a plan with many addresses": longPlan(50, "aws_s3_bucket.logs[\"tenant-%04d\"]"),
 		"a run that failed": report.Failed("plan", time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC),
 			errors.New("bad ``` thing\n````\n~~~\n<details>\n<!--\n<pre>\n- ```\n@someone ![x](http://example.invalid/x.png)")).Markdown(),
+	}
+	// The key of an instance is any text, and so is the name of a pull
+	// request. tfbraid writes each in backticks that the same line closes, with
+	// no backtick and no bar of its own: whatever else it has is text there,
+	// a tag as well, and the script follows the line.
+	for name, key := range map[string]string{
+		"a tag": "<b>bold</b>", "bars": "a|b||c", "backticks": "a`b``c```d", "underscores and stars": "_a_ __b__ *c* **d**",
+		"quotes": `"a" 'b' "c`, "brackets": "[a](b) ![c](d) [e]: f [g", "a backslash": `a\b\`, "a formula": "$$a$$ $b",
+		"details": "<details>", "the end of details": "</details>", "a comment": "<!--", "the end of a comment": "-->", "pre": "<pre>",
+		"a line break": "a\n```\nb", "a carriage return": "a\r```\rb", "a tab": "\ta\tb",
+	} {
+		address := "aws_s3_bucket.logs[\"" + strings.ReplaceAll(key, "%", "%%") + "-%04d\"]"
+		markdown := longPlan(20, address)
+		r := report.New("apply", time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC))
+		r.Result = report.Blocked
+		r.Writes = []report.Write{{Address: fmt.Sprintf(address, 0), Action: "update", Origin: "diff", ChangedPaths: []string{key, "tags[\"" + key + "\"]"}, RollbackClass: "reversible"}}
+		r.Transaction = &report.Transaction{ID: planTx, Kind: "change", Status: "PLANNED", PRRef: key, PlanDigest: approvedDigest}
+		r.Findings = []report.Finding{{Code: "RESOURCE_BUSY", Blocking: true, Message: "Another transaction holds these resources.", Addresses: []string{fmt.Sprintf(address, 1)},
+			ConflictsWith: []report.TxRef{{Tx: planTx, Status: "APPLYING", PRRef: key}}}}
+		reports["a key with "+name] = markdown
+		reports["a write, a transaction, and a pull request with "+name] = r.Markdown()
 	}
 	for _, file := range examples {
 		name := filepath.Base(file)

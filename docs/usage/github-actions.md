@@ -261,19 +261,34 @@ and that all of it is in the summary of the run, with the link to it where the
 runner names the run, and in the file of the output `comment-file`. Then comes the
 end of the report as tfbraid writes it, from the line with the transaction and the
 plan digest, which has the commit and the command of the apply. A block of code,
-a `<details>`, or a comment of HTML that the cut leaves open is closed first, and
-what closes it counts as the lines do. The end is left out, and the line says so,
-where the action cannot tell that it would be shown outside of a block: where the
-text before the cut has such a mark in a list item, in a block quote, or beside
-text in backticks, and where the end does not stand by itself, as one that begins
-inside a block of code. It is also left out where it is inside a block in the
-whole report: below a block of code, a `<details>`, or a comment of HTML that is
-never closed, or between the marks of one. What was shown as code before the
-cut, or not shown, is never shown as the end of the report after it. And it is
-left out below what the action does not follow at all: a block of HTML such as
-`<pre>`, `<script>`, `<style>`, or `<textarea>`, a list item that is empty, and
-a comment or a block of code right below a line that begins with a tag. A
-report as tfbraid writes it has none of these. The summary of the job is not cut.
+a `<details>`, or a comment of HTML that the cut leaves open is closed first, as
+far as the action can tell, and what closes it counts as the lines do.
+
+The end is kept only where the action follows every line of the report down to
+it, and the end itself, and finds that line outside of every block. Otherwise
+the end is left out, and the line says so. The action follows a block of code
+whose marks begin a line, text in backticks that the same line closes, whatever
+is in it, and four tags, each alone on its line and written exactly so:
+`<details>`, `<summary>…</summary>`, and `</details>`, with an empty line or
+another of them below, and the marker of a comment of tfbraid. Every other line
+is one that it does not follow if it has, outside of such backticks: a `<`
+before a letter, `/`, `!`, or `?`; backticks that the line does not close; a
+backslash; a `$`; a `[` without its `]`, or `]:`; a link that is not
+`[text](address)` with an address without spaces, quotes, brackets, and
+backticks; a bar inside backticks; a tab at its beginning; a carriage return or
+another control character; or a block of code that is indented below a list
+item or a block quote, or on the line of one. Any of these can be the beginning
+of something that goes on over several lines and hides the lines in it, or shows
+them as code, and the action names none of them. So a comment of HTML that is
+not the marker, a `<pre>`, a `<details open>`, and a link with its title on the
+next line all leave the end out, and so do text right below `<details>` and a
+`</details>` where none is open. A list item, empty or not, does not by itself.
+The reports that the tests cut keep their end: the examples of the
+specification, a plan with many addresses, and reports whose addresses and
+names have tags, backticks, bars, quotes, brackets, and backslashes in them,
+which tfbraid writes in backticks. A report with a message that has one of the
+marks above outside of backticks would lose its end, with the note. The summary
+of the job is not cut.
 
 It replaces only a comment that its own token wrote (`comment-author`). The
 marker that a comment of tfbraid begins with is no secret, and a comment of

@@ -170,20 +170,21 @@ most_end=8192
 #
 # A block of code that the cut leaves open is closed before the note, and so
 # are a <details> and a comment of HTML, or the note would be a part of them.
-# This is told for text as tfbraid writes it: marks at the beginning of a line.
-# Where a mark is inside a list item or a block quote, indented after one, or
-# beside text in backticks, Markdown decides by more than this script follows,
-# and nobody can tell here what is open at the cut. So it is for a block of
-# HTML whose end is not an empty line (<pre>, <script>, <style>, <textarea>,
-# <?, <! and a letter, <![CDATA[), and for a block of code or a comment that
-# begins in a block of HTML, below a line that begins with a tag. A report of
-# tfbraid has none of these. Then the end is left out,
-# and the note says so: it could be shown as code, or not at all. So it is
-# where the end does not stand by itself, as one that begins inside a block
-# of code and has the mark that closes it, and where the end is inside a
-# block in the whole text: what was shown as code, or not shown, before the
-# cut is never shown as text of the report after it. The beginning stays, with
-# the line that an approver copies.
+# This is told as far as it can be: for marks at the beginning of a line.
+#
+# The end is kept only where every line of the text down to it, and the end
+# itself, is of a kind that this script follows wholly (plain, below), and the
+# end is outside of every block there. Otherwise it is left out, and the note
+# says so. The rule is this way around because Markdown and HTML have more
+# that goes on over several lines, and hides them or shows them as code, than
+# a list of them could hold: an attribute, a title, text in backticks, a
+# block of HTML, a formula. A line that was hidden in the whole text, or shown
+# as code, must not be shown as the end of the report after the cut, with a
+# digest and a command to copy. So the script does not ask what a line it
+# does not follow begins. A report as the tests have tfbraid write it has
+# only lines that are followed, and keeps its end; one with a mark outside of
+# backticks that is not followed loses the end, with the note. The beginning
+# stays in every case, with the line that an approver copies.
 fitted() {
   local where="the summary of the run"
   if matches "${GITHUB_SERVER_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' && matches "${GITHUB_REPOSITORY:-}" '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' &&
@@ -193,14 +194,16 @@ fitted() {
   local note="(The report is cut here: a comment cannot hold all of it. The whole report is in $where and in the file of the output comment-file of the job that ran tfbraid." out lines bytes
   # awk counts bytes where it is told that a character is one (LC_ALL=C).
   out=$(LC_ALL=C NOTE=$note awk -v max="$most_comment" -v most_end="$most_end" '
-    # What is open after the lines that were followed: fence, the mark of a
-    # block of code; comment, a comment of HTML; details, how many. unsure says
-    # that the text has something that this program cannot tell, lists that
-    # it has a list item or a block quote, and html that the lines since the
-    # last empty one have a line that begins with a tag: Markdown takes these
-    # lines as they are, marks of a block of code and of a comment as well.
+    # What the cut closes before its note: what is open after the lines that
+    # were kept, as far as it can be told. fence is the mark of a block of
+    # code; comment, a comment of HTML; details, how many. unsure says that a
+    # line had something that this program cannot tell, of which nothing is
+    # counted; lists that the text has a list item or a block quote; and html
+    # that the lines since the last empty one have a line that begins with a
+    # tag: Markdown takes these lines as they are, marks of a block of code
+    # and of a comment as well. Whether the end is kept is not decided by
+    # this, but by plain, below.
     function fresh() { fence = ""; comment = 0; details = 0; unsure = 0; lists = 0; html = 0 }
-    function closed() { return fence == "" && !comment && !details && !unsure }
     # closing: how much it takes to close what is open, counted as lines are.
     function closing() { return (fence != "" ? length(fence) + 2 : 0) + (comment ? 5 : 0) + details * 12 }
     # tagged TEXT: whether it has one of the marks of HTML that are followed.
@@ -270,33 +273,128 @@ fitted() {
       if (marked || indent >= 4 || index(t, "`") || (inside && index(low, "<!--"))) { unsure = 1; return }
       tags(t, 1)
     }
+    # What follows decides whether the end is kept, and is the other way
+    # around: plain says whether a line is of a kind that this program follows
+    # wholly, and the end is kept only below lines that all are. Anything else
+    # can be something that goes on over several lines, in which the end
+    # would be hidden or shown as code: an attribute or a title in quotes, a
+    # text in backticks, a tag that is none. So nothing is looked for by name.
+    #
+    # The state: what is open in sfence and sdetails, stag where the line
+    # before was a tag of the list below, and slists once the text has a list
+    # item or a block quote.
+    function begin() { sfence = ""; sdetails = 0; stag = 0; slists = 0 }
+    # words TEXT: whether the text, of one line, has nothing that can go on
+    # in another line or be a tag. Text in backticks that the same line closes
+    # is as it is, whatever it has, but for a bar: in a table the bars part
+    # the line first, and the backticks are in two cells then. Outside of it
+    # there is no backslash, which takes the meaning from the mark behind it;
+    # no < before a letter, /, !, or ?; no $, which begins a formula; no [
+    # without its ] and no ]:, which names a link for the whole text; and no
+    # link but of the form [text](address), with an address that has no
+    # space, quote, bracket, or backtick: a title can go on, and backticks
+    # in an address are none.
+    function words(s,    i, j, k, n, ch, run, found, depth) {
+      n = length(s)
+      depth = 0
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ch == "`") {
+          run = 0
+          while (substr(s, i + run, 1) == "`") run++
+          # It ends at the next row of as many backticks.
+          found = 0
+          for (j = i + run; j <= n; j += k) {
+            k = 0
+            while (substr(s, j + k, 1) == "`") k++
+            if (k == run) { found = 1; break }
+            if (k == 0) k = 1
+          }
+          if (!found || index(substr(s, i, j - i), "|")) return 0
+          i = j + run - 1
+        }
+        else if (ch == "\\" || ch == "$") return 0
+        else if (ch == "<" && substr(s, i + 1, 1) ~ /[[:alpha:]\/!?]/) return 0
+        else if (ch == "[") depth++
+        else if (ch == "]") {
+          if (--depth < 0 || substr(s, i + 1, 1) == ":") return 0
+          if (substr(s, i + 1, 1) == "(" && substr(s, i + 2) !~ /^[^] \t"\047()<>[`\\]*\)/) return 0
+        }
+      }
+      return depth == 0
+    }
+    # plain LINE: whether the line is of a kind that is followed wholly,
+    # after the lines before it.
+    function plain(s,    t, c, n, indent, marked) {
+      # A character such as a carriage return can end a line for the program
+      # that shows the text, inside a block of code as well.
+      t = s
+      gsub(/\t/, "", t)
+      if (t ~ /[[:cntrl:]]/) return 0
+      t = s
+      for (indent = 0; substr(t, 1, 1) == " "; indent++) t = substr(t, 2)
+      if (sfence != "") {
+        c = substr(t, 1, 1)
+        n = 0
+        if (c == substr(sfence, 1, 1)) while (substr(t, n + 1, 1) == c) n++
+        if (indent < 4 && n >= length(sfence) && substr(t, n + 1) ~ /^[ \t]*$/) sfence = ""
+        return 1
+      }
+      if (t == "") { stag = 0; return 1 }
+      # A tab at the beginning counts as spaces do, as many as its place says.
+      if (substr(t, 1, 1) == "\t") return 0
+      # The tags that are followed, each alone on its line and in this form
+      # only. The comment is the marker that tfbraid and the action begin a
+      # comment with, and ends on its line. The others are what a workflow
+      # puts around a long text, and begin a block of HTML that goes on to
+      # the next empty line: Markdown reads no line of it. So the line below
+      # one of them is empty or another of them.
+      if (s ~ /^<!-- tfbraid(:[[:alnum:]_-]+:[[:xdigit:]]+)? -->$/) return 1
+      if (s == "<details>") { sdetails++; stag = 1; return 1 }
+      if (s == "</details>") { stag = 1; return sdetails-- > 0 }
+      if (s ~ /^<summary>[^<>]*<\/summary>$/) { stag = 1; return 1 }
+      if (stag) return 0
+      # A list item or a block quote: what is indented below it can be a
+      # part of it, and a block of code there ends where the item ends.
+      marked = 0
+      while (match(t, /^(>[ \t]*|[-+*]([ \t]+|$)|[[:digit:]]+[.)]([ \t]+|$))/)) { t = substr(t, RLENGTH + 1); marked = 1 }
+      if (marked) slists = 1
+      c = substr(t, 1, 1)
+      n = 0
+      if (c == "`" || c == "~") while (substr(t, n + 1, 1) == c) n++
+      if (n >= 3 && !(c == "`" && index(substr(t, n + 1), "`"))) {
+        if (marked || (indent > 0 && slists)) return 0
+        if (indent < 4) { sfence = substr(t, 1, n); return 1 }
+      }
+      return words(s)
+    }
     { line[NR] = $0; size[NR] = length($0) + 2; total += size[NR] }
     END {
       if (total <= max) { for (i = 1; i <= NR; i++) print line[i]; exit }
       # The end: from the last line that names the transaction, if it is not
-      # long itself, and if it stands by itself: followed from that line, it
-      # leaves nothing open and has nothing that cannot be told. An end that
-      # begins inside a block of code has the mark that closes the block, and
-      # below the note that mark would open one.
-      #
-      # And only if that line is outside of every block in the whole text,
-      # followed from its first line: a line inside a block of code is shown
-      # as code, and anyone can have put it there, with marks behind it that
-      # make it stand by itself. Without the middle it would be shown as the
-      # end of the report, with a digest and a command to copy.
+      # long itself, and only where every line of the text down to that line
+      # is plain, that line is outside of every block, and the end is plain
+      # as well and leaves nothing open. A line inside a block of code is
+      # shown as code, and anyone can have put it there, with marks behind it
+      # that make it stand by itself. Without the middle it would be shown as
+      # the end of the report, with a digest and a command to copy. Where the
+      # text has a line that is not plain, nobody can tell here what the
+      # middle had open.
       from = 0
       for (i = NR; i >= 1; i--) if (line[i] ~ /^Transaction `[^`]*` is `[^`]*`\. Plan digest: `/) { from = i; break }
       end = NR + 1
       kept = 0
       left = 0
       if (from) {
-        fresh()
-        for (i = 1; i < from; i++) follow(line[i])
-        inside = !closed()
-        fresh()
-        for (i = from; i <= NR; i++) { kept += size[i]; follow(line[i]) }
+        begin()
+        sure = 1
+        for (i = 1; i < from && sure; i++) sure = plain(line[i])
+        if (sfence != "" || sdetails || stag) sure = 0
+        begin()
+        for (i = from; i <= NR; i++) { kept += size[i]; if (sure) sure = plain(line[i]) }
+        if (sfence != "" || sdetails) sure = 0
         if (kept > most_end) kept = 0
-        else if (inside || !closed()) { kept = 0; left = 1 }
+        else if (!sure) { kept = 0; left = 1 }
         else end = from
       }
       short = ENVIRON["NOTE"] ")"
@@ -316,9 +414,6 @@ fitted() {
         room -= size[i]
         out[++n] = line[i]
       }
-      # What is open at the cut cannot be told: the note can be inside of it,
-      # and so would the end be.
-      if (unsure && end <= NR) { end = NR + 1; left = 1 }
       note = (end <= NR) ? follows : (left ? without : short)
       if (fence != "") out[++n] = fence
       if (comment) out[++n] = "-->"
