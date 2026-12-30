@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,7 @@ func (a *action) writes(markdown string) {
 // mustFit says what every comment has to be, cut or not: no longer than
 // GitHub takes, however it counts, and made of whole lines of what the script
 // was given, in their order, beside the lines that the cut adds.
-func mustFit(t *testing.T, body, whole string) {
+func mustFit(t *testing.T, body, whole string, closers ...string) {
 	t.Helper()
 	if !utf8.ValidString(body) || utf8.RuneCountInString(body) > mostOfGitHub || len(body)+strings.Count(body, "\n") > mostSent {
 		t.Errorf("a comment of %d bytes, %d characters, and %d lines: GitHub takes %d characters", len(body), utf8.RuneCountInString(body), strings.Count(body, "\n"), mostOfGitHub)
@@ -85,7 +86,7 @@ func mustFit(t *testing.T, body, whole string) {
 			rest = rest[1:]
 		}
 		if len(rest) == 0 {
-			if line != "" && line != "\n" && !strings.HasPrefix(line, "(The report is cut here: ") && line != "```\n" && line != "~~~~\n" && line != "</details>\n" {
+			if line != "" && line != "\n" && !strings.HasPrefix(line, "(The report is cut here: ") && line != "```\n" && line != "~~~~\n" && line != "</details>\n" && !slices.Contains(closers, line) {
 				t.Errorf("a line that the report does not have, or not in this place: %q", line)
 			}
 			rest = strings.SplitAfter(whole, "\n")
@@ -164,6 +165,12 @@ func TestCommentCutsBelowItsOwnWords(t *testing.T) {
 
 // The count is one that is never less than that of GitHub, whatever a
 // character is there: a report in letters of several bytes fits as well.
+//
+// What this shows depends on the awk of the machine. One that counts bytes
+// whatever the locale, as mawk, passes with or without LC_ALL=C on the
+// command, so here the test shows the result and not that the script asked
+// for bytes. An awk that counts characters, as gawk in a UTF-8 locale, would
+// fail it without. What does not depend on awk is the next test.
 func TestCommentIsCountedInBytes(t *testing.T) {
 	whole := longPlan(3000, "aws_s3_bucket.ログ[\"テナント-%04d\"]")
 	if utf8.RuneCountInString(whole) < mostOfGitHub {
@@ -171,6 +178,8 @@ func TestCommentIsCountedInBytes(t *testing.T) {
 	}
 	a := newAction(t, "plan")
 	a.env["INPUT_WORKING_DIRECTORY"] = "."
+	// The locale of a runner, where the machine has it.
+	a.env["LANG"], a.env["LC_ALL"] = "C.UTF-8", "C.UTF-8"
 	a.writes(whole)
 	if out, code := a.run(); code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
@@ -179,6 +188,34 @@ func TestCommentIsCountedInBytes(t *testing.T) {
 	mustFit(t, body, markerOfPlan+whole)
 	if !strings.HasSuffix(body, endOfPlan) || !strings.Contains(body, "- `aws_s3_bucket.ログ[\"テナント-0000\"]`\n") {
 		t.Errorf("the comment ends in %q", body[max(0, len(body)-300):])
+	}
+}
+
+// What goes out is counted once more, in bytes, by another program than awk.
+// So an awk that counts in another way, here one that cuts nothing at all,
+// cannot have the script send more than a comment holds: the marker and the
+// note are sent then. This holds whatever awk the machine has.
+func TestCommentIsCountedWithoutAwkAsWell(t *testing.T) {
+	for name, whole := range map[string]string{
+		"lines":                    "### tfbraid plan: ok\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 1000) + endOfPlan,
+		"letters of several bytes": longPlan(3000, "aws_s3_bucket.ログ[\"テナント-%04d\"]"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, "plan")
+			a.env["INPUT_WORKING_DIRECTORY"] = "."
+			a.writes(whole)
+			if err := os.WriteFile(filepath.Join(a.fake, "bin", "awk"), []byte("#!/usr/bin/env bash\nexec cat\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if out, code := a.run(); code != 0 {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			body := a.read("body")
+			mustFit(t, body, markerOfPlan+whole)
+			if body != markerOfPlan+"\n"+cutNote("")+")\n" {
+				t.Errorf("a comment of %d bytes that ends in %q", len(body), body[max(0, len(body)-300):])
+			}
+		})
 	}
 }
 
@@ -264,6 +301,110 @@ func TestCommentThatFitsIsNotChanged(t *testing.T) {
 			mustFit(t, body, markerOfPlan+c.whole)
 			if cut := body != markerOfPlan+c.whole; cut != c.cut || cut != strings.Contains(body, "The report is cut here") {
 				t.Errorf("cut: %t, want %t; a comment of %d bytes for a text of %d", cut, c.cut, len(body), len(c.whole))
+			}
+		})
+	}
+}
+
+// cutBelowTheLine has command comment post the text below the words of the
+// workflow, and says what holds for every cut: the words of the workflow are
+// whole, with the line that an approver copies, once. It returns the comment.
+func cutBelowTheLine(t *testing.T, whole string, closers ...string) string {
+	t.Helper()
+	a := newComment(t, planReport(approvedCommit), whole)
+	a.env["INPUT_APPROVAL_COMMENT"] = "true"
+	if out, code := a.run(); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	body := a.read("body")
+	own, _, found := strings.Cut(body, "\n\n---\n\n")
+	if !found || !strings.HasPrefix(own, markerOfPlan+"**tfbraid plan for commit `"+approvedCommit+"`.**") ||
+		!strings.HasSuffix(own, "\n\n```text\n"+approvalLine+"\n```") || strings.Count(body, "\n"+approvalLine+"\n") != 1 {
+		t.Errorf("the words of the workflow, with the line to copy, are not whole:\n%s", body[:min(len(body), 1500)])
+	}
+	if !strings.Contains(body, "The report is cut here") {
+		t.Errorf("a comment of %d bytes that is not cut: the test needs a longer text", len(body))
+	}
+	mustFit(t, body, own+"\n\n---\n\n"+whole, closers...)
+	return body
+}
+
+// The notes of a cut, each with the empty line before it.
+var (
+	endFollows = "\n" + cutNote("") + " Its end follows.)\n"
+	endLeftOut = "\n" + cutNote("") + " Its end is left out: it cannot be told here that it would be shown outside of a block.)\n"
+)
+
+// What closes a block counts as the lines do: a block of code that begins
+// with a very long mark ends with one as long, and the comment still fits.
+func TestCommentFitsWithALongMarkToClose(t *testing.T) {
+	mark := strings.Repeat("`", 9000) + "\n"
+	long := strings.Repeat(strings.Repeat("x", 1999)+"\n", 60)
+	for name, c := range map[string]struct{ end, note string }{
+		"without an end": {"", "\n" + cutNote("") + ")\n"},
+		"with an end":    {endOfPlan, endFollows + endOfPlan},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+mark+long+c.end, mark)
+			if !strings.HasSuffix(body, "x\n"+mark+c.note) || strings.Count(body, mark) != 2 {
+				t.Errorf("the comment ends in %q", body[max(0, len(body)-700):])
+			}
+			if len(body) < 40000 {
+				t.Errorf("a comment of %d bytes: more of the report fits", len(body))
+			}
+		})
+	}
+}
+
+// The note is outside of what the cut leaves open, also for a comment of
+// HTML and for a </details> that closed nothing. Where the text has marks of
+// which this script cannot tell what they open, in a list item, in a block
+// quote, or beside text in backticks, the end is left out, and the note says
+// so: it could be a part of a block, as the note can be then. The words of the
+// workflow stay in every case.
+func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
+	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
+	for name, c := range map[string]struct{ opens, want string }{
+		"a comment of HTML":                    {"<!--\n", "-->\n" + endFollows + endOfPlan},
+		"a comment that begins behind another": {"<!-- one --><!--\n```\n", "```\n" + endLeftOut},
+		"a comment that was closed":            {"<!--\n```\n<details>\n--> <details>\n", "</details>\n" + endFollows + endOfPlan},
+		"details closed before any was open":   {"</details></details>\n<details>\n<details>\n", "</details>\n</details>\n" + endFollows + endOfPlan},
+		"a comment that begins in a line":      {"text <!--\n", endLeftOut},
+		"a block of code in a list item":       {"- ```\n", endLeftOut},
+		"a block of code in a block quote":     {"> ```\n", endLeftOut},
+		"a block of code below a list item":    {"1. item\n   ```\n", endLeftOut},
+		"a mark beside text in backticks":      {"`<details>` and <details>\n", endLeftOut},
+		"a mark in a list item":                {"- <details>\n", endLeftOut},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+c.opens+lines+endOfPlan, "-->\n")
+			if !strings.HasSuffix(body, "x\n"+c.want) {
+				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], c.want[:min(len(c.want), 300)])
+			}
+		})
+	}
+}
+
+// The end is kept from the last line that names a transaction, and only where
+// it stands by itself. One that begins inside a block of code has the mark
+// that closes the block: below the note, that mark would open a block, with
+// the rest of the comment in it.
+func TestCommentKeepsAnEndThatStandsByItself(t *testing.T) {
+	lines := "### tfbraid plan: ok\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
+	names := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `" + approvedDigest + "`\n"
+	earlier := "\nTransaction `01KD4M2Y1F5G8H0J3K6M9P2R4T` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("0", 64) + "`\n"
+	for name, c := range map[string]struct{ end, want string }{
+		"the last line that names a transaction":   {earlier + endOfPlan, endFollows + endOfPlan},
+		"the line is in a block of code":           {"```\n" + names + "```\n", endLeftOut},
+		"in a block that began before the cut":     {"~~~\n" + lines + names + "~~~\nbelow\n", endLeftOut},
+		"the end leaves a block open":              {endOfPlan + "<details>\n", endLeftOut},
+		"the end has a block of code in a list":    {endOfPlan + "- ```\n", endLeftOut},
+		"a block that the line is in has no close": {"```\n" + names + "below\n", endFollows + "\n" + names + "below\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := cutBelowTheLine(t, lines+c.end)
+			if !strings.HasSuffix(body, "x\n"+c.want) || strings.Contains(body, "01KD4M2Y1F5G8H0J3K6M9P2R4T") {
+				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], c.want[:min(len(c.want), 300)])
 			}
 		})
 	}

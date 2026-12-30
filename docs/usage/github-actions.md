@@ -257,9 +257,14 @@ workflow with the line to copy. Then one line says that the report is cut there,
 and that all of it is in the summary of the run, with the link to it where the
 runner names the run, and in the file of the output `comment-file`. Then comes the
 end of the report as tfbraid writes it, from the line with the transaction and the
-plan digest, which has the commit and the command of the apply. A block of code
-or a `<details>` that the cut leaves open is closed first. The summary of the job
-is not cut.
+plan digest, which has the commit and the command of the apply. A block of code,
+a `<details>`, or a comment of HTML that the cut leaves open is closed first, and
+what closes it counts as the lines do. The end is left out, and the line says so,
+where the action cannot tell that it would be shown outside of a block: where the
+text before the cut has such a mark in a list item, in a block quote, or beside
+text in backticks, and where the end does not stand by itself, as one that begins
+inside a block of code. A report as tfbraid writes it has none of these. The
+summary of the job is not cut.
 
 It replaces only a comment that its own token wrote (`comment-author`). The
 marker that a comment of tfbraid begins with is no secret, and a comment of

@@ -150,52 +150,166 @@ most_end=8192
 # as it is. Otherwise whole lines from the beginning are kept, which have the
 # marker, the result, and what the workflow says itself with the line to copy;
 # then a line says that the report is cut and where all of it is; then comes
-# the end of a report of tfbraid, from the line that names the transaction and
-# the plan digest, which has the command of the apply. The cut is never inside
-# a line. A block of code that it opens is closed before the note, and so is
-# a <details>, or the note would be a part of them.
+# the end of a report of tfbraid, from the last line that names the transaction
+# and the plan digest, which has the command of the apply. The cut is never
+# inside a line, and what comes out is never more than a comment holds: what
+# closes a block counts as well.
+#
+# A block of code that the cut leaves open is closed before the note, and so
+# are a <details> and a comment of HTML, or the note would be a part of them.
+# This is told for text as tfbraid writes it: marks at the beginning of a line.
+# Where a mark is inside a list item or a block quote, indented after one, or
+# beside text in backticks, Markdown decides by more than this script follows,
+# and nobody can tell here what is open at the cut. Then the end is left out,
+# and the note says so: it could be shown as code, or not at all. So it is
+# where the end does not stand by itself, as one that begins inside a block
+# of code and has the mark that closes it. The beginning stays, with the line
+# that an approver copies.
 fitted() {
   local where="the summary of the run"
   if matches "${GITHUB_SERVER_URL:-}" '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' && matches "${GITHUB_REPOSITORY:-}" '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' &&
     matches "${GITHUB_RUN_ID:-}" '^[1-9][0-9]*$'; then
     where="$where, $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID,"
   fi
-  LC_ALL=C NOTE="(The report is cut here: a comment cannot hold all of it. The whole report is in $where and in the file of the output comment-file of the job that ran tfbraid." \
-    awk -v max="$most_comment" -v most_end="$most_end" '
-    # follow LINE: whether a block of code or a <details> is open after it.
-    function follow(s,    t, c, n) {
+  local note="(The report is cut here: a comment cannot hold all of it. The whole report is in $where and in the file of the output comment-file of the job that ran tfbraid." out lines bytes
+  # awk counts bytes where it is told that a character is one (LC_ALL=C).
+  out=$(LC_ALL=C NOTE=$note awk -v max="$most_comment" -v most_end="$most_end" '
+    # What is open after the lines that were followed: fence, the mark of a
+    # block of code; comment, a comment of HTML; details, how many. unsure says
+    # that the text has something that this program cannot tell, and lists
+    # that it has a list item or a block quote.
+    function fresh() { fence = ""; comment = 0; details = 0; unsure = 0; lists = 0 }
+    function closed() { return fence == "" && !comment && !details && !unsure }
+    # closing: how much it takes to close what is open, counted as lines are.
+    function closing() { return (fence != "" ? length(fence) + 2 : 0) + (comment ? 5 : 0) + details * 12 }
+    # tagged TEXT: whether it has one of the marks of HTML that are followed.
+    function tagged(t) { t = tolower(t); return index(t, "<details") || index(t, "</details") || index(t, "<!--") }
+    # tags TEXT FIRST: the marks of HTML in the text, in their order. A
+    # </details> that closes nothing is not counted. FIRST says that the text
+    # is the beginning of a line, where a comment that the line does not close
+    # is a block of HTML, which goes on to its end whatever is in between.
+    function tags(t, first,    a, b, c, at) {
+      t = tolower(t)
+      while (1) {
+        a = index(t, "<details"); b = index(t, "</details"); c = index(t, "<!--")
+        at = 0
+        if (a) at = a
+        if (b && (!at || b < at)) at = b
+        if (c && (!at || c < at)) at = c
+        if (!at) return
+        if (at == c) {
+          t = substr(t, c + 4)
+          if (substr(t, 1, 1) == ">") t = substr(t, 2)
+          else if (substr(t, 1, 2) == "->") t = substr(t, 3)
+          else if (index(t, "-->")) t = substr(t, index(t, "-->") + 3)
+          else { if (first && c == 1) comment = 1; else unsure = 1; return }
+        } else if (at == a) { details++; t = substr(t, a + 8) }
+        else { if (details > 0) details--; t = substr(t, b + 9) }
+        first = 0
+      }
+    }
+    # follow LINE: what is open after it.
+    function follow(s,    t, c, n, indent, marked) {
       t = s
-      for (n = 0; n < 3 && substr(t, 1, 1) == " "; n++) t = substr(t, 2)
+      for (indent = 0; substr(t, 1, 1) == " "; indent++) t = substr(t, 2)
+      if (fence != "") {
+        c = substr(t, 1, 1)
+        n = 0
+        if (c == substr(fence, 1, 1)) while (substr(t, n + 1, 1) == c) n++
+        if (indent < 4 && n >= length(fence) && substr(t, n + 1) ~ /^[ \t\r]*$/) fence = ""
+        return
+      }
+      if (comment) {
+        n = index(s, "-->")
+        if (n) { comment = 0; tags(substr(s, n + 3), 0) }
+        return
+      }
+      if (substr(t, 1, 1) == "\t") indent = 4
+      marked = 0
+      while (match(t, /^(>[ \t]*|[-+*][ \t]+|[[:digit:]]+[.)][ \t]+)/)) { t = substr(t, RLENGTH + 1); marked = 1 }
+      if (marked) lists = 1
       c = substr(t, 1, 1)
       n = 0
       if (c == "`" || c == "~") while (substr(t, n + 1, 1) == c) n++
-      if (fence != "") {
-        if (c == substr(fence, 1, 1) && n >= length(fence) && substr(t, n + 1) ~ /^[ \t\r]*$/) fence = ""
+      # A line of backticks with one more behind them is text, not a block.
+      if (n >= 3 && !(c == "`" && index(substr(t, n + 1), "`"))) {
+        if (marked || (indent > 0 && lists)) unsure = 1
+        else if (indent < 4) fence = substr(t, 1, n)
         return
       }
-      if (n >= 3) { fence = substr(t, 1, n); return }
-      details += gsub(/<details/, "", t) - gsub(/<\/details>/, "", t)
+      if (!tagged(t)) return
+      if (marked || indent >= 4 || index(t, "`")) { unsure = 1; return }
+      tags(t, 1)
     }
     { line[NR] = $0; size[NR] = length($0) + 2; total += size[NR] }
     END {
       if (total <= max) { for (i = 1; i <= NR; i++) print line[i]; exit }
+      # The end: from the last line that names the transaction, if it is not
+      # long itself, and if it stands by itself: followed from that line, it
+      # leaves nothing open and has nothing that cannot be told. An end that
+      # begins inside a block of code has the mark that closes the block, and
+      # below the note that mark would open one.
+      from = 0
+      for (i = NR; i >= 1; i--) if (line[i] ~ /^Transaction `[^`]*` is `[^`]*`\. Plan digest: `/) { from = i; break }
       end = NR + 1
-      for (i = NR; i >= 1; i--) if (line[i] ~ /^Transaction `[^`]*` is `[^`]*`\. Plan digest: `/) { end = i; break }
       kept = 0
-      for (i = end; i <= NR; i++) kept += size[i]
-      if (kept > most_end) { end = NR + 1; kept = 0 }
-      note = ENVIRON["NOTE"]
-      if (end <= NR) note = note " Its end follows.)"; else note = note ")"
-      # The note, the lines around it, and what closes a block.
-      room = max - kept - length(note) - 1024
-      for (i = 1; i < end && size[i] <= room; i++) { room -= size[i]; print line[i]; follow(line[i]) }
-      if (fence != "") print fence
-      for (i = 0; i < details && i < 40; i++) print "</details>"
-      print ""
-      print note
-      if (end <= NR) print ""
-      for (i = end; i <= NR; i++) print line[i]
-    }'
+      left = 0
+      if (from) {
+        fresh()
+        for (i = from; i <= NR; i++) { kept += size[i]; follow(line[i]) }
+        if (kept > most_end) kept = 0
+        else if (!closed()) { kept = 0; left = 1 }
+        else end = from
+      }
+      short = ENVIRON["NOTE"] ")"
+      follows = ENVIRON["NOTE"] " Its end follows.)"
+      without = ENVIRON["NOTE"] " Its end is left out: it cannot be told here that it would be shown outside of a block.)"
+      # The longest note, and the empty lines around it.
+      room = max - kept - length(without) - 8
+      fresh()
+      n = 0
+      for (i = 1; i < end; i++) {
+        was_fence = fence; was_comment = comment; was_details = details; was_unsure = unsure; was_lists = lists
+        follow(line[i])
+        if (size[i] + closing() > room) {
+          fence = was_fence; comment = was_comment; details = was_details; unsure = was_unsure; lists = was_lists
+          break
+        }
+        room -= size[i]
+        out[++n] = line[i]
+      }
+      # What is open at the cut cannot be told: the note can be inside of it,
+      # and so would the end be.
+      if (unsure && end <= NR) { end = NR + 1; left = 1 }
+      note = (end <= NR) ? follows : (left ? without : short)
+      if (fence != "") out[++n] = fence
+      if (comment) out[++n] = "-->"
+      for (i = 0; i < details; i++) out[++n] = "</details>"
+      out[++n] = ""
+      out[++n] = note
+      if (end <= NR) out[++n] = ""
+      for (i = end; i <= NR; i++) out[++n] = line[i]
+      # Counted once more, as a whole: nothing goes out that is too long.
+      total = 0
+      for (i = 1; i <= n; i++) total += length(out[i]) + 2
+      if (total > max) {
+        n = 0
+        if (size[1] + length(short) + 4 <= max) out[++n] = line[1]
+        out[++n] = ""
+        out[++n] = short
+      }
+      for (i = 1; i <= n; i++) print out[i]
+    }') || return 1
+  # Counted once more, by another program: what goes out does not depend on
+  # how the awk of the machine counts. Where it is too much, the first line
+  # stays, which is the marker of the comment, with the note.
+  if read -r lines bytes _ < <(printf '%s\n' "$out" | LC_ALL=C wc -lc) && matches "$lines$bytes" '^[0-9]+$' && [ "$((lines + bytes))" -le "$most_comment" ]; then
+    printf '%s\n' "$out"
+  else
+    out=${out%%$'\n'*}
+    [ "$(LC_ALL=C printf '%s' "$out" | LC_ALL=C wc -c)" -le 1024 ] 2>/dev/null || out=""
+    printf '%s\n\n%s)\n' "$out" "$note"
+  fi
 }
 
 # post_comment NUMBER ABOUT DIRECTORY AUTHOR new|old: standard input as the
