@@ -214,7 +214,7 @@ fitted() {
 # It fails where the comment was not written, with the reason in not_posted, in
 # words of this script. The caller says whether that fails the step.
 post_comment() {
-  local number=$1 dir=$3 author=$4 key marker comments id text body how code=0
+  local number=$1 dir=$3 author=$4 key marker comments listed id text body how code=0
   not_posted=""
   text=$(cat)
   key=$(printf '%s' "$dir" | sha256 | cut -c1-12) || key=""
@@ -224,11 +224,16 @@ post_comment() {
   fi
   marker="<!-- tfbraid:$2:$key -->"
   comments="repos/$GITHUB_REPOSITORY/issues/$number/comments"
-  # jq gets the author and the marker as values, not as text of its program.
-  id=$(limit=$all_pages ask "$comments?per_page=100" --paginate |
-    jq -r --arg author "$author" --arg marker "$marker" '
-      .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' 2>/dev/null |
-    tail -n 1) || id=""
+  # A list that GitHub did not give whole is no list: one that was ended in
+  # the middle of its pages has the pages before, and the comment of this
+  # script can be on a later one. jq gets the author and the marker as values,
+  # not as text of its program.
+  id=""
+  if listed=$(limit=$all_pages ask "$comments?per_page=100" --paginate); then
+    id=$(jq -r --arg author "$author" --arg marker "$marker" '
+      .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' <<<"$listed" 2>/dev/null |
+      tail -n 1) || id=""
+  fi
   # An ID is a number, and becomes a part of a path below.
   matches "$id" '^[0-9]+$' || id=""
   [ -n "$id" ] || [ "$5" = new ] || return 0

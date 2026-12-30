@@ -24,7 +24,9 @@ import (
 //
 // With a file holds, it has started a program that goes on after it and has
 // what gh writes to: gh is ended, and that program is not. With a file leaves,
-// gh answers and ends, and leaves such a program behind.
+// gh answers and ends, and leaves such a program behind. With a file
+// answers-first, it answers and then hangs, as a list does that has given
+// some of its pages.
 const hangingGh = `#!/usr/bin/env bash
 while IFS= read -r part; do
   case "$*" in *"$part"*)
@@ -35,6 +37,7 @@ while IFS= read -r part; do
       exec "$FAKE/bin/gh-answers" "$@"
     fi
     echo "$$" >>"$FAKE/hung-pids"
+    if [ -e "$FAKE/answers-first" ]; then "$FAKE/bin/gh-answers" "$@"; fi
     if [ -e "$FAKE/holds" ]; then
       sleep 600 &
       echo "$!" >>"$FAKE/left-pids"
@@ -312,6 +315,24 @@ func commentEndsWhereGitHubHangs(t *testing.T, holds bool) {
 		out, code := a.mustEndSoon(a.run)
 		if code != 0 || !strings.Contains(a.read("gh"), "-X POST repos/o/r/issues/7/comments") || !strings.HasPrefix(a.read("body"), markerOfPlan) {
 			t.Errorf("exit %d, calls %s\n%s", code, a.read("gh"), out)
+		}
+		left()
+	})
+	// The list was ended after pages of it came: it is no list, as where
+	// nothing came. The comment that it names is not taken for the last one of
+	// this script, which can be on a page that did not come.
+	t.Run("in the middle of the list"+how, func(t *testing.T) {
+		t.Parallel()
+		a := newComment(t, planReport(approvedCommit), planComment)
+		a.comments([3]string{"4711", bot, markerOfPlan + "of an earlier run"})
+		a.hangsAt("--paginate")
+		if err := os.WriteFile(filepath.Join(a.fake, "answers-first"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		left := held(a)
+		out, code := a.mustEndSoon(a.run)
+		if calls := a.read("gh"); code != 0 || !strings.Contains(calls, "-X POST repos/o/r/issues/7/comments") || strings.Contains(calls, "-X PATCH") || !strings.HasPrefix(a.read("body"), markerOfPlan) {
+			t.Errorf("exit %d, calls %s\n%s", code, calls, out)
 		}
 		left()
 	})
