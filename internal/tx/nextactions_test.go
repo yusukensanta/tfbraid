@@ -3,11 +3,13 @@ package tx
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -117,18 +119,28 @@ var madeElsewhere = map[string]string{
 // variable whose next actions the same function sets; and a function that
 // sets blocking on a finding afterwards sets its next actions too, or made
 // it with some. And each action that is written out is one of the schema.
+// Next actions that are written as nil or as an empty list are none.
+//
+// Every declaration of a file is read: a function with what it declares
+// inside, and a variable of the package, with a finding or a function that
+// it is set to. A literal that no function holds, as in a variable of the
+// package, has its next actions in itself.
+//
+// And a literal of an UNSUPPORTED finding has ask_human and nothing else: a
+// person changes the repository, the job, or a setting, and no program goes
+// on from it. No finding is made UNSUPPORTED afterwards, where this could not
+// see what its next actions are.
 //
 // This reads the source, since no one place makes the findings. It does not
 // follow every path: a function that sets the next actions in one branch only
 // passes. The tests of each finding say what its actions are.
 func TestNoBlockingFindingIsMadeWithoutNextActions(t *testing.T) {
-	kinds := actionKinds(t)
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	literals := 0
+	var parsed []*ast.File
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -137,55 +149,207 @@ func TestNoBlockingFindingIsMadeWithoutNextActions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
+		parsed = append(parsed, file)
+	}
+	problems, literals, unsupported := scanFindings(fset, parsed, actionKinds(t))
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+	// The findings are there to be read: if they move or change their form,
+	// this test has to follow and must not pass by finding nothing.
+	if literals < 30 {
+		t.Errorf("only %d literals of blocking findings were found", literals)
+	}
+	if unsupported < 6 {
+		t.Errorf("only %d literals of UNSUPPORTED findings were found", unsupported)
+	}
+	if got := askHuman(); !reflect.DeepEqual(got, []report.Action{{Action: "ask_human"}}) {
+		t.Errorf("askHuman() = %+v", got)
+	}
+}
+
+// The scan finds what it is for. Each of these was a way past it: a finding
+// in a variable of the package, one in a function that such a variable is
+// set to, next actions that are written as nil or as an empty list, and an
+// UNSUPPORTED finding with another action than ask_human.
+func TestTheScanOfFindingsCatches(t *testing.T) {
+	kinds := actionKinds(t)
+	for name, tt := range map[string]struct{ source, want string }{
+		"a variable of the package": {
+			`var f = report.Finding{Code: "X", Blocking: true}`, "a finding that blocks is made without next actions in the declaration of f",
+		},
+		"a pointer in a variable of the package": {
+			`var f = &report.Finding{Code: "X", Blocking: true}`, "a finding that blocks is made without next actions in the declaration of f",
+		},
+		"a function in a variable of the package": {
+			`var make = func() report.Finding { return report.Finding{Code: "X", Blocking: true} }`,
+			"a finding that blocks is made without next actions in the declaration of make",
+		},
+		"a function in a variable of the package that sets it later": {
+			`var make = func() report.Finding { f := report.Finding{Code: "X"}; f.Blocking = true; return f }`,
+			"the declaration of make sets f to blocking and never its next actions",
+		},
+		"nil": {
+			`func make() report.Finding { return report.Finding{Code: "X", Blocking: true, NextActions: nil} }`,
+			"a finding that blocks is made without next actions in make",
+		},
+		"an empty list": {
+			`func make() report.Finding { return report.Finding{Code: "X", Blocking: true, NextActions: []report.Action{}} }`,
+			"a finding that blocks is made without next actions in make",
+		},
+		"nil afterwards": {
+			`func make() report.Finding { f := report.Finding{Code: "X", Blocking: true}; f.NextActions = nil; return f }`,
+			"a finding that blocks is made without next actions in make",
+		},
+		"nil in the literal of a variable": {
+			`func make() report.Finding { f := report.Finding{Code: "X", NextActions: nil}; f.Blocking = true; return f }`,
+			"make sets f to blocking and never its next actions",
+		},
+		"UNSUPPORTED with retry": {
+			`func make() report.Finding { return report.Finding{Code: "UNSUPPORTED", Blocking: true, NextActions: []report.Action{{Action: "retry"}}} }`,
+			"an UNSUPPORTED finding has other next actions than ask_human alone in make",
+		},
+		"UNSUPPORTED with a second action": {
+			`func make() report.Finding { return report.Finding{Code: "UNSUPPORTED", Blocking: true, NextActions: []report.Action{{Action: "ask_human"}, {Action: "retry"}}} }`,
+			"an UNSUPPORTED finding has other next actions than ask_human alone in make",
+		},
+		"UNSUPPORTED with a command": {
+			`func make() report.Finding { return report.Finding{Code: "UNSUPPORTED", Blocking: true, NextActions: []report.Action{{Action: "ask_human", Command: []string{"x"}}}} }`,
+			"an UNSUPPORTED finding has other next actions than ask_human alone in make",
+		},
+		"UNSUPPORTED with what a function returns": {
+			`func make() report.Finding { return report.Finding{Code: "UNSUPPORTED", Blocking: true, NextActions: other()} }`,
+			"an UNSUPPORTED finding has other next actions than ask_human alone in make",
+		},
+		"UNSUPPORTED that does not block": {
+			`func make() report.Finding { return report.Finding{Code: "UNSUPPORTED", NextActions: []report.Action{{Action: "retry"}}} }`,
+			"an UNSUPPORTED finding has other next actions than ask_human alone in make",
+		},
+		"UNSUPPORTED afterwards": {
+			`func make(f report.Finding) report.Finding { f.Code = "UNSUPPORTED"; return f }`,
+			"make makes a finding UNSUPPORTED afterwards",
+		},
+		"an action that the schema does not list": {
+			`var a = report.Action{Action: "pray"}`, `the schema does not list the next action "pray"`,
+		},
+		"": {
+			`func both() (report.Finding, error) { f := report.Finding{Code: "X", Blocking: true}; var err error; f.NextActions, err = actions(); return f, err }
+var f = report.Finding{Code: "X", Blocking: true, NextActions: []report.Action{{Action: "retry"}}}
+var g = func() report.Finding { f := report.Finding{Code: "X"}; f.Blocking, f.NextActions = true, askHuman(); return f }
+func make() []report.Finding {
+	f := &report.Finding{Code: "X", Blocking: true}
+	f.NextActions = append(f.NextActions, report.Action{Action: "wait"})
+	note := report.Finding{Code: "X", Blocking: false, NextActions: nil}
+	return []report.Finding{*f, note, {Code: "UNSUPPORTED", Blocking: true, NextActions: askHuman()},
+		{Code: "UNSUPPORTED", Blocking: true, NextActions: []report.Action{{Action: "ask_human"}}}}
+}`, "",
+		},
+	} {
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, "x.go", "package tx\n"+tt.source, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		problems, _, _ := scanFindings(fset, []*ast.File{file}, kinds)
+		if tt.want == "" {
+			if len(problems) != 0 {
+				t.Errorf("what is right: %q", problems)
 			}
-			// The variables whose next actions the function sets, and those
-			// that it makes as a finding with next actions.
+			continue
+		}
+		if len(problems) != 1 || !strings.HasSuffix(problems[0], ": "+tt.want) {
+			t.Errorf("%s: %q", name, problems)
+		}
+	}
+}
+
+// scanFindings reads the declarations of the files and returns what is wrong
+// with the findings that they make, each with its place, and how many
+// literals of blocking findings and of UNSUPPORTED findings it saw.
+func scanFindings(fset *token.FileSet, files []*ast.File, kinds []string) (problems []string, literals, unsupported int) {
+	problem := func(n ast.Node, format string, args ...any) {
+		problems = append(problems, fset.Position(n.Pos()).String()+": "+fmt.Sprintf(format, args...))
+	}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			// What is read, and what it is called: the body of a function,
+			// or all of another declaration, which can hold a finding or a
+			// function literal.
+			var body ast.Node = decl
+			where := "a declaration"
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Body == nil {
+					continue
+				}
+				body, where = d.Body, d.Name.Name
+			case *ast.GenDecl:
+				var names []string
+				for _, spec := range d.Specs {
+					if value, ok := spec.(*ast.ValueSpec); ok {
+						for _, name := range value.Names {
+							names = append(names, name.Name)
+						}
+					}
+				}
+				if len(names) > 0 {
+					where = "the declaration of " + strings.Join(names, ", ")
+				}
+			}
+			// The variables whose next actions the declaration sets, and
+			// those that it makes as a finding with next actions.
 			acted := map[string]bool{}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ast.Inspect(body, func(n ast.Node) bool {
 				assign, ok := n.(*ast.AssignStmt)
 				if !ok {
 					return true
 				}
 				for i, lhs := range assign.Lhs {
-					if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "NextActions" {
+					// One value for each name, or one call for all of them,
+					// which is not written as nothing.
+					var rhs ast.Expr
+					if len(assign.Rhs) == len(assign.Lhs) {
+						rhs = assign.Rhs[i]
+					}
+					if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "NextActions" && (rhs == nil || !noActions(rhs)) {
 						acted[rootName(sel.X)] = true
 					}
-					if i < len(assign.Rhs) {
-						if lit := literalOf(assign.Rhs[i]); lit != nil && keyOf(lit, "NextActions") != nil {
-							acted[rootName(lhs)] = true
-						}
+					if lit := literalOf(rhs); lit != nil && hasActions(lit) {
+						acted[rootName(lhs)] = true
 					}
 				}
 				return true
 			})
 			var stack []ast.Node
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ast.Inspect(body, func(n ast.Node) bool {
 				if n == nil {
 					stack = stack[:len(stack)-1]
 					return true
 				}
 				stack = append(stack, n)
-				at := fset.Position(n.Pos()).String()
 				switch n := n.(type) {
 				case *ast.KeyValueExpr:
 					if key, ok := n.Key.(*ast.Ident); ok && key.Name == "Action" {
 						if value, ok := n.Value.(*ast.BasicLit); ok {
 							if kind, _ := strconv.Unquote(value.Value); !slices.Contains(kinds, kind) {
-								t.Errorf("%s: the schema does not list the next action %q", at, kind)
+								problem(n, "the schema does not list the next action %q", kind)
 							}
 						}
 					}
 				case *ast.CompositeLit:
+					if isText(keyOf(n, "Code"), "UNSUPPORTED") {
+						unsupported++
+						if !onlyAskHuman(keyOf(n, "NextActions")) {
+							problem(n, "an UNSUPPORTED finding has other next actions than ask_human alone in %s", where)
+							return true
+						}
+					}
 					blocking := keyOf(n, "Blocking")
 					if blocking == nil || keyOf(n, "Code") == nil || isFalse(blocking) {
 						return true
 					}
 					literals++
-					if keyOf(n, "NextActions") != nil {
+					if hasActions(n) {
 						return true
 					}
 					// Held by a variable: f := report.Finding{...}, or
@@ -205,16 +369,30 @@ func TestNoBlockingFindingIsMadeWithoutNextActions(t *testing.T) {
 						break
 					}
 					if held == "" || !acted[held] {
-						t.Errorf("%s: a finding that blocks is made without next actions in %s", at, fn.Name.Name)
+						problem(n, "a finding that blocks is made without next actions in %s", where)
 					}
 				case *ast.AssignStmt:
 					for i, lhs := range n.Lhs {
 						sel, ok := lhs.(*ast.SelectorExpr)
-						if !ok || sel.Sel.Name != "Blocking" || i < len(n.Rhs) && isFalse(n.Rhs[i]) {
+						if !ok {
 							continue
 						}
-						if held := rootName(sel.X); !acted[held] && madeElsewhere[fn.Name.Name+" "+held] == "" {
-							t.Errorf("%s: %s sets %s to blocking and never its next actions", at, fn.Name.Name, held)
+						var rhs ast.Expr
+						if len(n.Rhs) == len(n.Lhs) {
+							rhs = n.Rhs[i]
+						}
+						if sel.Sel.Name == "Code" && isText(rhs, "UNSUPPORTED") {
+							problem(n, "%s makes a finding UNSUPPORTED afterwards", where)
+						}
+						if sel.Sel.Name != "Blocking" || rhs != nil && isFalse(rhs) {
+							continue
+						}
+						name := where
+						if fn, ok := decl.(*ast.FuncDecl); ok {
+							name = fn.Name.Name
+						}
+						if held := rootName(sel.X); !acted[held] && madeElsewhere[name+" "+held] == "" {
+							problem(n, "%s sets %s to blocking and never its next actions", where, held)
 						}
 					}
 				}
@@ -222,14 +400,60 @@ func TestNoBlockingFindingIsMadeWithoutNextActions(t *testing.T) {
 			})
 		}
 	}
-	// The findings are there to be read: if they move or change their form,
-	// this test has to follow and must not pass by finding nothing.
-	if literals < 30 {
-		t.Errorf("only %d literals of blocking findings were found", literals)
+	return problems, literals, unsupported
+}
+
+// noActions reports whether an expression is written as no next action: nil,
+// or a list without an element. An expression that is not there is none.
+func noActions(e ast.Expr) bool {
+	switch x := e.(type) {
+	case nil:
+		return true
+	case *ast.Ident:
+		return x.Name == "nil"
+	case *ast.CompositeLit:
+		return len(x.Elts) == 0
+	case *ast.ParenExpr:
+		return noActions(x.X)
 	}
+	return false
+}
+
+// hasActions reports whether the literal of a finding names next actions.
+func hasActions(lit *ast.CompositeLit) bool { return !noActions(keyOf(lit, "NextActions")) }
+
+// onlyAskHuman reports whether next actions are written as ask_human and
+// nothing else: the call of askHuman, or a list of the one action, which has
+// nothing but its name.
+func onlyAskHuman(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.CallExpr:
+		fn, ok := x.Fun.(*ast.Ident)
+		return ok && fn.Name == "askHuman" && len(x.Args) == 0
+	case *ast.CompositeLit:
+		if len(x.Elts) != 1 {
+			return false
+		}
+		action, ok := x.Elts[0].(*ast.CompositeLit)
+		return ok && len(action.Elts) == 1 && isText(keyOf(action, "Action"), "ask_human")
+	}
+	return false
+}
+
+// isText reports whether an expression is the string literal of text.
+func isText(e ast.Expr, text string) bool {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return false
+	}
+	got, err := strconv.Unquote(lit.Value)
+	return err == nil && got == text
 }
 
 func literalOf(e ast.Expr) *ast.CompositeLit {
+	if e == nil {
+		return nil
+	}
 	if u, ok := e.(*ast.UnaryExpr); ok {
 		e = u.X
 	}
