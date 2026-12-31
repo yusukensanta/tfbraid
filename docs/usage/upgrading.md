@@ -6,6 +6,36 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.6.0 or older, if a file with settings of AWS that a job uses has a
+`credential_process`, wherever that file is: while another commit than the base is
+checked out, as in a job for a pull request, the command is no longer compared with the
+base. It is refused if a word of it names a file or a directory of the repository or
+anything else in the checkout (`./ci/creds.sh`, `sh creds.sh`, `go run ./ci/creds`,
+`--config=ci/helper.json`), if it has a sign that a shell reads in its own way (`$VAR`,
+`|`, `;`, `>`, `~`, backticks, and others), or if a word of it is taken for a program
+that takes what it runs from elsewhere: a shell or an interpreter anywhere in the
+command (`sh -c`, `python3 -m`), and a tool that builds or runs a project or a program
+that runs another command as the program or behind a word `--` (`make`, `go run`,
+`env`, `aws-vault exec prod -- terraform output`). A profile, a role, or a session with
+the name of such a tool passes (`aws-vault exec terraform --json`). The same holds
+while the base is checked out and a file that git tracks is changed, staged, or merged
+without a commit. It holds for a file with settings that the backend names
+(`shared_config_files`, `shared_credentials_files`) as well, wherever that file is.
+Before, such a command passed where the files that it named plainly were the
+same in the base. plan, apply, rollback and reconcile answer `blocked` with
+`SETTINGS_IN_REPOSITORY`, the others with an error, and the log names the setting and
+says what was found. What to do: name a program outside of the checkout by its whole
+path, or one that `PATH` has, with plain arguments, and put the rest into that program;
+or get the credentials in a step before tfbraid; or run tfbraid in a checkout of the
+base branch and give plan and apply the change with `-head`. A command such as
+`aws-vault exec prod --json` or `/usr/local/bin/creds --profile x` goes on as before,
+also beside a directory `prod`: an argument that is a name alone is refused only where
+a file of that name is in the root module or in the directory that tfbraid runs in. In a checkout of the
+base whose tracked files are as the base has them, nothing changes. tfbraid also reads a value of these files as the AWS SDK does now:
+a path between quotes, a comment behind ` #` or ` ;`, and a value that goes on in
+indented lines count as the SDK takes them. See
+[Settings in the repository](settings.md#settings-in-the-repository).
+
 Upgrading from v0.6.0 or older, if the settings of AWS of a job name a file of the
 repository: the token of `AWS_WEB_IDENTITY_TOKEN_FILE`,
 `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, or `web_identity_token_file`, the certificates
