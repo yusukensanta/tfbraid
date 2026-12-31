@@ -1944,6 +1944,26 @@ run on `workflow_dispatch`, where `command: approval` refuses one (with
 **Not looked at:** what the lines above leave out; all that "The merge after a comment on
 GitHub" names as not shown; and a real cloud.
 
+## The release v0.6.0
+
+31 December 2026, the tag `v0.6.0` on commit 8c36165, made by the workflow
+`tag` (run 52919586994), after its run without publishing said that everything was
+ready (run 52919525915). Before it, `verify.yml` passed on that commit in all 20
+jobs (run 52915951543). The release run (52919613346) tested the commit once more,
+in every job, and published.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.6.0` print `tfbraid v0.6.0`; the image tags `0.6.0`, `0.6`,
+and `latest` name one image, and `0.5.0` names another; GitHub has an
+attestation for the archive for Linux on amd64 and for the image; the page has the
+version as its title and the text of docs/releases/v0.6.0.md, and it is the latest
+release.
+
+Not checked: what the lines above leave out, and what "The checks before v0.6.0"
+names as not checked. Whether the tag `0.5.0` of the image names the image that it
+named before was not compared: the digest of that day was not kept.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
