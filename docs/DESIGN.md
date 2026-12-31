@@ -4817,7 +4817,8 @@ What `land` does with the transaction that it is given:
      missing and which fetch brings it. A commit that is missing is never
      read as "not merged". A shallow clone can still prove a merge.
 
-     *`-checked`* refuses such a landing (decided on 29 December 2026): the
+     *`-checked`* refuses such a landing (decided on 29 December 2026;
+     [ADR 0015](adr/0015-land-checked.md) has the decision and its price): the
      result is `blocked`, exit code 3, with `NOT_MERGED` as a finding that
      blocks, and nothing changes in the coordinator. It covers each of the
      seven cases alike, for a change and for a rollback, and nothing else:
@@ -4844,7 +4845,8 @@ What `land` does with the transaction that it is given:
      without `-checked`.
 
      *What `-checked` asks beside the merge* (decided on 30 December 2026,
-     after a review found three landings that it let through). The question
+     after a review found three landings that it let through;
+     [ADR 0015](adr/0015-land-checked.md)). The question
      above is whether a commit has the change. It is not whether the commit
      is of the base branch, and git answers it wrongly for a commit that is
      not: the commit of a rollback takes a change out, and merging it into a
@@ -6935,7 +6937,7 @@ while the backend block stays the same. So:
   finds the ones that the apply had. A job gives these commands `-base` and the base
   branch, and then all of it is one commit. A clone without that
   branch is an error that says to fetch it, and no command falls back to what is checked
-  out (decided on 29 December 2026). The workspace of a coordinator that follows from the
+  out (decided on 29 December 2026; [ADR 0014](adr/0014-settings-from-the-base-of-a-pull-request.md)). The workspace of a coordinator that follows from the
   backend is the one thing that is read from the checkout: `TF_WORKSPACE`, else
   `.terraform/environment`, which the engine writes and git does not track. The directory
   is of the job, and a log beside a local state lies in it, too. So every command that
@@ -6943,7 +6945,7 @@ while the backend block stays the same. So:
   is checked out has an entry `.terraform`, as a file, a directory, or a link, before it
   reads the workspace (`config.CheckDataDir`); a plan and an apply refuse such an entry in
   the commits that they stage as well (13.7). A coordinator that is named is used as it
-  is, and nothing is asked (decided on 30 December 2026). Elsewhere such a command compares with what is checked out, and protects in
+  is, and nothing is asked (decided on 30 December 2026; ADR 0014). Elsewhere such a command compares with what is checked out, and protects in
   a checkout of the base only. Each link of the repository on the way to the file has to
   be the same link in the base. And where another commit than the base is checked out, a
   file that the repository tracks and that names a program is refused as the base has
@@ -7629,9 +7631,9 @@ from the base of the pull request, `refs/remotes/origin/` and that name, which i
 the commit that the settings of AWS are compared with (13.10). Without that ref in
 the clone the command ends with an error that says to fetch it. A `-base` that
 names another commit is the base, there as anywhere (decided on 29 December
-2026). `show` reads the policy by which it writes keys (13.5) from the commit
+2026; [ADR 0014](adr/0014-settings-from-the-base-of-a-pull-request.md)). `show` reads the policy by which it writes keys (13.5) from the commit
 that it reads the file from, so there from the base of the pull request, too
-(decided on 30 December 2026). The action fetches that
+(decided on 30 December 2026; ADR 0014). The action fetches that
 branch before every command that it passes no other base to, since the checkout
 of a pull request has no branch of origin by default; the rule stays that of
 tfbraid, and the script only knows that a command without a base in such a job
@@ -7955,7 +7957,8 @@ where they are given, `-actor`, `-base`, and `-skip-outputs` where that input
 is `true`, as a landing with `pr` does; outputs are settled with the
 configuration of the base branch, and no check depends on them. It passes
 `-checked` as well, always and with `tx` only (decided on 29 December 2026,
-after the first form of this landing went on with a note): a landing that
+after the first form of this landing went on with a note;
+[ADR 0015](adr/0015-land-checked.md)): a landing that
 tfbraid cannot check is refused (13.7, "Cannot tell"). The usual clone of
 such a job cannot check a rollback of a merged change, because the revert
 commit was made in the checkout of the job that rolled back and is gone with
