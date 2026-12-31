@@ -17,6 +17,26 @@ on a state you can afford to repair.
 - A binary from the [release page](https://github.com/yusukensanta/tfbraid/releases),
   or the image `ghcr.io/yusukensanta/tfbraid`.
 
+The archives of a release and the image carry a signed record of where they
+were built. This checks that the release workflow of this repository built a
+file at the tag of that version, and the same for the image:
+
+```bash
+gh attestation verify tfbraid_X.Y.Z_linux_amd64.tar.gz --repo yusukensanta/tfbraid \
+  --signer-workflow yusukensanta/tfbraid/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+```bash
+gh attestation verify oci://ghcr.io/yusukensanta/tfbraid:X.Y.Z --repo yusukensanta/tfbraid \
+  --signer-workflow yusukensanta/tfbraid/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+`checksums.txt` of the release has the SHA-256 of each archive, and a record of
+its own. The GitHub Action does this check by itself, with the commit that you
+pinned: see [GitHub Actions](usage/github-actions.md).
+
 The image contains tfbraid and git, and no engine. Add yours:
 
 ```dockerfile

@@ -178,7 +178,7 @@ download without one. A pin is moved in a pull request of its own:
 |---|---|---|
 | A Go module of the code | `go.mod`, with its checksum in `go.sum` | Dependabot proposes it; by hand, `go get module@version` and `go mod tidy` |
 | An action | `owner/repository@<commit> # vX.Y.Z` | Dependabot proposes it; by hand, the commit is the one that `git ls-remote --tags https://github.com/owner/repository` prints for the tag, in the line that ends in `^{}` if there is one |
-| An image: the two of the Dockerfile, the servers that `verify.yml` tests against, and the emulator and the builder of the job `image` of the release | `name:tag@sha256:<digest>`, the digest of the index, which has every platform | Dependabot proposes the two of the Dockerfile, and the others are moved by hand: `docker buildx imagetools inspect name:tag` prints the digest. For the image of Go, see [The version of Go](#the-version-of-go) |
+| An image: the two of the Dockerfile, the servers that `verify.yml` tests against, and the emulator, the builder, and the registry of the job `image` of the release | `name:tag@sha256:<digest>`, the digest of the index, which has every platform | Dependabot proposes the two of the Dockerfile, and the others are moved by hand: `docker buildx imagetools inspect name:tag` prints the digest. For the image of Go, see [The version of Go](#the-version-of-go) |
 | A package of Alpine in the Dockerfile | `name=version-rN` | by hand: `docker run --rm alpine:3.25 sh -c 'apk update -q && apk policy git ca-certificates'` prints the versions that the branch has now |
 | A program of Go that the tests install or run: the emulator of GCS, govulncheck | `path@vX.Y.Z` in the command, and `MODULE` and `SUM` of the step, which the step compares before | by hand, the version in both places, and as `SUM` what `go mod download -json module@version \| jq -r .Sum` prints |
 | The archive of OpenTofu that the release adds to the image to try it, as `docs/usage.md` shows it | its version and its SHA-256 | by hand, in both files: the line of the archive in `tofu_X.Y.Z_SHA256SUMS` of that release of OpenTofu |
@@ -281,10 +281,26 @@ and arm64, their checksums, and notes, and pushes the image
 `ghcr.io/yusukensanta/tfbraid` for amd64 and arm64 with the tag `X.Y.Z`, and
 with `X.Y` and `latest` if no newer version is released
 ([release/image-tags.sh](release/image-tags.sh)). Binaries and image carry a signed record of where they were built,
-which `gh attestation verify` checks.
+which `gh attestation verify` checks: [docs/usage.md](docs/usage.md#install) shows how.
+
+The workflow has these jobs:
+
+| Job | What it does | What it may |
+|---|---|---|
+| `fresh` | stops if the tag has a release already | read |
+| `verify` | all of `verify.yml` on the tagged commit | read |
+| `binaries` | builds the archives and `checksums.txt`, tries the binary, and hands them on as the artifact `binaries` | read |
+| `image` | builds the image for both platforms into an archive, tries it, also with an engine and with a push to a registry of the job, and hands it on as the artifact `image` | read |
+| `publish` | for a tag only: compares the archives with `checksums.txt` and the image with its digest, as the two jobs named them, then signs the records, pushes the image ([release/push-image.sh](release/push-image.sh)), and creates the release last | write the release, the image, and the records |
+
+The jobs that build and test only read. `publish` builds nothing: it publishes
+what the others handed over. The tests in
+[release/publish_test.go](release/publish_test.go) hold this.
 
 On a pull request that changes the release workflow or the Dockerfile, the same
-workflow builds everything and publishes nothing.
+workflow builds everything and publishes nothing: `publish` does not run. Its
+push of the image is tried in `image`, to a registry of that job. Its login, the
+signing, and the release itself run for a tag only.
 
 The image has no engine in it. Which engine and version to use is the user's
 choice, and Terraform's licence does not allow everyone to pass it on.
