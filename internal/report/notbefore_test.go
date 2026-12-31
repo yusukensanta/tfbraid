@@ -105,3 +105,31 @@ func TestNotBeforeIsATime(t *testing.T) {
 		t.Error("a text was taken for a time")
 	}
 }
+
+// A time that RFC 3339 cannot carry is no time of a report: the second after
+// the last one of the year 9999, which a store can have as the end of a
+// lease, would make the whole report fail to encode.
+func TestUntilWithoutAYearOfFourDigits(t *testing.T) {
+	last := time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	for _, in := range []time.Time{last, last.Add(500 * time.Millisecond), last.Add(time.Hour), time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC)} {
+		if got := Until(in); !got.IsZero() {
+			t.Errorf("Until(%v) = %v, want no time", in, got)
+		}
+	}
+	// The second before is the last time that there is.
+	if got, want := Until(last.Add(-time.Second)), last; !got.Equal(want) {
+		t.Errorf("%v, want %v", got, want)
+	}
+	r := blocked()
+	r.Findings[0].NextActions = []Action{{Action: "wait", AfterTx: []string{"01HOLDER"}, NotBefore: Until(last)}}
+	doc, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(doc), "not_before") {
+		t.Errorf("%s", doc)
+	}
+	if err := validate(t, doc); err != nil {
+		t.Error(err)
+	}
+}

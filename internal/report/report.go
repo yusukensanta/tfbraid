@@ -294,8 +294,18 @@ type Action struct {
 // Action.NotBefore for something that holds up to and including t, as a lease
 // does. A report has whole seconds, and the second that t is in would be too
 // early by its fraction.
+//
+// It returns the zero time, which is no time in a report, where that second
+// cannot be written: RFC 3339 has four digits for the year, and a lease that
+// a store has with an end in the last second of the year 9999 would give a
+// time that no report can carry. The action then has no time, as wherever
+// tfbraid knows none.
 func Until(t time.Time) time.Time {
-	return t.UTC().Truncate(time.Second).Add(time.Second)
+	u := t.UTC().Truncate(time.Second).Add(time.Second)
+	if y := u.Year(); y < 0 || y > 9999 {
+		return time.Time{}
+	}
+	return u
 }
 
 // has reports whether the report has a finding with the given code.

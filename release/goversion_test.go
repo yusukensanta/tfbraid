@@ -168,6 +168,69 @@ func TestReleaseComparesItsGoWithGoMod(t *testing.T) {
 	}
 }
 
+// What a release publishes is built without a cache. setup-go restores a
+// build cache unless it is told not to (the input "cache" is true by default,
+// in the action.yml of the commit that the workflows name), and a cache of the
+// repository is written by other runs than the release. So every step of the
+// release workflow that sets up Go turns it off, and nothing else of the
+// workflow restores one.
+func TestReleaseBuildsWithoutACache(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct{ Steps []goStep }
+	}
+	readYAML(t, filepath.Join("..", ".github", "workflows", "release.yml"), &workflow)
+	if problems := cachedBuilds(workflow.Jobs); len(problems) > 0 {
+		t.Error(strings.Join(problems, "\n"))
+	}
+	setUp := 0
+	for _, j := range workflow.Jobs {
+		for _, step := range j.Steps {
+			if strings.HasPrefix(step.Uses, setupGo) {
+				setUp++
+			}
+		}
+	}
+	if setUp == 0 {
+		t.Error("the workflow sets up no Go: has the step another name now?")
+	}
+
+	// The check itself: the default, a cache that is asked for, and the
+	// action that restores one.
+	type jobs = map[string]struct{ Steps []goStep }
+	for name, tt := range map[string]struct {
+		step goStep
+		bad  bool
+	}{
+		"turned off":       {goStep{Uses: setupGo + "0000 # v7", With: map[string]string{"go-version-file": "go.mod", "cache": "false"}}, false},
+		"by default":       {goStep{Uses: setupGo + "0000 # v7", With: map[string]string{"go-version-file": "go.mod"}}, true},
+		"asked for":        {goStep{Uses: setupGo + "0000 # v7", With: map[string]string{"cache": "true"}}, true},
+		"the cache action": {goStep{Uses: "actions/cache@0000 # v5"}, true},
+		"only restored":    {goStep{Uses: "actions/cache/restore@0000 # v5"}, true},
+		"another action":   {goStep{Uses: checkout + "0000 # v7"}, false},
+	} {
+		got := cachedBuilds(jobs{"job": {Steps: []goStep{tt.step}}})
+		if (len(got) > 0) != tt.bad {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// cachedBuilds says which steps of the jobs can bring a cache into a build.
+func cachedBuilds(jobs map[string]struct{ Steps []goStep }) []string {
+	var problems []string
+	for job, j := range jobs {
+		for _, step := range j.Steps {
+			switch {
+			case strings.HasPrefix(step.Uses, setupGo) && step.With["cache"] != "false":
+				problems = append(problems, "the job "+job+" sets up Go without cache: false, so with the build cache of the repository")
+			case strings.HasPrefix(step.Uses, "actions/cache@") || strings.HasPrefix(step.Uses, "actions/cache/"):
+				problems = append(problems, "the job "+job+" restores a cache with "+step.Uses)
+			}
+		}
+	}
+	return problems
+}
+
 // A Dockerfile cannot read go.mod before the build starts, so it names the
 // version again, and compares once go.mod is there.
 func TestImageIsBuiltWithTheGoOfGoMod(t *testing.T) {

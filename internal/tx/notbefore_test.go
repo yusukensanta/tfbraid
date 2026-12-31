@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -489,5 +490,100 @@ func TestWaitIsTheExample(t *testing.T) {
 	}
 	if !example.Findings[0].NextActions[0].NotBefore.After(example.GeneratedAt) {
 		t.Errorf("the time of the example is not after the report: %+v", example.Findings[0].NextActions[0])
+	}
+}
+
+// A lease that the store has with an end in the last second of the year 9999
+// gives the wait no time: the second after it cannot be written in a report,
+// and a time that cannot be written would leave the command without one.
+func TestWaitWithoutATimeThatCanBeWritten(t *testing.T) {
+	reg, d := reserveAt(t, registry.New(), asking("HOLDER", "o/r#1", "t.a"), false, began)
+	if d.Outcome != registry.Granted {
+		t.Fatalf("%+v", d)
+	}
+	for i := range reg.Txs {
+		reg.Txs[i].LeaseUntil = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	}
+	reg, d = reserveAt(t, reg, asking("ASKS", "o/r#2", "t.a"), false, began.Add(time.Minute))
+	if d.Outcome != registry.Blocked {
+		t.Fatalf("%+v", d)
+	}
+	findings := PlanOptions{PRRef: "o/r#2"}.refusedIn(reg, d, writing("t.a"), verify.Shown{})
+	if got := theWait(t, findings); !reflect.DeepEqual(got, report.Action{Action: "wait", AfterTx: []string{"HOLDER"}}) {
+		t.Errorf("%+v", got)
+	}
+	rep := report.New("apply", began)
+	rep.Result, rep.Findings = report.Blocked, findings
+	if doc, err := json.Marshal(rep); err != nil || strings.Contains(string(doc), "not_before") {
+		t.Errorf("%v\n%s", err, doc)
+	}
+}
+
+// hangs is a coordinator whose registry is never read: Load waits until its
+// context ends, as a store does that has stopped answering.
+type hangs struct {
+	coord.Coordinator
+	asked chan context.Context
+}
+
+func (h hangs) Load(ctx context.Context) (reg registry.Registry, v coord.Version, err error) {
+	h.asked <- ctx
+	<-ctx.Done()
+	return reg, v, ctx.Err()
+}
+
+// The read of the end of the lease has a bound of its own. It runs with a
+// context that an interrupt does not end, at the end of an apply, and a store
+// that does not answer would keep the apply from ending: the action then has
+// no time, the log says so, and the apply goes on.
+func TestRecoverDoesNotWaitForAStoreThatHangs(t *testing.T) {
+	if recoverRead != 30*time.Second {
+		t.Errorf("the read has %v: the documents say 30 seconds", recoverRead)
+	}
+	defer func(d time.Duration) { recoverRead = d }(recoverRead)
+	recoverRead = 200 * time.Millisecond
+
+	var log strings.Builder
+	c := hangs{asked: make(chan context.Context, 1)}
+	opt := ApplyOptions{PlanOptions: PlanOptions{Coordinator: c, Log: &log}, Registry: registry.DefaultOptions()}
+	rep := report.New("apply", began)
+	rep.Findings = []report.Finding{
+		{Code: "STATE_NOT_COMMITTED", Blocking: true, NextActions: []report.Action{{Action: "recover", Command: recoverCommand("TX")}}},
+	}
+	// As the apply calls it: after a signal, with a context that nothing ends.
+	interrupted, cancel := context.WithCancel(ctx)
+	cancel()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		opt.recoverFrom(context.WithoutCancel(interrupted), &rep, "TX")
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the end of the apply waits on the store without a bound")
+	}
+	if waited := time.Since(start); waited < recoverRead {
+		t.Errorf("it gave up after %v, before its %v", waited, recoverRead)
+	}
+	asked := <-c.asked
+	if until, ok := asked.Deadline(); !ok || until.After(start.Add(recoverRead+5*time.Second)) {
+		t.Errorf("the store was asked with the deadline %v, %v", until, ok)
+	}
+	if got := rep.Findings[0].NextActions[0]; !got.NotBefore.IsZero() || got.Action != "recover" {
+		t.Errorf("%+v", got)
+	}
+	if !strings.Contains(log.String(), "does not say from when recover takes transaction TX: the coordinator could not be read") {
+		t.Errorf("%s", log.String())
+	}
+
+	// Without the finding the store is not asked at all.
+	plain := report.New("apply", began)
+	opt.recoverFrom(context.WithoutCancel(interrupted), &plain, "TX")
+	select {
+	case <-c.asked:
+		t.Error("the store was asked for a report that has no such finding")
+	default:
 	}
 }

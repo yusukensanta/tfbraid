@@ -56,7 +56,8 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 	defer func() {
 		stop()
 		// The lease is not renewed any more: where the state was not
-		// committed, its end is the time from which recover takes over.
+		// committed, its end is the time from which recover takes over. An
+		// interrupt does not end the read, and its own bound does.
 		opt.recoverFrom(context.WithoutCancel(ctx), rep, tx.ID)
 	}()
 	status := func() { rep.Transaction.Status = string(held.status) }
