@@ -137,8 +137,10 @@ can name a program that gives the credentials (`credential_process`). So every c
 stops, before it opens the coordinator or runs an engine, if a file that
 `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` leads to is one of the repository
 and is not the same in the base. The same goes for `~/.aws/config` and
-`~/.aws/credentials` where the home directory is in the repository. The error names the
-file and what leads to it.
+`~/.aws/credentials` where the home directory is in the repository. The log names the
+file and what leads to it. plan, apply, rollback and reconcile answer with a report:
+`blocked`, exit code 3, with the finding `SETTINGS_IN_REPOSITORY`, the file as its key,
+and the next action `ask_human`. The other commands end with an error, exit code 1.
 
 The base is the commit of `-base`, the one that the file is read from. A command that has none (status, show, export, mode),
 or was given none or `HEAD` (land, recover, rollback, reconcile), takes the base of the
@@ -165,8 +167,8 @@ path. tfbraid reads the files with settings for these wherever they are, also on
 step of the job wrote and one of the home directory. A path that is not whole is taken as
 its readers take it: from the root module, where the engine runs, and from the directory
 that tfbraid runs in. Each of these files that the repository has, has to be the same in
-the base, and a link on the way to it as well; the error names the file and the variable
-or the setting that leads to it. A file that git does not track and a file outside of
+the base, and a link on the way to it as well; the log names the file and the variable
+or the setting that leads to it, and the answer is the same finding or error. A file that git does not track and a file outside of
 the checkout are taken as they are, by a whole path or by another one. In plan, apply
 and rollback this goes for what a file names that the backend names, too, in a root
 module that the base has. An `endpoint_url` names a server and no file, and is part of

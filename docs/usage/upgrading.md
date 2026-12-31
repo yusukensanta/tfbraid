@@ -13,13 +13,32 @@ of `AWS_CA_BUNDLE` or `ca_bundle`, or a file that the command of a `credential_p
 names by a path. Such a file now counts as the base has it, as the files with the
 settings themselves do since v0.6.0, whether the path is whole or not and wherever the
 file with the settings is. A job that checks out a pull request which changes or adds
-such a file, or a branch from before the base branch changed it, ends with an error
-that names the file and what leads to it. Run tfbraid in a checkout of the base branch
+such a file, or a branch from before the base branch changed it, is refused, and the
+log names the file and what leads to it (plan, apply, rollback and reconcile answer
+`blocked`, the others with an error: see below). Run tfbraid in a checkout of the base branch
 and give plan and apply the change with `-head`, change the file in a pull request of
 its own, or have a step of the job write the file where git does not track it. See
 [Settings in the repository](settings.md#settings-in-the-repository). A job whose files
 are the same on the base branch, are not tracked, or lie outside of the checkout goes
 on as before.
+
+Upgrading from v0.6.0 or older: two refusals of `plan`, `apply`, `rollback`, and
+`reconcile` now end `blocked`, with exit code 3, a finding, and the next action
+`ask_human`. Before, each ended with an error and exit code 1, and the report had no
+finding. One is `SETTINGS_IN_REPOSITORY`: the repository has a file with settings of AWS
+or of the backend, or a file that such settings name, and the base does not have it as
+it is in the checkout, or it names a program and another commit than the base is
+checked out. The other is `BASE_NOT_CLEAR`: the name of `-base` can stand for more than
+one commit. What is refused is the same as before, nothing is planned or applied, and
+the log has the same words. A job that tells a failure by exit code 1 has to take 3 for
+one as well. A step of the action with `command: plan` does not fail for a result
+`blocked` unless `fail-on-blocked` is `true`, so it no longer fails here: it has no
+digest, and nothing can be approved or applied from it. The steps with `apply`,
+`rollback`, and `reconcile` fail as before. `status`, `show`, `export`, `mode`, `land`,
+and `recover` end with the error and exit code 1 as they did. The schema of the report
+has the two codes, and the report keeps `schema_version` 1: a program that refuses a
+code that it does not know has to learn them. See
+[When something goes wrong](troubleshooting.md).
 
 Upgrading from v0.6.0 or older: `apply -wait` and `rollback -wait` no longer wait where
 a transaction in the way is QUARANTINED. They end at once, `blocked` with exit code 3,

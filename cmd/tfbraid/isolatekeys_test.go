@@ -307,7 +307,7 @@ git commit -q -a -m change`)
 		var errs lockedBuffer
 		code := run(context.Background(), append(args, where[:len(where)-2*btoi(args[0] == "status" || args[0] == "show" || args[0] == "export" || args[0] == "mode")]...), &out, &errs)
 		is := strings.Contains(errs.String(), "the base does not have it as it is here")
-		if is != want || want && (code != exitError || len(store.Take()) > 0 || len(calls()) > 0 || !strings.Contains(errs.String(), "the variable AWS_CONFIG_FILE")) {
+		if is != want || want && (code != exitOfRefusal(args[0]) || len(store.Take()) > 0 || len(calls()) > 0 || !strings.Contains(errs.String(), "the variable AWS_CONFIG_FILE")) {
 			t.Errorf("%v: exit %d, refused %v, want %v\n%s", args, code, is, want, errs.String())
 		}
 		store.Take()

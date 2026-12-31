@@ -123,7 +123,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    one, which is only as new as you made it. Where the clone has nothing of
    that name, as in the checkout of a CI job, `main` is the branch `main` of
    the remote `origin`, and of no other remote. tfbraid refuses a name that is
-   not clear, and plans nothing: a bare name that a tag has on another commit
+   not clear, and plans nothing; from plan, apply, rollback and reconcile that
+   is the finding `BASE_NOT_CLEAR`, with exit code 3. Such a name is a bare
+   name that a tag has on another commit
    than the branch of `origin` or than the local branch, and a bare name of a
    branch of `origin` that git can also take for something else, such as the
    first digits of the ID of an object. A name that git keeps for itself,

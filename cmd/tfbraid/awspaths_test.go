@@ -13,8 +13,9 @@ import (
 
 // No command works with a token, certificates, or a program for the
 // credentials that the settings of AWS name and that a change altered: the
-// coordinator in S3 is not opened and no engine runs. As the base has them,
-// the commands go on to the coordinator.
+// coordinator in S3 is not opened and no engine runs. The commands that plan,
+// and reconcile, answer with a finding, and the others with an error
+// (exitOfRefusal). As the base has them, the commands go on to the coordinator.
 func TestFilesThatSettingsOfAWSNameAreOfTheBase(t *testing.T) {
 	plainEnvironment(t)
 	store := s3test.New(t)
@@ -64,7 +65,7 @@ git commit -q -a -m change`)
 					asked := len(store.Take()) > 0
 					// The certificates of the test are none, which the client says when it loads them.
 					taken := asked || strings.Contains(errs.String(), "CA bundle")
-					if refused != (checkout == "change") || refused && (code != exitError || asked || len(calls()) > before) || !refused && !taken {
+					if refused != (checkout == "change") || refused && (code != exitOfRefusal(args[0]) || asked || len(calls()) > before) || !refused && !taken {
 						t.Errorf("%s, %v: exit %d, refused %v, the coordinator asked %v\n%s", checkout, args, code, refused, asked, errs.String())
 					}
 				}

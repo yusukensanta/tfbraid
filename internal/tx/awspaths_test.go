@@ -5,6 +5,7 @@ package tx
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -217,10 +218,14 @@ func TestFilesThatSettingsOfTheBackendNameAreOfTheBase(t *testing.T) {
 	if rep, err, log := s.planned("later", nil); err != nil || rep.Result != report.OK {
 		t.Errorf("%v %+v\n%s", err, rep, log)
 	}
-	_, err, log := s.planned("token", nil)
-	if err == nil || !strings.Contains(err.Error(), "the base does not have it as it is here") ||
-		!strings.Contains(err.Error(), "to which the setting web_identity_token_file of a file with settings of AWS leads") {
-		t.Errorf("%v\n%s", err, log)
+	// The report has the finding with the file as its key, and the log has
+	// what leads to it.
+	rep, err, log := s.planned("token", nil)
+	f := finding(rep, "SETTINGS_IN_REPOSITORY")
+	if err != nil || rep.Result != report.Blocked || len(rep.Findings) != 1 || !f.Blocking || !reflect.DeepEqual(f.NextActions, askHuman()) ||
+		!reflect.DeepEqual(f.Keys, []report.Key{{Key: "cfg:file:token", Mode: "r"}}) || !strings.Contains(f.Message, "the base does not have it as it is here") ||
+		!strings.Contains(log, "to which the setting web_identity_token_file of a file with settings of AWS leads") {
+		t.Errorf("%v %+v\n%s", err, rep, log)
 	}
 }
 

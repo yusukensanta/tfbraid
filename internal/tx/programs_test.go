@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -162,8 +163,15 @@ func TestRollbackTakesTheProgramsOfTheBaseBranch(t *testing.T) {
 
 	// In a checkout of the change, the program can be of the change.
 	s.run(s.repo, "git", "checkout", "-q", "later")
-	if _, err := Apply(ctx, ApplyOptions{PlanOptions: plan, Actor: actor, AutoApprove: true}); err == nil || !strings.Contains(err.Error(), "names a program") {
-		t.Fatalf("an apply in a checkout of the change: %v", err)
+	// The answer is a finding with a next action, and nothing is reserved.
+	refused := func(rep report.Report, err error) bool {
+		f := finding(rep, "SETTINGS_IN_REPOSITORY")
+		return err == nil && rep.Result == report.Blocked && rep.Transaction == nil && f.Blocking &&
+			reflect.DeepEqual(f.NextActions, askHuman()) && reflect.DeepEqual(f.Keys, []report.Key{{Key: "cfg:file:aws.conf", Mode: "r"}}) &&
+			strings.Contains(f.Message, "names a program") && !strings.Contains(f.Message, "aws.conf")
+	}
+	if rep, err := Apply(ctx, ApplyOptions{PlanOptions: plan, Actor: actor, AutoApprove: true}); !refused(rep, err) {
+		t.Fatalf("an apply in a checkout of the change: %v %+v", err, rep)
 	}
 	s.run(s.repo, "git", "checkout", "-q", "main")
 	rep, err := Apply(ctx, ApplyOptions{PlanOptions: plan, Actor: actor, AutoApprove: true})
@@ -175,8 +183,8 @@ func TestRollbackTakesTheProgramsOfTheBaseBranch(t *testing.T) {
 	}
 	back := RollbackOptions{Dir: s.root, Base: "main", Engine: s.bin, Coordinator: c, TxID: rep.Transaction.ID, Actor: actor, AutoApprove: true}
 	s.run(s.repo, "git", "checkout", "-q", "later")
-	if _, err := Rollback(ctx, back); err == nil || !strings.Contains(err.Error(), "names a program") {
-		t.Fatalf("a rollback in a checkout of the change: %v", err)
+	if rep, err := Rollback(ctx, back); !refused(rep, err) {
+		t.Fatalf("a rollback in a checkout of the change: %v %+v", err, rep)
 	}
 	s.run(s.repo, "git", "checkout", "-q", "main")
 	undone, err := Rollback(ctx, back)
@@ -553,9 +561,16 @@ func TestFilesOfANewBackendWithoutIsolate(t *testing.T) {
 		f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
 		f.branch("adds", map[string]string{"new/main.tf": backend, "new/conf": content})
 		f.run(f.repo, "git", "checkout", "-q", "adds")
-		_, err := Plan(ctx, PlanOptions{Dir: filepath.Join(f.root, "new"), Base: "main", Head: "adds", Engine: f.bin})
-		if is := err != nil && strings.Contains(err.Error(), "names a program"); is != refused || err != nil && (strings.Contains(err.Error(), "isolat") || strings.Contains(err.Error(), "the base does not have it")) {
-			t.Errorf("%q: %v", content, err)
+		var log lockedBuffer
+		rep, err := Plan(ctx, PlanOptions{Dir: filepath.Join(f.root, "new"), Base: "main", Head: "adds", Engine: f.bin, Log: &log})
+		found := finding(rep, "SETTINGS_IN_REPOSITORY")
+		is := err == nil && rep.Result == report.Blocked && strings.Contains(found.Message, "names a program") && strings.Contains(log.String(), "names a program")
+		other := func(text string) bool {
+			return strings.Contains(text, "isolat") || strings.Contains(text, "the base does not have it")
+		}
+		if is != refused || other(log.String()) || err != nil && (other(err.Error()) || strings.Contains(err.Error(), "names a program")) ||
+			refused && !reflect.DeepEqual(found.Keys, []report.Key{{Key: "cfg:file:new/conf", Mode: "r"}}) {
+			t.Errorf("%q: %v %+v\n%s", content, err, rep, log.String())
 		}
 	}
 }

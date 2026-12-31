@@ -558,7 +558,7 @@ func (r Report) Markdown() string {
 		for _, a := range f.Addresses {
 			fmt.Fprintf(&b, "- %s\n", code(a))
 		}
-		if f.Code == "MERGE_CONFLICT" || f.Code == "UNSUPPORTED" {
+		if f.Code == "MERGE_CONFLICT" || f.Code == "UNSUPPORTED" || f.Code == "SETTINGS_IN_REPOSITORY" {
 			// The files are named by keys only: a name from the repository
 			// is not put into a message (DESIGN.md 13.10).
 			for _, k := range f.Keys {

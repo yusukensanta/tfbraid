@@ -1,0 +1,16 @@
+{
+  "schema_version": "1",
+  "command": "apply",
+  "result": "blocked",
+  "generated_at": "2026-12-31T09:00:00Z",
+  "findings": [
+    {
+      "code": "BASE_NOT_CLEAR",
+      "blocking": true,
+      "message": "The name of the base commit is not clear: it can stand for more than one commit of this clone, or only a ref has it that is not the one that the name is for. Nothing was planned or applied. Name the base in full, such as refs/remotes/origin/main, or by the whole ID of the commit, and fetch the branch first where the clone lacks it. The log of the run says what the name can be.",
+      "next_actions": [
+        { "action": "ask_human" }
+      ]
+    }
+  ]
+}

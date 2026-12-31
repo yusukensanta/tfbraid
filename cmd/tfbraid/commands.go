@@ -376,6 +376,21 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	return nil
 }
 
+// refused is how plan, apply, rollback, and reconcile end where configure
+// refuses: with a report that has a finding and next actions, if the error is
+// of settings that a change can alter or of a base whose name is not clear
+// (tx.Refused, DESIGN.md 13.11), and else with the error. The log has the
+// error as it is in both cases: it names the file, or what the name can be.
+// The other commands end with the error, as they have no base of a change.
+func (c *command) refused(err error) (report.Report, error) {
+	rep, refused := tx.Refused(c.name, time.Now(), err, c.stderr)
+	if !refused {
+		return report.Report{}, err
+	}
+	c.logf("%v", err)
+	return rep, nil
+}
+
 // baseOfSettings returns the commit that a command reads its settings from,
 // given the base that it has: rev, but for HEAD in a run for a pull request
 // (GITHUB_BASE_REF). What is checked out there is the change, and HEAD is no
@@ -816,11 +831,11 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 		}
 		if opt.Isolate != nil {
 			if err := tx.CheckSettings(ctx, opt.Dir, opt.Base); err != nil {
-				return report.Report{}, err
+				return c.refused(err) // a finding for a base whose name is not clear
 			}
 		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {
-			return report.Report{}, err
+			return c.refused(err)
 		}
 		if opt.Isolate != nil && opt.Isolate.Keys != nil && strings.HasPrefix(*c.where, "gcs:") {
 			// They are of AWS, and the engine is given the variables of Google
@@ -895,7 +910,7 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 			return rep, nil
 		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
-			return report.Report{}, err
+			return c.refused(err)
 		}
 		store, err := c.coordinator(ctx, true)
 		if err != nil {
@@ -1142,7 +1157,7 @@ in the repository.`, stdout, stderr)
 			return report.Report{}, err
 		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
-			return report.Report{}, err
+			return c.refused(err)
 		}
 		store, err := c.coordinator(ctx, true)
 		if err != nil {
@@ -1224,7 +1239,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 			return report.Report{}, err
 		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
-			return report.Report{}, err
+			return c.refused(err)
 		}
 		store, err := c.coordinator(ctx, true)
 		if err != nil {
