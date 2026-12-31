@@ -59,7 +59,15 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go install github.com/fsouza/fake-gcs-server@v1.56.1
+      # The version alone does not say which code it is: the module is compared
+      # with its checksum first, as go.sum does it for the modules of tfbraid.
+      - name: Install the emulator
+        env:
+          MODULE: github.com/fsouza/fake-gcs-server@v1.56.1
+          SUM: h1:K03sAvbLvDz4hAynpCCUqnNRp+ik9JFSvHbkD/wTPOU=
+        run: |
+          test "$(go mod download -json "$MODULE" | jq -r .Sum)" = "$SUM"
+          go install github.com/fsouza/fake-gcs-server@v1.56.1
       - name: Start the server and create the bucket
         run: |
           "$(go env GOPATH)/bin/fake-gcs-server" -scheme http -host 127.0.0.1 -port 4443 -backend memory >"$RUNNER_TEMP/gcs.log" 2>&1 &

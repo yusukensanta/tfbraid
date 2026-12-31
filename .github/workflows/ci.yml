@@ -48,4 +48,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      # The module of govulncheck is compared with its checksum before it runs.
+      - env:
+          MODULE: golang.org/x/vuln@v1.11.0
+          SUM: h1:iRXbH7VKDQgmgSut6EX60AYCaBK9i5DWWe7jpwj7QWw=
+        run: |
+          test "$(go mod download -json "$MODULE" | jq -r .Sum)" = "$SUM"
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

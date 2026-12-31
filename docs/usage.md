@@ -17,12 +17,35 @@ on a state you can afford to repair.
 - A binary from the [release page](https://github.com/yusukensanta/tfbraid/releases),
   or the image `ghcr.io/yusukensanta/tfbraid`.
 
+The archives of a release and the image carry a signed record of where they
+were built. This checks that the release workflow of this repository built a
+file at the tag of that version, and the same for the image:
+
+```bash
+gh attestation verify tfbraid_X.Y.Z_linux_amd64.tar.gz --repo yusukensanta/tfbraid \
+  --signer-workflow yusukensanta/tfbraid/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+```bash
+gh attestation verify oci://ghcr.io/yusukensanta/tfbraid:X.Y.Z --repo yusukensanta/tfbraid \
+  --signer-workflow yusukensanta/tfbraid/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+```
+
+`checksums.txt` of the release has the SHA-256 of each archive, and a record of
+its own. The GitHub Action does this check by itself, with the commit that you
+pinned: see [GitHub Actions](usage/github-actions.md).
+
 The image contains tfbraid and git, and no engine. Add yours:
 
 ```dockerfile
 FROM ghcr.io/yusukensanta/tfbraid:latest
 ARG TOFU=1.13.11
+# Of tofu_1.13.11_linux_amd64.zip, from tofu_1.13.11_SHA256SUMS of that release.
+ARG TOFU_SHA256=3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba
 RUN wget -q -O /tmp/tofu.zip "https://github.com/opentofu/opentofu/releases/download/v${TOFU}/tofu_${TOFU}_linux_amd64.zip" \
+ && echo "${TOFU_SHA256}  /tmp/tofu.zip" | sha256sum -c - \
  && unzip -q /tmp/tofu.zip tofu -d /usr/local/bin && rm /tmp/tofu.zip
 ```
 
