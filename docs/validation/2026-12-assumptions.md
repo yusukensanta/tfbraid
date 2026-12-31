@@ -2029,6 +2029,16 @@ two refusals whatever `fail-on-blocked` says.
 - Corrected before the tag: a command of `credential_process` is refused, while another
   commit than the base is checked out, where it names something of the checkout or
   cannot be read; and the reading of settings named above under the code.
+- That correction had a reader of its own, who tried to get past it with an engine,
+  300,000 files of settings made at random, and 4,000 commands. Found and corrected
+  before the tag: settings that the backend block names outside of the repository were
+  not read; `NAME+=value` was not taken for an assignment; only the program was looked
+  for in `PATH`; and a profile or a role with the name of a tool, such as `terraform`,
+  was refused. Found sound: the reading as the SDK has it, the split into words against
+  `sh` and `bash`, and links, `/proc`, and `PATH` on the way into the checkout. What the
+  check does not follow is in docs/usage/settings.md: the names of programs are lists,
+  and a program outside of the checkout does with its arguments what it will. Not run
+  by this reader: Windows, macOS, and a whole command of tfbraid.
 - Corrected before the tag, low: a time of a store in the last second of the year 9999
   left a command without its JSON report; the released binaries were built from a cache;
   and the read without a bound named above.
