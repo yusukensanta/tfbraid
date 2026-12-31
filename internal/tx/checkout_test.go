@@ -171,9 +171,14 @@ func TestWhatAPlanWithoutApprovalSays(t *testing.T) {
 	for _, tt := range []struct {
 		kind, digest, says string
 		auto, approved     bool
+		nothing, command   bool // nothing is claimed; the next action has the apply
 	}{
 		{kind: "change", digest: "sha256:other", says: "approve its commit and its digest together"},
-		{kind: "change", says: "The plan is not the one that was approved"},
+		{kind: "change", says: "The change is planned, and nothing is reserved or applied: the apply was given no approval", command: true},
+		{kind: "change", nothing: true, approved: true}, // nothing to approve
+		{kind: "change", digest: "sha256:other", nothing: true, says: "The plan is not the one that was approved"},
+		{kind: "rollback", nothing: true, says: "The rollback is planned"},
+		{kind: "repair", nothing: true, says: "The repair is planned"}, // reconcile takes it back (nothingToApprove)
 		{kind: "rollback", digest: "sha256:other", says: "The plan of the rollback is not the one"},
 		{kind: "rollback", says: "The rollback is planned"},
 		{kind: "repair", digest: "sha256:other", says: "The plan of the repair is not the one"},
@@ -183,9 +188,24 @@ func TestWhatAPlanWithoutApprovalSays(t *testing.T) {
 	} {
 		opt := ApplyOptions{PlanOptions: PlanOptions{Log: io.Discard}}
 		rep, m := report.Report{Result: report.OK}, opt.measure()
-		got := opt.mayApply(&rep, m, &prepared{}, registry.Tx{Kind: tt.kind, PlanDigest: "sha256:this"}, tt.digest, tt.auto)
+		rep.HeadSHA = "c0ffee"
+		tx := registry.Tx{Kind: tt.kind, PlanDigest: "sha256:this"}
+		if !tt.nothing {
+			tx.Claims = []footprint.Claim{{Key: footprint.Addr("t.a"), Mode: footprint.Write}}
+		}
+		got := opt.mayApply(&rep, m, &prepared{}, tx, tt.digest, tt.auto)
 		if got != tt.approved || got != (len(rep.Findings) == 0) || got != (rep.Result == report.OK) {
 			t.Errorf("%+v: %t, %+v", tt, got, rep)
+		}
+		// Only an apply that was given no word has the apply to run, in the
+		// report and as the command of the one next action.
+		command := []string(nil)
+		if tt.command {
+			command = []string{"tfbraid", "apply", "-head", "c0ffee", "-digest", "sha256:this"}
+		}
+		if !slices.Equal(rep.ApplyCommand, command) || !got && (len(rep.Findings[0].NextActions) != 1 || rep.Findings[0].NextActions[0].Action != "reapprove" ||
+			!slices.Equal(rep.Findings[0].NextActions[0].Command, command)) {
+			t.Errorf("%+v: the apply %v, findings %+v", tt, rep.ApplyCommand, rep.Findings)
 		}
 		if !got && (rep.Result != report.Blocked || !rep.Findings[0].Blocking || !strings.Contains(rep.Findings[0].Message, tt.says)) {
 			t.Errorf("%+v: %+v", tt, rep)

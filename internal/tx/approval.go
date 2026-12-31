@@ -124,8 +124,18 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 // when they ask: a change does so before it looks whether anything is left to
 // do, since a digest was approved for a plan that did something. A rollback
 // with nothing left to do needs nobody's word.
+//
+// A change that is given no word at all is a question, as the first run of a
+// rollback is: the answer has the writes of the plan and the apply that an
+// approval of it allows, as the report of a plan has them (approvedBy), and no
+// forecast of conflicts. If nothing is left to
+// do, there is nothing to approve, and a plan gives no digest for that
+// either: the apply ends as one with -auto-approve does, having done nothing.
 func (opt ApplyOptions) mayApply(rep *report.Report, m *measured, p *prepared, tx registry.Tx, digest string, auto bool) bool {
 	approved := auto || tx.PlanDigest == digest
+	if tx.Kind == "change" && digest == "" && !auto && len(tx.Claims) == 0 {
+		approved = true
+	}
 	if len(tx.Claims) == 0 && p.appliedDigest != "" && p.appliedDigest == digest {
 		// The pull request is merged, and the plan that was approved is the
 		// one that its transaction applied: that nothing is left of it is no
@@ -148,11 +158,35 @@ func (opt ApplyOptions) mayApply(rep *report.Report, m *measured, p *prepared, t
 		// This report is the plan that an approval is asked for now.
 		rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque, p.unlike))
 	}
+	asks := report.Action{Action: "reapprove"}
+	if tx.Kind == "change" && digest == "" {
+		// Nobody approved another plan: this one is what the run was for.
+		rep.ApplyCommand = approvedBy(rep.HeadSHA, tx.PlanDigest, p.bound.lost)
+		asks.Command = rep.ApplyCommand
+	}
 	rep.Findings = append(rep.Findings, report.Finding{
-		Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}}, Message: askAgain(tx.Kind, digest != ""),
+		Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{asks}, Message: askAgain(tx.Kind, digest != ""),
 	})
 	return false
 }
+
+// approvedBy is the apply that an approval of a plan allows, as argv: the
+// commit that was planned, the digest, and the losses that the plan was told
+// to accept, which the digest covers. The report of a plan has it, and so
+// does the answer of an apply that was given no approval.
+func approvedBy(head, digest string, lost []string) []string {
+	command := []string{"tfbraid", "apply", "-head", head, "-digest", digest}
+	for _, a := range lost {
+		command = append(command, "-accept-loss", a)
+	}
+	return command
+}
+
+// ErrDigestAndAuto is the answer to a digest together with AutoApprove, of an
+// apply, a rollback, and a repair alike. The two say different things, one
+// plan and whatever the plan is, and neither is taken for the other: nothing
+// is planned. A command says it before it opens the coordinator.
+var ErrDigestAndAuto = errors.New("-digest and -auto-approve exclude each other: a digest approves one plan, and -auto-approve applies whatever the plan is. Give one of them")
 
 // nothingToApprove takes the question of mayApply back for a repair whose
 // plan writes nothing: the differences are gone since reconcile found them,
@@ -175,8 +209,9 @@ func nothingToApprove(rep *report.Report) {
 // Every text says that nothing was reserved or applied, since whoever reads
 // it decides by that what to do next. What differs has a reason. A rollback
 // and a repair are run without a digest to get their plan, which is no
-// refusal, so they say that apart. A change has no such run. Only a change
-// binds its commit, so only its text lists what the digest covers. And a
+// refusal, so they say that apart. So is an apply without a digest, and its
+// text names the commit as well: only a change binds its commit, so only its
+// texts say what an approval covers beside the digest. And a
 // repair says "of it": the run of reconcile that planned it has brought the
 // state up to date by then.
 func askAgain(kind string, given bool) string {
@@ -191,6 +226,11 @@ func askAgain(kind string, given bool) string {
 			"then run reconcile again with -apply, -digest, and the digest of this plan."
 	case kind == "repair":
 		return "The plan of the repair is not the one that was approved. Nothing of it was reserved or applied. Review it and approve its digest."
+	}
+	if !given {
+		return "The change is planned, and nothing is reserved or applied: the apply was given no approval. Review what it would write, " +
+			"then run the apply again with -head and the commit of this plan, whole, and -digest and its digest: the command of the next action is that apply. " +
+			"The approval is of the plan and of its commit together."
 	}
 	return "The plan is not the one that was approved: what it writes, what it moves to another address, the content of its commit, " +
 		"what the filters of git made of its files, what init fetched for it, or the losses that -accept-loss names are not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +

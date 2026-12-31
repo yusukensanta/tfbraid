@@ -31,7 +31,8 @@ type ApplyOptions struct {
 	Actor       registry.Actor
 	// Digest is the plan digest that was approved. The plan is made again, and
 	// applied only if it still has this digest. AutoApprove applies whatever
-	// the plan is.
+	// the plan is. With neither, the change is planned and the report asks
+	// for the approval of that plan; both together are an error.
 	Digest      string
 	AutoApprove bool
 	// Wait is how long to queue when another transaction is in the way.
@@ -77,6 +78,9 @@ func Apply(ctx context.Context, opt ApplyOptions) (out report.Report, _ error) {
 	}
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
+	}
+	if opt.Digest != "" && opt.AutoApprove {
+		return report.Report{}, ErrDigestAndAuto
 	}
 	// Before anything but the repository is read, and before anything is
 	// staged or run.

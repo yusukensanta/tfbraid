@@ -43,6 +43,30 @@ before, and without the note. Where origin does not give the commits, the note i
 there, and names the commit. A landing without `-checked` fetches nothing, as before.
 See [Land a rollback by hand](github-actions.md#land-a-rollback-by-hand).
 
+Upgrading from v0.7.0 or older: `tfbraid apply` without `-digest` and without
+`-auto-approve` now plans the change and ends `blocked`, with exit code 3, a report, and
+the finding `PLAN_CHANGED`, as `rollback` and `reconcile -apply` do. **A job that ran
+`apply` with neither option and expected an error with exit code 1 now gets exit code 3
+and a report.** Before, it ended with "give the approved plan with -digest, or
+-auto-approve", and planned nothing. The report has the plan, its commit, and its
+digest, and the next action `reapprove` has the apply to run as its `command`, which is
+also `apply_command`. Nothing is reserved or applied. The report is not all that
+`tfbraid plan` gives: it has no forecast of what other transactions hold, and no `mode`.
+So such a run now plans whatever
+`-head` stands for: it runs the providers and the external programs of that commit, with
+the credentials that the run has, and opens the coordinator. A job with the credentials
+of an apply that could be started without an approval, and relied on that error, has to
+be kept from starting. **The action does not do this: it refuses.** A step with
+`command: apply` and neither `digest` nor `auto-approve: "true"` fails with exit code 1,
+as before, and `tfbraid` is not started for the apply, so nothing is planned with the
+credentials of the job. The step now leaves a report that says so.
+
+Upgrading from v0.7.0 or older: `-digest` together with `-auto-approve` is an error,
+with exit code 1, for `apply`, `rollback`, and `reconcile -apply`, and nothing is
+planned. Before, `-auto-approve` won and the digest was not compared. Give one of them.
+In the action that is `digest` together with `auto-approve: "true"` for apply and for
+reconcile.
+
 Upgrading from v0.6.0 or older, if a file with settings of AWS that a job uses has a
 `credential_process`, wherever that file is: while another commit than the base is
 checked out, as in a job for a pull request, the command is no longer compared with the
