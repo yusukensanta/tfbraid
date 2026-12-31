@@ -93,7 +93,7 @@ echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
 		"node ci/lib.sh;true":                          unread,
 		"(ci/lib.sh)":                                  unread,
 		"/usr/bin/helper `ci/lib.sh`":                  unread,
-		"/usr/bin/helper && ci/lib.sh":                 names,
+		"/usr/bin/helper && ci/lib.sh":                 unread, // as without the blanks: one finding for one way to write it
 		"/usr/bin/helper&&ci/lib.sh":                   unread,
 		"/usr/bin/helper <ci/lib.sh":                   unread,
 		"/usr/bin/helper 2>/dev/null":                  unread,
@@ -126,7 +126,30 @@ echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
 		"timeout 5 /usr/local/bin/creds":         unread,
 		"just creds":                             unread,
 		"eval /usr/local/bin/creds":              unread,
-		"/usr/bin/helper x eval /usr/bin/helper": unread,
+		"/usr/bin/helper x eval /usr/bin/helper": passes,
+		// A variable that is added to.
+		"PATH+=:../ci intool": names,
+		"PATH+=../ci x":       names,
+		// A name alone that a directory of PATH in the checkout has, at any place.
+		"aws-vault exec prod -- intool": names,
+		"chronic intool":                names,
+		"/usr/bin/helper intool":        names,
+		"/usr/bin/helper --run=intool":  names,
+		"/usr/bin/helper x lib.sh":      names,
+		// The three kinds of names.
+		"creds-helper --prompt osascript":                     unread,
+		"creds-helper --prompt=osascript":                     unread,
+		"/usr/bin/helper --shell=/bin/bash":                   unread,
+		"bash-5.2 /opt/creds":                                 unread,
+		"qemu-x86_64 /opt/creds":                              unread,
+		"aws-vault exec prod -- terraform output":             unread,
+		"aws-vault exec prod -- env X=1 /usr/local/bin/creds": unread,
+		"terraform output -json":                              unread,
+		"/usr/local/bin/terraform1.9 output":                  unread,
+		"kubectl get secret":                                  unread,
+		"nix-shell prod":                                      unread,
+		"chronic /usr/local/bin/creds":                        unread,
+		"X=1 Y+=2 sudo /usr/local/bin/creds":                  unread,
 		// What passes.
 		"aws-vault exec prod --json":                                       passes, // beside a directory prod
 		"aws-vault exec staging --json":                                    passes, // beside one in the root module
@@ -145,7 +168,25 @@ echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
 		`"` + filepath.Join(out, "a b", "helper") + `" --name "a b" 'c d'`: passes,
 		"X=1 Y=/opt/y:/opt/z /usr/local/bin/creds":                         passes,
 		"aws-vault exec prod --json --role arn:aws:iam::123456789012:role/r --url=https://example.invalid/ci/lib.sh -ci/lib.sh": passes,
-		"creds-helper --profile task exec just env": passes,
+		"creds-helper --profile task exec just env":                                        passes,
+		"aws-vault exec terraform --json":                                                  passes,
+		"granted credential-process --profile terraform":                                   passes,
+		"granted credential-process --role-arn arn:aws:iam::123456789012:role/terraform":   passes,
+		"granted credential-process --role-arn arn:aws:iam::123456789012:role/bash":        passes, // a word with a colon is no name of a program
+		"creds-helper --profile go":                                                        passes,
+		"creds-helper --session-name make":                                                 passes,
+		"creds-helper --profile=terraform --wrap=env":                                      passes,
+		"some-unknown-wrapper terraform output":                                            passes, // what a program outside does with its arguments is not followed
+		"aws-vault export --format=json prod":                                              passes,
+		"granted credential-process --profile x":                                           passes,
+		"saml2aws login --credential-process --role arn:aws:iam::1:role/Admin --profile x": passes,
+		"aws-sso-util credential-process --profile name":                                   passes,
+		"op read op://Private/aws/credential":                                              passes,
+		"op item get aws --format json":                                                    passes,
+		"gcloud auth print-identity-token":                                                 passes,
+		"vault read -format=json aws/creds/role":                                           passes,
+		`"/path/to/credentials.sh" parameterWithoutSpaces "parameter with spaces"`:         passes,
+		"go2rtc --json":   passes,
 		"go-creds --json": passes,
 		"aws configure export-credentials --profile x --format process": passes,
 		"/usr/bin/helper none/lib.sh ci/none":                           passes,
@@ -229,10 +270,25 @@ echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
 func TestNameOfProgram(t *testing.T) {
 	for word, want := range map[string]string{
 		"sh": "sh", "/bin/Bash": "bash", "python3.12": "python", "/usr/bin/python3": "python", "Node.EXE": "node", "pip3": "pip",
-		"aws-vault": "aws-vault", "go-creds": "go-creds", "123": "123", "": "",
+		"bash-5.2": "bash", "python-3.12": "python", "python3.12m": "python", "python3.12-dbg": "python", "node-18": "node", "sh.distrib": "sh",
+		"python3.12dm.exe": "python", "perl5.36.0": "perl", "ruby3.2-static": "ruby", "bash.real": "bash", "terraform1.9": "terraform", "terraform_1.9": "terraform_",
+		"aws-vault": "aws-vault", "go-creds": "go-creds", "go2rtc": "go2rtc", "s3cmd": "s3cmd", "python3-config": "python3-config", "123": "123", ".exe": ".exe",
+		"arn:aws:iam::1:role/bash": "", "op://x/sh": "", "https://example.invalid/sh": "", "": "",
 	} {
-		if got := nameOfProgram(word); got != want {
-			t.Errorf("%q: %q, want %q", word, got, want)
+		if got, ok := nameOfProgram(word); got != want || ok != (want != "") {
+			t.Errorf("%q: %q %v, want %q", word, got, ok, want)
+		}
+	}
+	// Each kind says what the word is taken for, and where such a name counts.
+	for command, says := range map[string]string{
+		"creds --prompt=osascript": `the word "--prompt=osascript" is taken for a shell or an interpreter`,
+		"terraform output":         `the word "terraform" is taken for a tool that builds or runs a project`,
+		"creds x -- make":          `the word "make" is taken for a tool that builds or runs a project`,
+		"chronic creds":            `the word "chronic" is taken for a program that runs the command behind it`,
+	} {
+		err := commandOutsideOfCheckout(t.TempDir(), command, "the setting", func(string) []string { return nil })
+		if err == nil || !strings.Contains(err.Error(), says) || !strings.Contains(err.Error(), "Name a program outside of the checkout by its whole path") || !strings.Contains(err.Error(), "a script outside of the checkout") {
+			t.Errorf("%s: %v", command, err)
 		}
 	}
 }

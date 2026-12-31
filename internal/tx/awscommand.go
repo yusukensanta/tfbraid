@@ -36,57 +36,105 @@ func signsOfShell() (anywhere, outsideOfQuotes string) {
 	return always + `()~\`, ""
 }
 
-// runsOtherCode are the names of programs that take what they run from the
-// directory that they run in, from their arguments, or from another command:
-// shells, interpreters, and tools that build or run a project. With true, the
-// name refuses a command wherever it is a word of it. With false, it does so
-// as the program of the command only: the name is also a common word, or the
-// program runs the command that follows it.
-var runsOtherCode = map[string]bool{
-	// Shells, and what a shell reads as code.
-	"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true, "mksh": true, "ash": true, "fish": true, "csh": true, "tcsh": true,
-	"busybox": true, "cmd": true, "powershell": true, "pwsh": true, "wsl": true, "eval": true, "source": true, "trap": true,
-	// Interpreters.
-	"python": true, "pypy": true, "perl": true, "ruby": true, "node": true, "nodejs": true, "deno": true, "bun": true, "php": true,
-	"lua": true, "luajit": true, "tclsh": true, "awk": true, "gawk": true, "mawk": true, "nawk": true, "sed": true, "java": true,
-	"jshell": true, "groovy": true, "scala": true, "kotlin": true, "dotnet": true, "rscript": true, "osascript": true, "cscript": true,
-	"wscript": true, "mshta": true, "julia": true, "elixir": true, "escript": true, "tsx": true, "ts-node": true,
-	// Tools that build or run a project, and read its files for that.
-	"make": true, "gmake": true, "nmake": true, "cmake": true, "ninja": true, "bazel": true, "bazelisk": true, "go": true, "cargo": true,
-	"npm": true, "npx": true, "pnpm": true, "pnpx": true, "yarn": true, "pip": true, "pipx": true, "pipenv": true, "poetry": true,
-	"uvx": true, "tox": true, "nox": true, "conda": true, "bundle": true, "bundler": true, "rake": true, "gem": true, "gradle": true,
-	"gradlew": true, "mvn": true, "mvnw": true, "sbt": true, "composer": true, "direnv": true, "mise": true, "asdf": true, "git": true,
-	"docker": true, "podman": true, "docker-compose": true, "terraform": true, "tofu": true, "terragrunt": true,
-	// As the program only.
-	"py": false, "uv": false, "task": false, "just": false, "mix": false, "stack": false, "ant": false, "expect": false, "wish": false,
-	"swift": false, "mono": false, "erl": false, "hatch": false, "pdm": false, "lein": false,
-	"env": false, "exec": false, "command": false, "builtin": false, "nice": false, "nohup": false, "timeout": false, "time": false,
-	"sudo": false, "doas": false, "su": false, "setsid": false, "stdbuf": false, "xargs": false, "find": false, "chroot": false,
-	"ionice": false, "taskset": false, "script": false, "watch": false, "strace": false, "flock": false, "parallel": false,
-	"start": false, "call": false, "runas": false,
+// The names of programs that take what they run from the directory that they
+// run in, from their arguments, or from another command, in three kinds. A
+// command with such a name cannot be read for the files that it runs. The
+// kinds differ in where a word counts as the name: the name of a tool or of
+// a program that runs another one is also what profiles, roles and sessions
+// are called. The lists are lists: a program that is on none passes.
+
+// shellsAndInterpreters refuse a command wherever one is a word of it, also
+// as what follows a "=" in a word. A name that begins with "qemu-" counts.
+var shellsAndInterpreters = namesOf(
+	"sh bash dash zsh ksh mksh ash fish csh tcsh rbash rksh yash elvish nu xonsh osh ion busybox cmd powershell pwsh wsl",
+	"python pythonw ipython pypy perl ruby node nodejs deno bun php lua luajit tclsh awk gawk mawk nawk sed java jshell jbang groovy scala kotlin",
+	"clojure bb racket guile dotnet rscript osascript cscript wscript mshta julia elixir escript tsx ts-node wine wasmtime",
+)
+
+// projectTools build or run a project, and read its files for that. One
+// refuses a command as its program, and as the word behind a word "--",
+// which is where a program hands over to another one.
+var projectTools = namesOf(
+	"make gmake nmake bmake pmake remake cmake ninja scons meson bazel bazelisk buck pants earthly go cargo npm npx pnpm pnpx yarn grunt gulp nx turbo lerna volta",
+	"pip pipx pipenv poetry uv uvx tox nox pytest doit invoke fab conda pixi rye hatch pdm py bundle bundler rake gem gradle gradlew mvn mvnw sbt ant lein mix stack",
+	"composer direnv mise asdf nix nix-shell nix-build devbox git docker podman docker-compose kubectl helm packer ansible-playbook terraform tofu terragrunt",
+	"task just erl swift mono expect wish",
+)
+
+// wrappers run the command behind them, or take it for code as a shell
+// does. One refuses a command in the places of projectTools.
+var wrappers = namesOf(
+	"env exec command builtin eval source trap nice nohup timeout time ts chronic unbuffer sudo doas su runuser pkexec gosu setpriv setsid stdbuf xargs find parallel",
+	"chroot ionice taskset chrt numactl prlimit nsenter unshare bwrap systemd-run tini dumb-init script watch strace ltrace valgrind flock",
+	"torsocks proxychains faketime setarch linux64 arch doppler chamber sops dotenv start call runas",
+)
+
+func namesOf(lists ...string) map[string]bool {
+	out := map[string]bool{}
+	for _, list := range lists {
+		for _, name := range strings.Fields(list) {
+			out[name] = true
+		}
+	}
+	return out
 }
 
-// nameOfProgram returns the name by which a word would be a program of
-// runsOtherCode: without its directories, in small letters, and without the
-// ending of a program or a version, as python3.12 and Bash.EXE have them.
-func nameOfProgram(word string) string {
+// endOfVersion finds the version at the end of the name of a program, as
+// bash-5.2, python3.12m and node-18 have one. It takes two letters behind
+// the digits at most, so that a name as go2rtc is no go.
+var endOfVersion = regexp.MustCompile(`[-.]?[0-9][0-9.]*[a-z]{0,2}$`)
+
+// nameOfProgram returns the name by which a word would be a program of the
+// lists: without its directories, in small letters, and without the endings
+// of a program, of a build, and of a version, as python3.12-dbg, sh.distrib
+// and Bash.EXE have them. A word with a colon that is not the one of a drive,
+// as an ARN or a URL, is the name of no program: ok is false.
+func nameOfProgram(word string) (name string, ok bool) {
+	if strings.Contains(word[len(filepath.VolumeName(word)):], ":") {
+		return "", false
+	}
 	separators := "/"
 	if withDrives {
 		separators += `\`
 	}
-	name := strings.ToLower(word[strings.LastIndexAny(word, separators)+1:])
-	for _, ending := range []string{".exe", ".com", ".bat", ".cmd"} {
-		name = strings.TrimSuffix(name, ending)
+	name = strings.ToLower(word[strings.LastIndexAny(word, separators)+1:])
+	for again := true; again; {
+		again = false
+		for _, ending := range []string{".exe", ".com", ".bat", ".cmd", ".distrib", ".real", ".orig", ".bin", "-dbg", "-debug", "-static"} {
+			if short := strings.TrimSuffix(name, ending); short != name && short != "" {
+				name, again = short, true
+			}
+		}
+		if short := endOfVersion.ReplaceAllString(name, ""); short != name && short != "" {
+			name, again = short, true
+		}
 	}
-	if short := strings.TrimRight(name, "0123456789."); short != "" {
-		name = short
-	}
-	return name
+	return name, name != ""
 }
 
-// assignment finds a word that sets a variable for the command, as a shell
-// reads one in front of the program.
-var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+// kindOfProgram says for which kind of program a word is taken, or "".
+// first says that the word is where a program stands: the first of the
+// command behind the variables, or the one behind a word "--".
+func kindOfProgram(word string, first bool) errtext.Text {
+	name, ok := nameOfProgram(word)
+	switch {
+	case !ok:
+	case shellsAndInterpreters[name] || strings.HasPrefix(name, "qemu-"):
+		return errtext.Own(" is taken for a shell or an interpreter, which takes what it runs from its arguments or from the directory that it runs in. " +
+			"Such a name is refused wherever it is a word of the command, also behind a \"=\"")
+	case first && projectTools[name]:
+		return errtext.Own(" is taken for a tool that builds or runs a project, which reads the files of the directory that it runs in. " +
+			"Such a name is refused as the program of the command and behind a word \"--\", and passes as another argument")
+	case first && wrappers[name]:
+		return errtext.Own(" is taken for a program that runs the command behind it, so that tfbraid would have to read that one as well. " +
+			"Such a name is refused as the program of the command and behind a word \"--\", and passes as another argument")
+	}
+	return errtext.Text{}
+}
+
+// assignment finds a word that sets a variable for the command, or adds to
+// one, as a shell reads it in front of the program.
+var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
 
 // partsOfWord returns what a word of a command can name: the word, and what
 // follows each "=" in it, as the value of an option or of a variable. Where
@@ -133,24 +181,28 @@ func inCheckout(top, path string) (in, found bool) {
 // commandOutsideOfCheckout refuses the command of a credential_process unless
 // it is a program outside of the checkout top with plain arguments that name
 // nothing in it. It is asked where another commit than the base is checked
-// out. by is what names the command, and lead returns the paths that a name
-// in it stands for, in each directory that the command runs in.
+// out, or where the files of the work tree are not those of the commit. by
+// is what names the command, and lead returns the paths that a name in it
+// stands for, in each directory that the command runs in.
+//
+// A command cannot be read if it has a sign that a shell reads in its own way
+// or a quote that is not closed. That is asked first: a word beside such a
+// sign is not what the shell takes for a word.
 //
 // A word names something of the checkout if it is there as it is written, as
 // what follows a "=" in it, or as a part of a list that a variable in front of
-// the program is set to. A word that is a name alone, with no separator
-// of paths and no "=", and that is not the program, names something only if
-// that is no directory: a name alone of a directory is what a profile or an
-// environment is called, the tools that run a directory by such a name are
-// in runsOtherCode, and what a program does with its arguments is not
-// followed in any case. A word without a directory is looked for in the
-// directories that the command runs in, and the program in those of PATH as
-// well, with the endings of PATHEXT where paths have drives.
+// the program is set to. A word without a directory is looked for in the
+// directories that the command runs in, and in those of PATH, with the
+// endings of PATHEXT where paths have drives. A word that is a name alone,
+// with no separator of paths and no "=", and that is not the program, names
+// something only if that is no directory: a name alone of a directory is
+// what a profile or an environment is called, and what a program does with
+// its arguments is not followed in any case.
 //
-// A command cannot be read if it has a sign that a shell reads in its own way
-// or a quote that is not closed, or if a word of it is a program of
-// runsOtherCode. The words of the command are never in the error but for the
-// one that is refused: an argument can be a secret.
+// A command cannot be read either if a word of it is the name of a program
+// that takes what it runs from elsewhere (kindOfProgram). The words of the
+// command are never in the error but for the one that is refused: an
+// argument can be a secret.
 func commandOutsideOfCheckout(top, command, by string, lead func(name string) []string) error {
 	list, closed := wordsOf(command)
 	if len(list) == 0 {
@@ -158,59 +210,16 @@ func commandOutsideOfCheckout(top, command, by string, lead func(name string) []
 	}
 	names := func(word, path string) error {
 		return ofCommand(errtext.Errorf("the command that %s names has the word %s, which stands for %s, a file or a directory of the repository or in the checkout, "+
-			"and another commit than the base is checked out: what the command runs or reads there can be of the change, and a program of the repository can read other files of it. "+
+			"and another commit than the base is checked out, or the files here are not those of the commit: what the command runs or reads there can be of the change, and a program of the repository can read other files of it. "+
 			"Such a file is not compared with the base. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, "+
 			"get the credentials in a step before this one, or name a program outside of the checkout by its whole path, with arguments that name nothing in the checkout",
 			by, errtext.Name(word), errtext.Name(path)), top, path, true)
 	}
 	unread := func(why errtext.Text) error {
-		return ofCommand(errtext.Errorf("the command that %s names cannot be read for the files that it runs: %s. Another commit than the base is checked out, "+
-			"so a file of the change can be among them. Write the command as a program outside of the checkout, by its whole path or as PATH has it, with plain arguments, "+
-			"and put everything else into that program. Or run tfbraid in a checkout of the base, where plan and apply take the change by -head, or get the credentials in a step before this one",
+		return ofCommand(errtext.Errorf("the command that %s names cannot be read for the files that it runs: %s. Another commit than the base is checked out, or the files here are not those of the commit, "+
+			"so a file of the change can be among them. Name a program outside of the checkout by its whole path, with plain arguments, "+
+			"and put everything else into that program, as a script outside of the checkout. Or run tfbraid in a checkout of the base, where plan and apply take the change by -head, or get the credentials in a step before this one",
 			by, why), top, "", false)
-	}
-	// The words with blanks are read once more as commands of their own: a
-	// program can take one for a command.
-	separators := "/"
-	if withDrives {
-		separators += `\`
-	}
-	all, program := []string{}, -1
-	for i, word := range list {
-		if program < 0 && !(assignment.MatchString(word) && !withDrives) {
-			program = len(all)
-		}
-		all = append(all, word)
-		if strings.ContainsAny(word, " \t") {
-			all = append(all, strings.Fields(word)...)
-		}
-		if i > 255 {
-			return unread(errtext.Own("it has more words than tfbraid reads"))
-		}
-	}
-	for i, word := range all {
-		for _, part := range partsOfWord(word, program < 0 || i < program) {
-			if err := told(part, by); err != nil {
-				return err
-			}
-			places := lead(part)
-			if i == program && part == word && filepath.Base(word) == word && filepath.VolumeName(word) == "" {
-				places = append(places, inPath(word, lead)...)
-			}
-			// A name alone that is not the program is refused for a file, and
-			// not for a directory: profiles and environments are called as
-			// directories are.
-			nameAlone := i != program && part == word && !strings.ContainsAny(word, separators+"=") && word != "." && word != ".." && filepath.VolumeName(word) == ""
-			for _, path := range places {
-				if in, _ := inCheckout(top, path); !in {
-					continue
-				}
-				if info, err := os.Stat(path); nameAlone && err == nil && info.IsDir() {
-					continue
-				}
-				return names(word, path)
-			}
-		}
 	}
 	anywhere, outside := signsOfShell()
 	quote := rune(0)
@@ -227,17 +236,75 @@ func commandOutsideOfCheckout(top, command, by string, lead func(name string) []
 	if !closed {
 		return unread(errtext.Own("a quote in it is not closed"))
 	}
-	for i, word := range all {
-		if always, is := runsOtherCode[nameOfProgram(word)]; is && (always || i == program) {
-			return unread(errtext.Own("the word ").Then(errtext.Name(word)).Then(errtext.Own(" is a shell, an interpreter, a tool that builds or runs a project, or a program that runs another command. " +
-				"Such a program takes what it runs from its arguments or from the directory that it runs in, which is in the checkout")))
+	if len(list) > 256 {
+		return unread(errtext.Own("it has more words than tfbraid reads"))
+	}
+	separators := "/"
+	if withDrives {
+		separators += `\`
+	}
+	// The words with blanks are read once more as commands of their own: a
+	// program can take one for a command. first has the places where a
+	// program stands, and sets those of the variables in front of it.
+	type place struct {
+		word                 string
+		program, first, sets bool
+	}
+	var all []place
+	begun, behindDashes := false, false
+	for _, word := range list {
+		at := place{word: word, first: behindDashes}
+		switch {
+		case !begun && assignment.MatchString(word) && !withDrives:
+			at.sets = true
+		case !begun:
+			at.program, at.first, begun = true, true, true
+		}
+		behindDashes = word == "--"
+		all = append(all, at)
+		if strings.ContainsAny(word, " \t") {
+			for _, part := range strings.Fields(word) {
+				all = append(all, place{word: part})
+			}
+		}
+	}
+	for _, at := range all {
+		word := at.word
+		for _, part := range partsOfWord(word, at.sets) {
+			if err := told(part, by); err != nil {
+				return err
+			}
+			places := lead(part)
+			if filepath.Base(part) == part && filepath.VolumeName(part) == "" && part != "." && part != ".." {
+				places = append(places, inPath(part, lead)...)
+			}
+			// A name alone that is not the program is refused for a file, and
+			// not for a directory: profiles and environments are called as
+			// directories are.
+			nameAlone := !at.program && part == word && !strings.ContainsAny(word, separators+"=") && word != "." && word != ".." && filepath.VolumeName(word) == ""
+			for _, path := range places {
+				if in, _ := inCheckout(top, path); !in {
+					continue
+				}
+				if info, err := os.Stat(path); nameAlone && err == nil && info.IsDir() {
+					continue
+				}
+				return names(word, path)
+			}
+		}
+	}
+	for _, at := range all {
+		for i, part := range partsOfWord(at.word, false) {
+			if kind := kindOfProgram(part, at.first && i == 0); kind != (errtext.Text{}) {
+				return unread(errtext.Own("the word ").Then(errtext.Name(at.word)).Then(kind))
+			}
 		}
 	}
 	return nil
 }
 
 // inPath returns the places where a program without a directory in its name
-// is looked for: the directories of PATH, of which one that is not whole is
+// is looked for, and so those where a word that is such a name can be one: the directories of PATH, of which one that is not whole is
 // in the directory that the command runs in. Where paths have drives, the
 // name is tried with each ending of PATHEXT, in the directory that the
 // command runs in as well.

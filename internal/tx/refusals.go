@@ -85,7 +85,8 @@ func (e settingsOfRepository) finding() report.Finding {
 				"what the command runs or reads there can be of the change, and it is not compared with the base."
 		} else {
 			f.Message += "tfbraid cannot read the command for the files that it runs: it has a sign that a shell reads in its own way, " +
-				"or a word of it is a shell, an interpreter, a tool that builds or runs a project, or a program that runs another command. A file of the change can be among those files."
+				"a word of it is taken for a shell or an interpreter, or its program, or the word behind a word \"--\", is taken for a tool that builds or runs a project " +
+				"or for a program that runs another command. A file of the change can be among those files."
 		}
 		f.Message += " The command says with which account tfbraid and the engine work, so a change may not say what it runs. " +
 			"Nothing was planned or applied. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, get the credentials in a step before this one, " +
