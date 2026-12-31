@@ -10,6 +10,14 @@ three newest minors, 1.15 to 1.17, and on OpenTofu 1.6 and 1.11 to 1.13, and wit
 flow also on a real AWS account; rollback with the built-in resource only. Try it
 on a state you can afford to repair.
 
+The state stays in your backend, and tfbraid writes it with `state push`. That
+of several pushes at the same time the backend accepts one is tested with these
+backends: `local`; `s3`, against an emulator, and the end-to-end runs on a real
+AWS account had the state there; `gcs` and `azurerm`, against emulators only
+(fake-gcs-server and Azurite), and not on an account of Google Cloud or Azure.
+With any other backend it is not tested. The backend must have a lock, and
+tfbraid does not check that it has one.
+
 ## Install
 
 - The GitHub Action, described in [GitHub Actions](usage/github-actions.md), needs no install.

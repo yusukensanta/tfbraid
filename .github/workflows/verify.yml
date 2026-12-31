@@ -108,6 +108,85 @@ jobs:
       - if: failure()
         run: docker logs azurite
 
+  # The commit with the state in a gcs and in an azurerm backend (DESIGN.md
+  # 13.7): of several pushes from one snapshot, the backend accepts one. Both
+  # are emulators, the two of the jobs above, and each engine has backends of
+  # its own, so every engine of `contract` runs. The engine asks for the blob
+  # service by the name of the account: the script gives it a proxy that leads
+  # from that name to Azurite, and Azurite has a certificate for that name.
+  backends:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [terraform, tofu]
+        version: ["1.6", "1.15", "1.16", "1.17", "1.11", "1.12", "1.13"]
+        exclude:
+          - { engine: terraform, version: "1.11" }
+          - { engine: terraform, version: "1.12" }
+          - { engine: terraform, version: "1.13" }
+          - { engine: tofu, version: "1.15" }
+          - { engine: tofu, version: "1.16" }
+          - { engine: tofu, version: "1.17" }
+    env:
+      STORAGE_EMULATOR_HOST: 127.0.0.1:4443
+      AZURITE_BLOB: https://127.0.0.1:10000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.engine == 'terraform'
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ~${{ matrix.version }}.0
+          terraform_wrapper: false # it rewrites exit codes and output
+      - if: matrix.engine == 'tofu'
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ~${{ matrix.version }}.0
+          tofu_wrapper: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install the emulator of GCS
+        env:
+          MODULE: github.com/fsouza/fake-gcs-server@v1.56.1
+          SUM: h1:K03sAvbLvDz4hAynpCCUqnNRp+ik9JFSvHbkD/wTPOU=
+        run: |
+          test "$(go mod download -json "$MODULE" | jq -r .Sum)" = "$SUM"
+          go install github.com/fsouza/fake-gcs-server@v1.56.1
+      # With -public-host: the engine reads an object by its path, which the
+      # emulator answers for that host only.
+      - name: Start the emulator of GCS
+        run: |
+          "$(go env GOPATH)/bin/fake-gcs-server" -scheme http -host 127.0.0.1 -port 4443 \
+            -public-host "$STORAGE_EMULATOR_HOST" -backend memory >"$RUNNER_TEMP/gcs.log" 2>&1 &
+          curl -sS --fail --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null "http://$STORAGE_EMULATOR_HOST/storage/v1/b"
+      # The key of the account is made here and opens nothing but this server.
+      - name: Start Azurite
+        run: |
+          mkdir "$RUNNER_TEMP/azurite" && cd "$RUNNER_TEMP/azurite"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=azurite \
+            -addext subjectAltName=IP:127.0.0.1,DNS:account1.blob.core.windows.net -keyout key.pem -out cert.pem
+          chmod 644 key.pem
+          AZURITE_ACCOUNTS="account1:$(openssl rand -base64 32)"
+          export AZURITE_ACCOUNTS
+          docker run -d --name azurite -p 127.0.0.1:10000:10000 -v "$PWD:/tls:ro" -e AZURITE_ACCOUNTS \
+            mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec \
+            azurite-blob --blobHost 0.0.0.0 --inMemoryPersistence --disableTelemetry \
+            --cert /tls/cert.pem --key /tls/key.pem
+          curl -sS --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null --cacert cert.pem "$AZURITE_BLOB/"
+          {
+            echo "AZURITE_ACCOUNTS=$AZURITE_ACCOUNTS"
+            echo "AZURITE_CERT=$PWD/cert.pem"
+          } >>"$GITHUB_ENV"
+      - run: spikes/assumptions/backends.sh ${{ matrix.engine }}
+      - if: failure()
+        run: |
+          cat "$RUNNER_TEMP/gcs.log"
+          docker logs azurite
+
   # The coordinator in Postgres against two servers, PostgreSQL 16 and 18. The
   # role has a password that this run makes, in a file where libpq looks for
   # it, as a job of a user has it: nothing but that file and PGUSER tells

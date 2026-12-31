@@ -190,6 +190,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `s3` | the S3 coordinator against RustFS |
 | `gcs` | the GCS coordinator against fake-gcs-server |
 | `azblob` | the coordinator in Azure Blob Storage against Azurite |
+| `backends` | the commit with the state in a `gcs` and an `azurerm` backend, against fake-gcs-server and Azurite, on the engines of `contract`: of several pushes from one snapshot, one is accepted (`spikes/assumptions/backends.sh`) |
 | `postgres` | the coordinator in Postgres against PostgreSQL 16 and 18, with a password in a passfile and without TLS; and a change from plan to land with Terraform 1.17 |
 | `e2e` | `e2e/aws.sh` against moto, with `E2E_FULL=1` |
 | `predicted` | `e2e/predicted` against moto, with OpenTofu 1.13: the calls of the AWS provider against the built-in policy |
