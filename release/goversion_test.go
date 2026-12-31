@@ -208,8 +208,8 @@ func TestImageIsBuiltWithTheGoOfGoMod(t *testing.T) {
 
 // A tag can be moved to another image. Every image that the Dockerfile
 // starts from is named by its digest as well, and the tag stays, for the
-// reader and for the test of the Go version (CONTRIBUTING.md, "Continuous
-// integration").
+// reader and for the test of the Go version (CONTRIBUTING.md, "What is
+// downloaded").
 func TestImagesOfTheDockerfileAreByDigest(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "Dockerfile"))
 	if err != nil {

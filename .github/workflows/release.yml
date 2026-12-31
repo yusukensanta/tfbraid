@@ -133,10 +133,15 @@ jobs:
           persist-credentials: false
       # The last stage of the Dockerfile runs commands of the target, so arm64
       # needs an emulator.
+      # The image of the emulator by its digest, and fetched for every run:
+      # a copy from the cache of the repository is not compared with it.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
-      - run: docker buildx create --use
+          image: tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          cache-image: false
+      # The builder is an image too. Without a name, the newest one is fetched.
+      - run: docker buildx create --use --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
       - if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -173,7 +178,9 @@ jobs:
           docker build --builder default --tag tfbraid:tofu - <<'DOCKERFILE'
           FROM tfbraid:check
           ARG TOFU=1.13.11
+          ARG TOFU_SHA256=3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba
           RUN wget -q -O /tmp/tofu.zip "https://github.com/opentofu/opentofu/releases/download/v${TOFU}/tofu_${TOFU}_linux_amd64.zip" \
+           && echo "${TOFU_SHA256}  /tmp/tofu.zip" | sha256sum -c - \
            && unzip -q /tmp/tofu.zip tofu -d /usr/local/bin && rm /tmp/tofu.zip
           DOCKERFILE
           docker run --rm --entrypoint tofu tfbraid:tofu version

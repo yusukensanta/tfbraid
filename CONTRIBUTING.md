@@ -164,9 +164,36 @@ is merged. The workflows are kept small so that merging stays fast:
 Start it by hand, on the branch of a change that touches what it covers, from
 the Actions page or with `gh workflow run verify.yml --ref <branch>`.
 
-The ruleset of `main` forbids deleting it and force-pushing to it. Third-party
-actions and container images are pinned to a commit or digest. Dependabot
-proposes updates for Go modules, actions, and the Dockerfile.
+The ruleset of `main` forbids deleting it and force-pushing to it.
+
+## What is downloaded
+
+What the build, the image, and the tests download is named by a version and by
+a commit, a digest, or a checksum, so that two builds of one commit fetch the
+same. The tests in [release/pins_test.go](release/pins_test.go) read the
+Dockerfile, the workflows, `action.yml`, and the scripts, and fail for a
+download without one. A pin is moved in a pull request of its own:
+
+| What | How it is named | How it is moved |
+|---|---|---|
+| A Go module of the code | `go.mod`, with its checksum in `go.sum` | Dependabot proposes it; by hand, `go get module@version` and `go mod tidy` |
+| An action | `owner/repository@<commit> # vX.Y.Z` | Dependabot proposes it; by hand, the commit is the one that `git ls-remote --tags https://github.com/owner/repository` prints for the tag, in the line that ends in `^{}` if there is one |
+| An image: the two of the Dockerfile, the servers that `verify.yml` tests against, and the emulator and the builder of the job `image` of the release | `name:tag@sha256:<digest>`, the digest of the index, which has every platform | Dependabot proposes the two of the Dockerfile, and the others are moved by hand: `docker buildx imagetools inspect name:tag` prints the digest. For the image of Go, see [The version of Go](#the-version-of-go) |
+| A package of Alpine in the Dockerfile | `name=version-rN` | by hand: `docker run --rm alpine:3.25 sh -c 'apk update -q && apk policy git ca-certificates'` prints the versions that the branch has now |
+| A program of Go that the tests install or run: the emulator of GCS, govulncheck | `path@vX.Y.Z` in the command, and `MODULE` and `SUM` of the step, which the step compares before | by hand, the version in both places, and as `SUM` what `go mod download -json module@version \| jq -r .Sum` prints |
+| The archive of OpenTofu that the release adds to the image to try it, as `docs/usage.md` shows it | its version and its SHA-256 | by hand, in both files: the line of the archive in `tofu_X.Y.Z_SHA256SUMS` of that release of OpenTofu |
+
+Alpine keeps one version of a package in a branch. When it replaces one, for a
+vulnerability mostly, the build of the image fails with a package that is not
+there, in the job `docker` of `verify.yml`: move the version then. The packages
+that these two need are not named, and are the ones that the branch has on the
+day of the build.
+
+Not named so, and the tests do not look at them: the engines that
+`setup-terraform` and `setup-opentofu` install, which are the newest patch of a
+minor version on purpose, or the newest release; the providers that the engines
+download; the Go that `setup-go` installs, which is the version of `go.mod`;
+and the machines of GitHub that the jobs run on.
 
 ## The version of Go
 

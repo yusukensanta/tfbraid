@@ -19,6 +19,9 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # git: tfbraid reads the base and the change from the repository.
-RUN apk add --no-cache ca-certificates git
+# Each package is named by its version. Alpine keeps one version of a package
+# in a branch, so the build fails when that one is replaced, and the version
+# here is moved then: see CONTRIBUTING.md.
+RUN apk add --no-cache ca-certificates=20261020-r0 git=2.56.1-r0
 COPY --from=build /tfbraid /usr/local/bin/tfbraid
 ENTRYPOINT ["tfbraid"]

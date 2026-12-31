@@ -22,7 +22,10 @@ The image contains tfbraid and git, and no engine. Add yours:
 ```dockerfile
 FROM ghcr.io/yusukensanta/tfbraid:latest
 ARG TOFU=1.13.11
+# Of tofu_1.13.11_linux_amd64.zip, from tofu_1.13.11_SHA256SUMS of that release.
+ARG TOFU_SHA256=3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba
 RUN wget -q -O /tmp/tofu.zip "https://github.com/opentofu/opentofu/releases/download/v${TOFU}/tofu_${TOFU}_linux_amd64.zip" \
+ && echo "${TOFU_SHA256}  /tmp/tofu.zip" | sha256sum -c - \
  && unzip -q /tmp/tofu.zip tofu -d /usr/local/bin && rm /tmp/tofu.zip
 ```
 
