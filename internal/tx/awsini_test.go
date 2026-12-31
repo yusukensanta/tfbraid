@@ -1,8 +1,10 @@
 package tx
 
 import (
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -98,5 +100,114 @@ func TestSettingsAreReadAsTheSDKReadsThem(t *testing.T) {
 	}
 	if differ > 20 {
 		t.Errorf("%d differ in all", differ)
+	}
+}
+
+// The copy of the reader of the SDK in awsini.go is of one version of the
+// SDK. When go.mod has another one, the reader can have changed.
+func TestTheSDKIsTheOneThatItsReaderWasCopiedFrom(t *testing.T) {
+	mod, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s*github\.com/aws/aws-sdk-go-v2/config (v\S+)`).FindSubmatch(mod)
+	if m == nil {
+		t.Fatal("go.mod does not name github.com/aws/aws-sdk-go-v2/config")
+	}
+	if has := string(m[1]); has != sdkOfSettings {
+		t.Errorf("go.mod has github.com/aws/aws-sdk-go-v2/config %s, and internal/tx/awsini.go was read against %s: read internal/ini of %s again "+
+			"(tokenize.go, parse.go, strings.go), make settingsAsTheSDK read as it does, and then change the constant sdkOfSettings", has, sdkOfSettings, has)
+	}
+}
+
+// Files that nobody would write, made of the pieces that a reader can take
+// in more than one way, are read as the SDK reads them: as a file with
+// settings, where a profile is "[profile p]", and as one with credentials,
+// where it is "[p]". The seed is fixed, so every run has the same files.
+func TestSettingsMadeAtRandomAreReadAsTheSDKReadsThem(t *testing.T) {
+	for _, v := range []string{"AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"} {
+		t.Setenv(v, "")
+	}
+	const files = 20000
+	random := rand.New(rand.NewPCG(20261231, 7))
+	keys := []string{"web_identity_token_file", "ca_bundle", "credential_process"}
+	pieces := []string{" ", " ", "\t", "\r", "\x00", "\ufeff", "\v", "\f", "\u00a0", "\u2003", `"`, `"`, "'", "#", ";", " #", " ;", "\t#", "[", "]", "=", "=", ":", " = ",
+		"a", "ci/token", "sh", "x y", "region", "s3", "KEY", "KEY", "UPPER"}
+	heads := map[bool][]string{
+		false: {"[profile p]", "[profile p]", "[ profile\tp ]", "[profile p] # x", "[profile p]#x", "[profile q]", "[default]", "[sso-session s]", "[services v]", "[q]", "[profile p q]", "[]", "[profile p", "\ufeff[profile p]", " [profile p]", "[profile p];"},
+		true:  {"[p]", "[p]", "[ p ]", "[p] ; x", "[q]", "[default]", "[profile p]", "[p q]", "[]", "[p", "\ufeff[p]", "\t[p]", "[sso-session s]"},
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "settings")
+	load := func(contents string, credentials bool) (config.SharedConfig, error) {
+		if err := os.WriteFile(file, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return config.LoadSharedConfigProfile(t.Context(), "p", func(o *config.LoadSharedConfigOptions) {
+			if o.ConfigFiles, o.CredentialsFiles = []string{file}, []string{}; credentials {
+				o.ConfigFiles, o.CredentialsFiles = []string{}, []string{file}
+			}
+		})
+	}
+	differ, skipped, set := 0, 0, 0
+	for n := range files {
+		// One of the three keys in a file: the SDK refuses a profile with a
+		// program and a token, which says nothing about how it reads.
+		key, credentials := keys[n%len(keys)], n%2 == 1
+		section, role := "profile p", "[profile p]\nrole_arn = arn:aws:iam::123456789012:role/r\n"
+		if credentials {
+			section, role = "p", "[p]\nrole_arn = arn:aws:iam::123456789012:role/r\n"
+		}
+		var b strings.Builder
+		if random.IntN(5) > 0 {
+			b.WriteString(heads[credentials][random.IntN(2)] + "\n") // most files have the profile
+		}
+		for range 1 + random.IntN(8) {
+			switch kind := random.IntN(8); {
+			case kind == 0:
+				b.WriteString(heads[credentials][random.IntN(len(heads[credentials]))])
+			default:
+				if kind < 4 { // a line that sets the key, or looks as if it did
+					b.WriteString([]string{"", "", "", " ", "\t"}[random.IntN(5)] + []string{key, key, strings.ToUpper(key), "region"}[random.IntN(4)] + []string{"=", " = ", ":", " : ", "\t=", " "}[random.IntN(6)])
+				}
+				for range random.IntN(7) {
+					piece := pieces[random.IntN(len(pieces))]
+					b.WriteString(strings.NewReplacer("KEY", key, "UPPER", strings.ToUpper(key)).Replace(piece))
+				}
+			}
+			b.WriteString([]string{"\n", "\n", "\n", "\r\n"}[random.IntN(4)])
+		}
+		contents := b.String()
+		shared, err := load(contents, credentials)
+		if err != nil && strings.Contains(err.Error(), "requires role_arn") {
+			shared, err = load(contents+role, credentials)
+		}
+		want := ""
+		if err == nil {
+			want = map[string]string{"web_identity_token_file": shared.WebIdentityTokenFile, "ca_bundle": shared.CustomCABundle, "credential_process": shared.CredentialProcess}[key]
+		} else if !strings.Contains(err.Error(), "failed to get shared config profile") {
+			if skipped++; skipped <= 5 {
+				t.Logf("%q: %v", contents, err)
+			}
+			continue
+		}
+		got := ""
+		for _, s := range settingsAsTheSDK(contents) {
+			if s.key == key && s.section == section {
+				got = s.value
+			}
+		}
+		if got != "" {
+			set++
+		}
+		if got != want {
+			if differ++; differ <= 20 {
+				t.Errorf("%q, credentials %v: %s is %q, and the SDK has %q", contents, credentials, key, got, want)
+			}
+		}
+	}
+	// The files have to say something, or the comparison says nothing.
+	if skipped > 0 || differ > 20 || set < files/4 {
+		t.Errorf("of %d files, %d differ, %d were not compared, and %d set the key", files, differ, skipped, set)
 	}
 }

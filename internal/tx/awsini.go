@@ -10,13 +10,18 @@ import "strings"
 // config.LoadSharedConfigProfile on a table of files
 // (TestSettingsAreReadAsTheSDKReadsThem). Whoever moves the version of the
 // SDK in go.mod reads these files of it again, and the test fails where the
-// two differ on a case of its table (CONTRIBUTING.md, "Pinned versions").
+// two differ on a case of its table, or on a file that another test makes at
+// random (CONTRIBUTING.md, "Pinned versions").
 //
 // What differs from a reading line by line: a pair of quotes around a value
 // is not part of it; a comment begins at the first " #", " ;", or the same
 // after a tab, wherever it is; and a line that begins with a blank goes on
 // with the value of the line before it, behind a line break, or is a setting
 // of its own if it has a "=" or a ":".
+
+// sdkOfSettings is the version of github.com/aws/aws-sdk-go-v2/config whose
+// internal/ini this file was read against. A test compares it with go.mod.
+const sdkOfSettings = "v1.34.5"
 
 // awsSetting is one value of a file with settings of AWS, as the SDK has it.
 type awsSetting struct{ section, key, value string }
