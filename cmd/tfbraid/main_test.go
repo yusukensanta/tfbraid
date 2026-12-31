@@ -851,7 +851,7 @@ printf 'apply_on: merge\n' > .tfbraid/config.yaml && git commit -q -a -m merging
 		gitScript(t, f.repo, "git update-ref refs/remotes/origin/main main && git tag origin/main HEAD")
 		for _, args := range [][]string{{"plan"}, {"reconcile", "-dry-run"}, {"land", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {"recover", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {"rollback", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}} {
 			args = slices.Insert(args, 1, "-dir", f.repo, "-base", "origin/main")
-			if got := tfbraid(t, exitError, args...); !strings.Contains(got, "which are different commits") {
+			if got := tfbraid(t, exitOfRefusal(args[0]), args...); !strings.Contains(got, "which are different commits") {
 				t.Errorf("%s: %s", args[0], got)
 			}
 		}
@@ -885,8 +885,9 @@ printf 'apply_on: merge\n' > .tfbraid/config.yaml && git commit -q -a -m merging
 			gitScript(t, f.repo, `git remote add origin /nowhere && git remote add fork /nowhere && git update-ref refs/remotes/origin/main main
 git update-ref refs/remotes/fork/theirs pr && git update-ref refs/remotes/origin/FETCH_HEAD pr && git tag main pr && git checkout -q -f --detach pr && git branch -D -q main pr`)
 			args = slices.Insert(args, 1, "-dir", f.repo, "-base", "main")
-			// A tag of that name on another commit: it is not clear.
-			if got := tfbraid(t, exitError, args...); !strings.Contains(got, `"main" can be refs/tags/main or the branch of origin, refs/remotes/origin/main, which are different commits`) {
+			// A tag of that name on another commit: it is not clear. The
+			// commands that plan, and reconcile, say so with a finding.
+			if got := tfbraid(t, exitOfRefusal(args[0]), args...); !strings.Contains(got, `"main" can be refs/tags/main or the branch of origin, refs/remotes/origin/main, which are different commits`) {
 				t.Errorf("%s: %s", args[0], got)
 			}
 			// No commit: the error says where it was looked for. Another

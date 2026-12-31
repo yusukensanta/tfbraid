@@ -179,7 +179,7 @@ func programsOfTheBase(ctx context.Context, repo, base string, names []string, b
 	if head, err := config.ResolveCommit(ctx, repo, "HEAD"); err == nil && head == is {
 		return nil
 	}
-	return startNothing(tracked, by, false)
+	return startNothing(tracked, by, false, top)
 }
 
 // namesProgram finds what makes such a file start a program: in the settings of
@@ -256,7 +256,7 @@ func CheckSettings(ctx context.Context, dir, base string) error {
 	if err != nil {
 		return err
 	}
-	return startNothing(inRepo, "a variable of the environment", true)
+	return startNothing(inRepo, "a variable of the environment", true, "")
 }
 
 // asTheBaseHas refuses each of the files that a repository has, or that a link of
@@ -324,10 +324,10 @@ func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, 
 			}
 		}
 		if !same && !isolated {
-			return errtext.Errorf("the file %s, to which %s leads, is of the repository or of one in the checkout, or a link on the way to it is, and the base does not have it as it is here: "+
+			return ofRepository(errtext.Errorf("the file %s, to which %s leads, is of the repository or of one in the checkout, or a link on the way to it is, and the base does not have it as it is here: "+
 				"a change, a filter of git, or a newer base made the difference. It has settings of AWS or of the backend, or is a file that they name. These say with which account tfbraid and the engine work "+
 				"and which server they trust, and can name a program that gives them their credentials, so a change may not alter it. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, "+
-				"or write such settings to a file outside of the repository in a step of the job", errtext.Name(name), f.by)
+				"or write such settings to a file outside of the repository in a step of the job", errtext.Name(name), f.by), top, name, real, false)
 		}
 		if !same {
 			return errtext.Errorf("-isolate: the file %s, to which %s leads, is of a repository, "+
@@ -339,8 +339,10 @@ func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, 
 }
 
 // startNothing refuses files that name a program. isolated says that it is
-// asked for a plan with Isolate, which the error is then about.
-func startNothing(files []string, by string, isolated bool) error {
+// asked for a plan with Isolate, which the error is then about. Without it,
+// top is the repository of the work tree, with no link on the way, and the
+// error is one that a report has as a finding (settingsOfRepository).
+func startNothing(files []string, by string, isolated bool, top string) error {
 	for _, file := range files {
 		if info, err := os.Stat(file); err == nil && info.IsDir() {
 			continue // no reader of these takes one
@@ -353,9 +355,9 @@ func startNothing(files []string, by string, isolated bool) error {
 			return errtext.Errorf("-isolate: the file %s, which %s names, cannot be read: %w", errtext.Name(file), by, err)
 		}
 		if namesProgram.Match(data) && !isolated {
-			return errtext.Errorf("the file %s is in the repository, %s names it, and it names a program (credential_process). "+
+			return ofRepository(errtext.Errorf("the file %s is in the repository, %s names it, and it names a program (credential_process). "+
 				"That program would give tfbraid and the engine their credentials, and it, or a file that it reads, can be of the change. "+
-				"Get the credentials in a step before this one, and keep such settings outside of the repository", errtext.Name(file), by)
+				"Get the credentials in a step before this one, and keep such settings outside of the repository", errtext.Name(file), by), top, file, "", true)
 		}
 		if namesProgram.Match(data) {
 			return errtext.Errorf("-isolate: the file %s is in the repository, %s names it, and it names a program "+

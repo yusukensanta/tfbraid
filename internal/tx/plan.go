@@ -378,8 +378,16 @@ var errAddsRoot = errors.New("-isolate-credentials: the base commit does not hav
 	"Merge the root module with its backend block and without resources first, or plan it without -isolate-credentials and with a role that can read nothing else")
 
 // refuse turns the error of a configuration that tfbraid cannot work with
-// into the result of the report, and says so. Any other error it returns.
+// into the result of the report, and says so. So it does with the error of
+// settings of the repository that a change can alter, which is blocked: a
+// person changes the job (refusals.go). Any other error it returns.
 func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused bool, _ error) {
+	if settings := (settingsOfRepository{}); errors.As(err, &settings) {
+		// The report has the rule and the file; the log has what leads to it.
+		logf("%v", err)
+		rep.Result, rep.Findings = report.Blocked, []report.Finding{settings.finding()}
+		return true, nil
+	}
 	var feature unsupported
 	if !errors.As(err, &feature) {
 		return false, err
@@ -440,6 +448,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	repo, rootDir := at.Repo, at.Dir
 	if rep.BaseSHA, err = config.ResolveCommit(ctx, repo, opt.Base); err != nil {
+		_, err := refuseBase(rep, err, logf) // a name that is not clear is a finding
 		return p, err
 	}
 	// For an approval the head has to be the commit itself, by the rule that
@@ -560,7 +569,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, err
 		}
 		if opt.Isolate != nil {
-			if err := startNothing(named, "the backend", true); err != nil {
+			if err := startNothing(named, "the backend", true, ""); err != nil {
 				return p, err
 			}
 		}
@@ -651,7 +660,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), true); err != nil {
 			return p, err
 		}
-	} else if err := programsOfTheBase(ctx, repo, branch.sha, named, "the backend"); err != nil {
+	} else if refused, err := refuse(rep, programsOfTheBase(ctx, repo, branch.sha, named, "the backend"), logf); refused || err != nil {
 		// After the comparison of the backends, which says as a finding that a
 		// change alters such a file. Left is a file as the base has it.
 		//
@@ -659,7 +668,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// branch, and not the base of the plan where a rollback made that one
 		// (target.base): a checkout of the base branch has nothing of a change
 		// for a rollback either, and one of a commit that tfbraid made from the
-		// change does.
+		// change does. With a checkout of the change it is a finding.
 		return p, err
 	}
 	if !sides[0].missing {
@@ -673,7 +682,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			}
 			return nil
 		}
-		if err := filesOfSettings(ctx, repo, branch.sha, filesBy(named, "the backend"), inRoot); err != nil {
+		if refused, err := refuse(rep, filesOfSettings(ctx, repo, branch.sha, filesBy(named, "the backend"), inRoot), logf); refused || err != nil {
 			return p, err
 		}
 	}

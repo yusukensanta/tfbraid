@@ -269,7 +269,7 @@ prediction: a proxy in the job that sees the provider's calls.
 - [x] Policy for Azure core types ([#43](https://github.com/yusukensanta/tfbraid/issues/43))
 - [ ] The commit against GCS and azurerm state backends ([#46](https://github.com/yusukensanta/tfbraid/issues/46))
 - [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
-- [ ] Refusals that are plain errors today as findings with next actions ([#255](https://github.com/yusukensanta/tfbraid/issues/255))
+- [x] Refusals that are plain errors today as findings with next actions ([#255](https://github.com/yusukensanta/tfbraid/issues/255))
 - [ ] A report and outputs from the scripts of the action when they refuse ([#256](https://github.com/yusukensanta/tfbraid/issues/256))
 - [ ] An apply without an approval plans and answers `blocked` with the digest ([#257](https://github.com/yusukensanta/tfbraid/issues/257))
 - [x] The resource types without a rule, named in the report of a plan ([#258](https://github.com/yusukensanta/tfbraid/issues/258))

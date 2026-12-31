@@ -172,6 +172,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 	}
 	repo, rootDir := at.Repo, at.Dir
 	if rep.BaseSHA, err = config.ResolveCommit(ctx, repo, opt.Base); err != nil {
+		_, err := refuseBase(&rep, err, logf) // a name that is not clear is a finding
 		return rep, err
 	}
 	// On a commit from before a landing, what that transaction applied would

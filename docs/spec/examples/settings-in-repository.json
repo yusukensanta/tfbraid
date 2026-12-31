@@ -1,0 +1,19 @@
+{
+  "schema_version": "1",
+  "command": "plan",
+  "result": "blocked",
+  "generated_at": "2026-12-31T09:00:00Z",
+  "findings": [
+    {
+      "code": "SETTINGS_IN_REPOSITORY",
+      "blocking": true,
+      "message": "A file with settings of AWS or of the backend, or a file that such settings name, is of the repository, and the base does not have it as it is here: a change, a filter of git, or a newer base made the difference. These settings say with which account tfbraid and the engine work and which server they trust, so a change may not say them. Nothing was planned or applied. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, or have a step of the job write such settings to a file outside of the repository. The log of the run names what leads to the file. The key names the file.",
+      "keys": [
+        { "key": "cfg:file:ci/aws.conf", "mode": "r" }
+      ],
+      "next_actions": [
+        { "action": "ask_human" }
+      ]
+    }
+  ]
+}

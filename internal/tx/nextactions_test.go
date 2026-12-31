@@ -590,7 +590,7 @@ func TestEveryReportLeavesThroughFinish(t *testing.T) {
 	}
 	slices.Sort(found)
 	// The functions are there to be read: if they move, this follows.
-	want := []string{"Apply", "ForgetBase", "Land", "List", "Plan", "Reconcile", "Recover", "RefuseHead", "Rollback", "ShowMode", "Status", "SwitchBack"}
+	want := []string{"Apply", "ForgetBase", "Land", "List", "Plan", "Reconcile", "Recover", "RefuseHead", "Refused", "Rollback", "ShowMode", "Status", "SwitchBack"}
 	if !slices.Equal(found, want) {
 		t.Errorf("the exported functions that return a report are %q, and the test knows %q", found, want)
 	}

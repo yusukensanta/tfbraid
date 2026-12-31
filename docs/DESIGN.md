@@ -7323,7 +7323,9 @@ Postgres it makes the tables if the schema has none and its role owns the schema
 `-base`, in every command that has it, takes the base branch as the clone has
 it, `origin/main`, or by its bare name, `main`, which is the branch of
 `origin` where the clone has nothing else of that name; a name that is not clear
-is refused, and one that is no commit is an error that says where it was looked
+is refused, with the finding `BASE_NOT_CLEAR` where the command plans or is
+`reconcile` ("Refusals before a plan", below), and one that is no commit is an
+error that says where it was looked
 for (13.7, "Which commit a name stands for"). The action fetches a base of the form
 `origin/main`, and its `command: land` takes no bare name (13.7).
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
@@ -7719,6 +7721,35 @@ that test cannot see is caught where a report leaves a command: a finding
 that blocks and has no next action there gets `ask_human`, and the log says
 that this is an error of tfbraid. The tests fail if that ever happens in
 them.
+
+**Refusals before a plan.** Two refusals that end a command before it plans
+are findings in `plan`, `apply`, `rollback`, and `reconcile`: the result is
+`blocked`, exit code 3, and the next action is `ask_human`
+(examples: [settings](spec/examples/settings-in-repository.json),
+[a base](spec/examples/base-not-clear.json)). Until v0.6.0 each was an error
+with exit code 1, with no code and no next action, so a program could not tell
+what to do (decided on 29 December 2026).
+
+- `SETTINGS_IN_REPOSITORY`: a file with settings of AWS or of the backend, or
+  a file that such settings name, is of the repository, and a change can say
+  what is in it (13.10). Either the base does not have it as it is in the
+  checkout, or it names a program and another commit than the base is checked
+  out. The key is the file, where the repository of the work tree has it, and
+  the log names what leads to it. A person runs the command in a checkout of
+  the base, or has the job write such settings outside of the repository.
+- `BASE_NOT_CLEAR`: the name that was given for the base can stand for more
+  than one commit, or only a ref has it that is not the one that the name is
+  for (13.7, "Which commit a name stands for"). Which commit is meant decides
+  what is trusted, so no program chooses one: a person names the base in full.
+  The log says what the name can be.
+
+Nothing was planned or applied in either case, and the coordinator was not
+written to. The other commands end with the error as before: `status`,
+`show`, `export`, and `mode` have no base of a change, and `land` and
+`recover` were not part of the decision. What `plan -isolate` refuses of
+settings is a refusal of the isolation, and an error. So are a path with a
+drive that is not whole, settings that cannot be read, and a name that is no
+commit.
 
 **When to try again.** A next action can have `not_before`: the time before
 which it is not worth trying, in RFC 3339, in UTC, to the second. The reader
