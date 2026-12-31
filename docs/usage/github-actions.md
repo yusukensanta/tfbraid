@@ -139,7 +139,7 @@ action builds from source at the pinned commit.
 | `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval. After an approval by a comment, the method that the workflow names, which the comment has to name as well |
 | `digest`, `plan-workflow`, `self-approval` | merge after an approval by a comment | `digest` is required: the plan digest that was applied, the output `digest` of the comment about the apply. The other two are as for the approval, which the command asks about again. After a review, in a run on `workflow_run` or `workflow_dispatch`, the first two are refused, and so is every value of `self-approval` but `false` |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
-| `fail-on-blocked` | plan, apply, land, status, reconcile, export, rollback | default: `false` for plan, `true` otherwise. A rollback without `digest` whose plan waits for its approval does not fail the step by default: see [roll back by hand](#roll-back-by-hand) |
+| `fail-on-blocked` | plan, apply, land, status, reconcile, export, rollback | default: `false` for plan, `true` otherwise. A plan with `SETTINGS_IN_REPOSITORY` or `BASE_NOT_CLEAR` fails whatever it says. A rollback without `digest` whose plan waits for its approval does not fail the step by default: see [roll back by hand](#roll-back-by-hand) |
 
 **An input that the command does not use.** The table says which command
 uses which input, and the action has the same as a list, `action/inputs.txt`.
@@ -206,6 +206,14 @@ approved), for merge `merged` and `merge-commit`, and, after a refusal of a merg
 of an approval, `refusal`: why, in one word. The words of a merge are under
 [merge and land in the same run](#merge-and-land-in-the-same-run), and those of an
 approval are with `command: approval` below.
+
+**A plan that was not made fails the step.** Where `tfbraid plan` answers
+`blocked` with `SETTINGS_IN_REPOSITORY` or `BASE_NOT_CLEAR`, nothing was
+planned, and the step fails with exit code 3, also with `fail-on-blocked` set to
+`false`. The outputs, the report, and the comment are as for any blocked plan, so
+a later step or job that is to read them needs `if: ${{ !cancelled() }}`. Every
+other `blocked` of a plan follows `fail-on-blocked`, which is `false` by default
+for plan: there the result says what stands in the way of an apply.
 
 **Where the action refuses before it runs the command**, as for a shallow clone,
 a `base` of another form, or a `tfbraid` that an earlier step installed and that

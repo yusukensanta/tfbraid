@@ -8197,6 +8197,13 @@ checkout of the base branch.
 Where a step does not fail for a blocked result, but for `land`, its log names the codes of the
 findings that block, and nothing else of the report.
 
+A step of `command: plan` does not fail for a blocked result by default: the
+result is a forecast of what an apply would meet. It does fail where the report
+has `SETTINGS_IN_REPOSITORY` or `BASE_NOT_CLEAR`, whatever `fail-on-blocked`
+says, because nothing was planned and a green step would say otherwise to whoever
+reads only the checks (decided on 31 December 2026). The outputs, the report, and
+the comment stay as tfbraid gave them.
+
 **The GitHub Action and recover.** `command: recover` runs `tfbraid recover <tx>`
 for the transaction that the input `tx` names (issue 221, decided on 27 December
 2026: recover first, then rollback, which the next paragraph has). The

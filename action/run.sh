@@ -815,7 +815,19 @@ fi
 if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ] || [ "$waits_for_approval" = true ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
-if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
+# A plan that was refused for settings of the repository, or for a base name
+# that can stand for more than one commit, was not made. A green step would
+# read as a plan that another transaction is in the way of, so the input does
+# not count here (DESIGN.md 13.11). Only the two words of this script are
+# printed.
+not_made=""
+if [ "$cmd" = plan ] && [ "$code" = 3 ]; then
+  not_made=$(jq -r '[.findings[]? | .code | select(. == "SETTINGS_IN_REPOSITORY" or . == "BASE_NOT_CLEAR")] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || not_made=""
+fi
+if [ -n "$not_made" ]; then
+  matches "$not_made" '^[A-Z_]+(, [A-Z_]+)*$' || not_made="a finding"
+  echo "::error title=tfbraid::nothing was planned, blocked by $not_made: the step fails whatever fail-on-blocked says. See the report, and docs/usage/troubleshooting.md"
+elif [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
   if [ -n "$land_tx" ]; then
     echo "tfbraid: blocked: the base branch does not have the commit of the transaction, the clone of this job cannot tell whether it has, or its apply is not finished; see the report"
   elif [ "$cmd" = land ]; then

@@ -184,7 +184,8 @@ inputs:
   fail-on-blocked:
     description: >-
       Whether the step fails when the result is blocked: another transaction is in the way, or
-      a landing was refused.
+      a landing was refused. A plan with the finding SETTINGS_IN_REPOSITORY or BASE_NOT_CLEAR
+      fails whatever this says: nothing was planned.
       Defaults to "false" for plan, where it is a forecast, and "true" otherwise. A rollback
       without digest that is planned and waits for its approval does not fail the step by
       default; one that tfbraid refuses does.

@@ -380,3 +380,59 @@ func TestRunPassesOnTheAnswerToAHead(t *testing.T) {
 		}
 	}
 }
+
+// A plan that tfbraid refused for settings of the repository, or for a base
+// name that is not clear, planned nothing: its step fails, whatever
+// fail-on-blocked says. It leaves what the step of another blocked plan
+// leaves.
+func TestRunFailsAPlanThatWasNotMade(t *testing.T) {
+	finding := func(code string) string {
+		return `{"code": "` + code + `", "blocking": true, "message": "m", "next_actions": [{"action": "ask_human"}]}`
+	}
+	for name, tt := range map[string]struct {
+		command  string
+		findings []string
+		notMade  bool
+	}{
+		"settings":              {"plan", []string{"SETTINGS_IN_REPOSITORY"}, true},
+		"base":                  {"plan", []string{"BASE_NOT_CLEAR"}, true},
+		"settings, beside more": {"plan", []string{"STALE_BASE", "SETTINGS_IN_REPOSITORY"}, true},
+		"another finding":       {"plan", []string{"STALE_BASE"}, false},
+		// Only a plan: the other commands follow the input as before.
+		"settings, apply": {"apply", []string{"SETTINGS_IN_REPOSITORY"}, false},
+	} {
+		for _, input := range []string{"", "false", "true"} {
+			t.Run(name+", fail-on-blocked "+input, func(t *testing.T) {
+				a := newAction(t, tt.command)
+				a.env["INPUT_FAIL_ON_BLOCKED"], a.env["INPUT_AUTO_APPROVE"] = input, "true"
+				a.stub(3)
+				var findings []string
+				for _, code := range tt.findings {
+					findings = append(findings, finding(code))
+				}
+				doc := `{"schema_version": "1", "command": "` + tt.command + `", "result": "blocked", "generated_at": "2026-12-31T00:00:00Z", "findings": [` +
+					strings.Join(findings, ", ") + `]}`
+				followsSchema(t, []byte(doc))
+				a.report(doc)
+				out, code := a.run()
+				// Without the input a plan is green and an apply is not.
+				fails := tt.notMade || input == "true" || input == "" && tt.command != "plan"
+				if want := map[bool]int{true: 3, false: 0}[fails]; code != want {
+					t.Errorf("exit %d, want %d\n%s", code, want, out)
+				}
+				outputs := outputsOf(a)
+				left, err := os.ReadFile(outputs["report"])
+				if outputs["result"] != "blocked" || outputs["exit-code"] != "3" || err != nil || string(left) != doc {
+					t.Errorf("outputs %q, report %s, %v", outputs, left, err)
+				}
+				if a.read("body") == "" {
+					t.Errorf("no comment was written\n%s", out)
+				}
+				said := strings.Contains(out, "\n::error title=tfbraid::nothing was planned")
+				if said != tt.notMade {
+					t.Errorf("the log says that nothing was planned: %t\n%s", said, out)
+				}
+			})
+		}
+	}
+}

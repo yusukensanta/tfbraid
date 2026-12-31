@@ -6,6 +6,24 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.7.0 or older, if a job plans with the action: a step with
+`command: plan` whose report has `SETTINGS_IN_REPOSITORY` or `BASE_NOT_CLEAR` now
+fails, with exit code 3, whatever `fail-on-blocked` says. Nothing was planned in
+either case, and before, the step was green unless `fail-on-blocked` was `true`.
+The outputs, the report, and the comment are as they were: give a later step that
+reads them `if: ${{ !cancelled() }}`. See
+[When something goes wrong](troubleshooting.md).
+
+Upgrading from v0.7.0 or older, if a job or an agent reads the outputs of the
+action: where the action refuses before it runs the command, as for a shallow
+clone, the step now leaves the outputs `result` (`error`) and `exit-code`, and for
+every command but `export` a report and a comment file. A step with
+`command: apply` and `digest` whose `head` is missing or is not the whole ID of a
+commit is now answered by `tfbraid`: `blocked` with `PLAN_CHANGED` and exit code 3,
+where it ended with exit code 1. With `fail-on-blocked` set to `false` such a step
+succeeds, and nothing is planned or applied. See
+[the GitHub Action](github-actions.md).
+
 Upgrading from v0.6.0 or older, if a file with settings of AWS that a job uses has a
 `credential_process`, wherever that file is: while another commit than the base is
 checked out, as in a job for a pull request, the command is no longer compared with the
