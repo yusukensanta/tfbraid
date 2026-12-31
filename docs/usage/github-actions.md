@@ -103,7 +103,7 @@ action builds from source at the pinned commit.
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
 | `digest` | rollback | the digest of the plan of the rollback, `sha256:` and 64 digits, as a run without it gave it as its output. Without it the rollback is planned and nothing is applied; with it that plan is applied, and no other |
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is. A rollback is refused with it: the action applies one by its digest only |
-| `wait` | apply, rollback | how long to queue, such as `15m` |
+| `wait` | apply, rollback | how long to queue, such as `15m`. Nothing is waited for where a transaction in the way is QUARANTINED: the step ends at once, with `recover` as the next action |
 | `actor` | apply, land, reconcile with `apply-base`, recover, rollback | `kind:name`; default: the login that started the workflow, as `human:NAME`, or as `agent:NAME` where the login ends in `[bot]` |
 | `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
 | `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |

@@ -236,6 +236,14 @@ type Decision struct {
 	Blockers []Blocker `json:"blockers,omitempty"`
 }
 
+// NeedsRecover says that a transaction in the way is QUARANTINED. Waiting
+// never ends such a one: only recover does. So a blocked transaction is not
+// queued behind it, whatever else is in the way: what moves by itself would
+// only leave the one that does not.
+func (d Decision) NeedsRecover() bool {
+	return slices.ContainsFunc(d.Blockers, func(b Blocker) bool { return b.Status == Quarantined })
+}
+
 // Reserve claims the whole footprint of tx, or nothing. A PARTIAL transaction
 // may reserve again to retry; it then keeps its old claims as well, because its
 // first attempt may already have changed what they name.
@@ -245,7 +253,10 @@ type Decision struct {
 // already. The mode is read from the same value that the decision is made on.
 //
 // With queue set, a blocked transaction gets or renews a ticket. It must keep
-// calling Reserve to keep its place.
+// calling Reserve to keep its place. It gets none, and loses the one that it
+// has, where a transaction in the way is QUARANTINED (Decision.NeedsRecover):
+// no place is kept where nothing is waited for, and a place that is old
+// enough would be in the way of others.
 func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Registry, Decision, error) {
 	if tx.ID == "" {
 		return reg, Decision{}, errors.New("transaction has no ID")
@@ -323,10 +334,14 @@ func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Regis
 	switch blockers := append(active, queued...); {
 	case len(blockers) > 0:
 		// Reported before staleness: a new plan could not start yet anyway.
-		if queue {
+		d := Decision{Outcome: Blocked, Blockers: blockers}
+		switch {
+		case queue && d.NeedsRecover():
+			reg = reg.withoutTicket(tx.ID)
+		case queue:
 			reg = reg.withTicket(tx, now, opt)
 		}
-		return reg, Decision{Outcome: Blocked, Blockers: blockers}, nil
+		return reg, d, nil
 	case len(landed) > 0 || tx.SnapshotSeq < reg.Floor || outdated:
 		if queue {
 			reg = reg.withTicket(tx, now, opt) // keep the place while planning again

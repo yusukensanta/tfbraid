@@ -314,6 +314,11 @@ could not give it up because the registry was not reachable; the place runs
 out by itself. A run that fails while it asks the registry ends with an error
 and the status PLANNED, and gives up its place in the same way if it can.
 
+A run with `-wait` does not wait where a transaction in its way is
+QUARANTINED, alone or beside others that move by themselves: only `recover`
+moves that one (13.2, "Leases"). It is ABORTED at once, as a run without
+`-wait` is, and has no ticket.
+
 `recover -release` ends a QUARANTINED transaction by way of PARTIAL: it goes
 QUARANTINED, PARTIAL, LANDED in one write of the registry, so nothing sees it
 as PARTIAL, and a PARTIAL transaction goes to LANDED directly (13.7). `land`
@@ -1487,7 +1492,15 @@ QUARANTINED: the answer is the same, with a plan made and nothing reserved or
 applied. A reservation
 that such a transaction is in the way of keeps its conflict finding, with
 `recover` as the next action for that transaction before `wait`: waiting
-does not end it. The `wait` that follows has it as well. Recover does not
+does not end it. So an apply or a rollback with `-wait` does not wait for
+it. It answers at once, as one without `-wait` does, and takes no ticket,
+since a ticket that is old enough is in the way of others (see "Fairness").
+That is so as well where other transactions are in the way that move by
+themselves: once those had landed, the QUARANTINED one would still be
+there, and the answer would only come later. If the transaction that a run
+waits for becomes QUARANTINED meanwhile, the run ends with the next
+question, and that step gives up its ticket. Up to v0.6.0 such a run waited
+for all of its time. The `wait` that follows has it as well. Recover does not
 release what the transaction holds: it leaves it COMMITTED or PARTIAL, and it
 is in the way until it has landed, so the same command right after recover
 is blocked again. Every finding that names the transactions in the way has
@@ -7246,7 +7259,9 @@ Every option that takes a time is read by one parser: `-since` of `status`
 and `export`, `-wait` of `apply` and `rollback`, and `-lease` of `apply`. It
 takes what a duration of Go has and days before it, as in `15m`, `72h`,
 `28d`, or `1d12h`, and nothing below zero. `-wait 0` is not to queue; a
-window and a lease have to be more than nothing.
+window and a lease have to be more than nothing. With any `-wait`, nothing
+is waited for where a transaction in the way is QUARANTINED (13.2,
+"Leases").
 
 `tfbraid rollback <tx>` (13.8) runs in the initialized root module, whose
 repository must have the commits of the transaction. `-base` is the base

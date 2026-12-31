@@ -1103,3 +1103,91 @@ func TestOnlyAPartialTransactionReservesAgain(t *testing.T) {
 		t.Errorf("%+v", d)
 	}
 }
+
+// Waiting never ends a QUARANTINED transaction: only recover does. So a
+// transaction that such a one is in the way of gets no place in the queue,
+// alone or beside one that moves by itself, and loses the place that it took
+// while the other still ran. Nothing else of the registry changes, and what
+// is blocked by transactions that move is queued as before.
+func TestNoPlaceInTheQueueBehindAQuarantinedTransaction(t *testing.T) {
+	late := t0.Add(opt.Lease + opt.TicketTTL/4)
+	// CUT began to apply and fell silent; LIVE failed half way and holds b.
+	held := func(t *testing.T) Registry {
+		reg, _ := reserve(t, New(), newTx("CUT", 0, write("a")), t0, Granted)
+		reg = advance(t, reg, "CUT", t0, Applying)
+		reg, _ = reserve(t, reg, newTx("LIVE", reg.Seq, write("b")), t0, Granted)
+		return advance(t, reg, "LIVE", t0, Applying, Partial)
+	}
+	for _, tt := range []struct {
+		name    string
+		writes  []string
+		at      time.Time
+		recover bool
+		by      []string
+	}{
+		{"only a quarantined one", []string{"a", "c"}, late, true, []string{"CUT"}},
+		{"a quarantined one and one that moves", []string{"a", "b"}, late, true, []string{"CUT", "LIVE"}},
+		{"only one that moves", []string{"b"}, late, false, []string{"LIVE"}},
+		{"one that still has its lease", []string{"a"}, t0, false, []string{"CUT"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := held(t)
+			next, d := reserve(t, reg, newTx("W", reg.Seq, write(tt.writes...)), tt.at, Blocked)
+			var by []string
+			for _, b := range d.Blockers {
+				by = append(by, b.TxID)
+			}
+			if d.NeedsRecover() != tt.recover || !slices.Equal(by, tt.by) {
+				t.Errorf("NeedsRecover = %v by %v, want %v by %v", d.NeedsRecover(), by, tt.recover, tt.by)
+			}
+			if queued := len(next.Tickets) == 1; queued == tt.recover {
+				t.Errorf("tickets = %+v, want one only where waiting helps", next.Tickets)
+			}
+			if _, ok := next.Find("W"); ok {
+				t.Error("a refused transaction is in the registry")
+			}
+		})
+	}
+	t.Run("the place that it had is given up", func(t *testing.T) {
+		reg := held(t)
+		reg, d := reserve(t, reg, newTx("W", reg.Seq, write("a")), t0, Blocked)
+		if d.NeedsRecover() || len(reg.Tickets) != 1 {
+			t.Fatalf("%+v, tickets %+v", d, reg.Tickets)
+		}
+		// Another one waits beside it, for what moves: it keeps its place.
+		// Both keep asking, as a place in the queue needs it.
+		for now := t0; now.Before(late); now = now.Add(opt.TicketTTL / 2) {
+			reg, _ = reserve(t, reg, newTx("V", reg.Seq, write("b")), now, Blocked)
+			if now.Before(t0.Add(opt.Lease)) {
+				reg, _ = reserve(t, reg, newTx("W", reg.Seq, write("a")), now, Blocked)
+			}
+		}
+		if len(reg.Tickets) != 2 {
+			t.Fatalf("tickets = %+v, want those of W and V", reg.Tickets)
+		}
+		reg, d = reserve(t, reg, newTx("W", reg.Seq, write("a")), late, Blocked)
+		if !d.NeedsRecover() || d.Blockers[0].Status != Quarantined {
+			t.Fatalf("%+v", d)
+		}
+		if len(reg.Tickets) != 1 || reg.Tickets[0].TxID != "V" {
+			t.Errorf("tickets = %+v, want that of V only", reg.Tickets)
+		}
+		status(t, reg, "CUT", Quarantined)
+	})
+	t.Run("without a queue nothing is taken away", func(t *testing.T) {
+		reg := held(t)
+		for now := t0; now.Before(late); now = now.Add(opt.TicketTTL / 2) {
+			if now.Before(t0.Add(opt.Lease)) {
+				reg, _ = reserve(t, reg, newTx("W", reg.Seq, write("a")), now, Blocked)
+			}
+		}
+		next, d, err := Reserve(reg, newTx("W", reg.Seq, write("a")), false, late, opt)
+		if err != nil || d.Outcome != Blocked || !d.NeedsRecover() || len(next.Tickets) != 1 {
+			t.Errorf("%+v, %v, tickets %+v", d, err, next.Tickets)
+		}
+	})
+	// A place in the queue is no QUARANTINED transaction, whatever it waits for.
+	if (Decision{Outcome: Blocked, Blockers: []Blocker{{TxID: "T"}, {TxID: "C", Status: Committed}}}).NeedsRecover() {
+		t.Error("a ticket and a COMMITTED transaction need no recover")
+	}
+}

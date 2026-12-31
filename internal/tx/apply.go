@@ -678,10 +678,31 @@ func (opt ApplyOptions) gaveUp(id string, asked registry.Registry) string {
 		}
 		left = asked
 	}
-	if tx, ok := left.Find(id); ok {
+	return statusIn(left, id)
+}
+
+// statusIn is the status of a transaction that reserved nothing in this run
+// and stands in no queue: ABORTED, or what the registry keeps of it.
+func statusIn(reg registry.Registry, id string) string {
+	if tx, ok := reg.Find(id); ok {
 		return string(tx.Status)
 	}
 	return string(registry.Aborted)
+}
+
+// quarantinedIn names the QUARANTINED transactions of a refused reservation for the
+// log.
+func quarantinedIn(d registry.Decision) string {
+	var ids []string
+	for _, b := range d.Blockers {
+		if b.Status == registry.Quarantined {
+			ids = append(ids, b.TxID)
+		}
+	}
+	if len(ids) == 1 {
+		return "transaction " + ids[0] + " is QUARANTINED"
+	}
+	return "the transactions " + strings.Join(ids, ", ") + " are QUARANTINED"
 }
 
 // commit merges the written instances into the shared state and pushes it,

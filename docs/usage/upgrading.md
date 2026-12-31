@@ -21,6 +21,16 @@ its own, or have a step of the job write the file where git does not track it. S
 are the same on the base branch, are not tracked, or lie outside of the checkout goes
 on as before.
 
+Upgrading from v0.6.0 or older: `apply -wait` and `rollback -wait` no longer wait where
+a transaction in the way is QUARANTINED. They end at once, `blocked` with exit code 3,
+as without `-wait`, and take no place in the queue. Before, they waited for all of the
+time and then gave the same answer. The report is as it was: the conflict, with
+`recover` for that transaction as the first next action and a `wait` after it. That is
+so as well where another transaction is in the way that moves by itself, and where the
+transaction that a run waits for becomes QUARANTINED while it waits. A job that is run
+again after such an answer gets it again at once, until `tfbraid recover <tx>`, the
+command of the finding, was run and the transaction has landed.
+
 Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
 next action `recover` with its command. Before, each ended with an error and exit code

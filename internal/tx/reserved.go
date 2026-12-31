@@ -218,7 +218,9 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 // reserveOrQueue reserves the footprint of an apply or of a rollback, or
 // queues for it and waits, for as long as Wait says (DESIGN.md 3.0, 13.2). An
 // apply and a rollback differ in what the step in the registry does, which is
-// reserve, and wait alike.
+// reserve, and wait alike. Neither waits where a transaction in the way is
+// QUARANTINED, alone or beside others: the attempt ends blocked at once, as
+// one without Wait does, with recover as the first next action.
 //
 //   - reserve is that step. It can run more than once, and returns the
 //     registry to store with the decision of the reservation.
@@ -259,24 +261,38 @@ func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, 
 		if decision.Outcome != registry.Blocked {
 			break
 		}
-		if opt.Wait > 0 {
-			m.refused()
-		}
-		wait := time.NewTimer(opt.Poll)
-		if !opt.now().Before(deadline) {
-			wait.Reset(0)
+		// Only recover moves a QUARANTINED transaction, so nothing is
+		// waited for where one is in the way: the answer comes now, and the
+		// reservation has kept no place in the queue (registry.Reserve).
+		// The time in the queue ends here, if an earlier round began it.
+		atOnce := opt.Wait > 0 && decision.NeedsRecover()
+		if atOnce {
+			opt.logf("not waiting: %s, which no waiting ends; \"tfbraid recover\" does", quarantinedIn(decision))
 		} else {
-			opt.logf("waiting for %s", blockers(decision))
+			if opt.Wait > 0 {
+				m.refused()
+			}
+			wait := time.NewTimer(opt.Poll)
+			if !opt.now().Before(deadline) {
+				wait.Reset(0)
+			} else {
+				opt.logf("waiting for %s", blockers(decision))
+			}
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-wait.C:
+			}
 		}
-		select {
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-wait.C:
-		}
-		if err != nil || !opt.now().Before(deadline) {
+		if atOnce || err != nil || !opt.now().Before(deadline) {
 			m.unqueued()
 			rep.Transaction.ID = id()
-			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(id(), reserved)
+			rep.Result = report.Blocked
+			if atOnce {
+				rep.Transaction.Status = statusIn(reserved, id())
+			} else {
+				rep.Transaction.Status = opt.gaveUp(id(), reserved)
+			}
 			// For a rollback this is forecast: it is of no pull request.
 			rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
 			return reserved, true, false, err
