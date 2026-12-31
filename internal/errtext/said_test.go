@@ -344,6 +344,7 @@ var said = []group{
 		`internal/tx: f.by`,
 		`internal/tx: a.noun`,
 		`internal/tx.startNothing: by`,
+		`internal/tx.told: by`, // a variable, or one of the settings of awsPathSetting
 		`internal/isolate: strings.Join(missing, ", ")`,
 		`cmd/tfbraid.withoutLog: check`,
 		`cmd/tfbraid: config.Path`,

@@ -53,25 +53,34 @@ func namedBy(variables []string, at config.Location, here, home string) []settin
 		// Only some of them are lists, and a path can have the separator in it.
 		value := os.Getenv(v)
 		for _, name := range append(filepath.SplitList(value), value) {
-			var names []string
-			switch {
-			case name == "":
-				continue
-			case filepath.IsAbs(name):
-				names = []string{name}
-			default:
-				// Not every reader takes ~ for the home directory: to the others it is
-				// the name of a directory.
-				if rest, ofHome := strings.CutPrefix(name, "~/"); ofHome {
-					names = append(names, home+"/"+rest) // not made shorter either
-				}
-				// tfbraid runs elsewhere than the engine. Nothing is made shorter: a link can be on the way
-				names = append(names, filepath.Join(at.Repo, at.Dir)+"/"+name, here+"/"+name)
-			}
-			out = append(out, filesBy(names, "the variable "+v)...)
+			out = append(out, filesBy(leadsTo(name, at, here, home), "the variable "+v)...)
 		}
 	}
 	return out
+}
+
+// leadsTo returns the files that a name in the settings leads to, for tfbraid,
+// which runs here, and for the engine, which runs in the root module at.
+func leadsTo(name string, at config.Location, here, home string) []string {
+	switch {
+	case name == "":
+		return nil
+	case filepath.IsAbs(name):
+		return []string{name}
+	}
+	var names []string
+	// Not every reader takes ~ for the home directory: to the others it is
+	// the name of a directory.
+	if rest, ofHome := strings.CutPrefix(name, "~/"); ofHome {
+		names = append(names, home+"/"+rest) // not made shorter either
+	}
+	// tfbraid runs elsewhere than the engine.
+	for _, dir := range []string{filepath.Join(at.Repo, at.Dir), here} {
+		if path, ok := from(dir, name); ok {
+			names = append(names, path)
+		}
+	}
+	return names
 }
 
 // atHome returns the places in the home directory, as files. A home directory
@@ -104,6 +113,10 @@ func atHome(home string, places []string, at config.Location, here string) []set
 //
 // A file that only lies in the checkout, as one that a step of the job wrote,
 // is not of the repository, and neither is one that another repository has.
+//
+// The same goes for a file that these settings name in turn, by a variable
+// or in a file, wherever that one is: a token that is exchanged for
+// credentials, certificates, and what a command reads (awspaths.go).
 func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
 	at, err := config.Locate(ctx, dir)
 	if errors.Is(err, config.ErrNoRepository) {
@@ -116,8 +129,11 @@ func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
 		return err
 	}
 	home, _ := os.UserHomeDir()
+	if err := toldByVariables(); err != nil {
+		return err
+	}
 	files := append(namedBy(awsVariables, at, here, home), atHome(home, awsAtHome, at, here)...)
-	if err := asTheBaseHas(ctx, at.Repo, base, files, false); err != nil {
+	if err := asTheBaseHas(ctx, at.Repo, base, append(slices.Clone(files), namedBy(awsFileVariables, at, here, home)...), false); err != nil {
 		return err
 	}
 	// As the base has it, such a file can still name a program that is of the
@@ -126,7 +142,10 @@ func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
 	for i, f := range files {
 		names[i] = f.name
 	}
-	return programsOfTheBase(ctx, at.Repo, base, names, "a variable of the environment or the home directory")
+	if err := programsOfTheBase(ctx, at.Repo, base, names, "a variable of the environment or the home directory"); err != nil {
+		return err
+	}
+	return filesOfSettings(ctx, at.Repo, base, files, func(name string) []string { return leadsTo(name, at, here, home) })
 }
 
 // programsOfTheBase refuses each of the files that the repository of the work
@@ -306,8 +325,8 @@ func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, 
 		}
 		if !same && !isolated {
 			return errtext.Errorf("the file %s, to which %s leads, is of the repository or of one in the checkout, or a link on the way to it is, and the base does not have it as it is here: "+
-				"a change, a filter of git, or a newer base made the difference. It has settings of AWS or of the backend, which say with which account tfbraid and the engine work "+
-				"and can name a program that gives them their credentials, so a change may not alter it. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, "+
+				"a change, a filter of git, or a newer base made the difference. It has settings of AWS or of the backend, or is a file that they name. These say with which account tfbraid and the engine work "+
+				"and which server they trust, and can name a program that gives them their credentials, so a change may not alter it. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, "+
 				"or write such settings to a file outside of the repository in a step of the job", errtext.Name(name), f.by)
 		}
 		if !same {

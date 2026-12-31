@@ -6974,7 +6974,23 @@ while the backend block stays the same. So:
   file that the repository tracks and that names a program is refused as the base has
   it, too: the program can be of the change. That goes for a file that the backend
   names as well, which is compared with the base where the backends are (13.7). A file
-  that git does not track is of the job, and nothing is asked of it. These settings say with which account tfbraid reads a
+  that git does not track is of the job, and nothing is asked of it. The settings name
+  further files, and each of those counts as the base has it in the same way where the
+  repository has it: the token of `AWS_WEB_IDENTITY_TOKEN_FILE`,
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, or `web_identity_token_file`, the certificates
+  of `AWS_CA_BUNDLE` or `ca_bundle`, and what the command of a `credential_process` names
+  by a path, as its program or as an argument. For these the files with settings are
+  read wherever they are, since one that the job wrote can name a file of the
+  repository. A path that is not whole is followed from the two directories that its
+  readers run in, the root module for the engine in the directory of the user and the
+  working directory for tfbraid, as a path in `AWS_CONFIG_FILE` is. A path with a drive
+  that is not whole is an error, since it is in a directory that nobody here knows. A
+  command is read for what is written plainly in it, and not for every way to write
+  one. What a file names that the backend names is compared before the shared state is
+  read, in a root module that the base has (`tx.filesOfSettings`). An `endpoint_url` is
+  no path: it is part of the file that has it, or of the block of the backend. The
+  arguments of a `provider` block are configuration of the commit that is planned, and
+  are not settings of the job. These settings say with which account tfbraid reads a
   coordinator in S3 and the engine a state there, and which program gives them the
   credentials. A plan without `-isolate` runs code of the change in any case, so this
   closes nothing for a plan; it is for the apply, whose approval is of a commit and not
