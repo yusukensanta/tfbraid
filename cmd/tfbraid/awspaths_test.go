@@ -86,3 +86,51 @@ git commit -q -a -m change`)
 		})
 	}
 }
+
+// A file with settings that the backend of the root module names is read
+// wherever it is, by every command: one outside of the repository whose
+// command names a file of the checkout is refused while a change is checked
+// out, and nothing is asked of the coordinator.
+func TestSettingsThatTheBackendNamesOutsideOfTheRepository(t *testing.T) {
+	plainEnvironment(t)
+	store := s3test.New(t)
+	store.May = func(string, string, string) bool { return true }
+	store.NewKeys("tfbraid").Set(t, "")
+	outside := filepath.Join(t.TempDir(), "awsconfig")
+	repo := gitRepository(t, strings.Replace(keysRoot, "use_path_style", `profile = "p"
+    shared_config_files = ["`+outside+`"]
+    use_path_style`, 1)+`
+mkdir ci; echo true > ci/creds.sh
+git add -A && git commit -q -m settings
+git checkout -q -b change
+echo false > ci/creds.sh
+git commit -q -a -m change`)
+	bin, calls := fakeEngines(t)
+	where := []string{"-dir", repo, "-coordinator", "s3://shared/log", "-engine", filepath.Join(bin, "tofu")}
+	commands := [][]string{
+		{"status"}, {"show", "tx1"}, {"export"}, {"mode"}, {"plan", "-base", "main"}, {"apply", "-base", "main", "-auto-approve"},
+		{"rollback", "tx1", "-base", "main", "-auto-approve"}, {"reconcile", "-base", "main", "-dry-run"}, {"land", "tx1", "-base", "main"}, {"recover", "tx1", "-base", "main"},
+	}
+	gitScript(t, repo, "git update-ref refs/remotes/origin/main main")
+	t.Setenv("GITHUB_BASE_REF", "main")
+	t.Chdir(repo)
+	for command, refuses := range map[string]bool{"../" + filepath.Base(repo) + "/ci/creds.sh": true, "ci/creds.sh --json": true, "/usr/local/bin/creds --json": false} {
+		if err := os.WriteFile(outside, []byte("[profile p]\ncredential_process = "+command+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, checkout := range []string{"change", "main"} {
+			gitScript(t, repo, "git checkout -q -f "+checkout)
+			for _, args := range commands {
+				before := len(calls())
+				var out bytes.Buffer
+				var errs lockedBuffer
+				code := run(context.Background(), append(args, where[:len(where)-2*btoi(args[0] == "status" || args[0] == "show" || args[0] == "export" || args[0] == "mode")]...), &out, &errs)
+				refused := strings.Contains(errs.String(), "a file or a directory of the repository or in the checkout") && strings.Contains(errs.String(), "the setting credential_process")
+				asked := len(store.Take()) > 0
+				if refused != (checkout == "change" && refuses) || refused && (code != exitOfRefusal(args[0]) || asked || len(calls()) > before) || !refused && !asked {
+					t.Errorf("%s, %s, %v: exit %d, refused %v, the coordinator asked %v\n%s", command, checkout, args, code, refused, asked, errs.String())
+				}
+			}
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/regular"
 )
@@ -228,6 +229,60 @@ func wordsOf(command string) (out []string, closed bool) {
 		out = append(out, word.String())
 	}
 	return out, quote == 0
+}
+
+// engineIn returns how the engine that runs in the root module finds a name
+// of a file: from there, and in the home directory where the name begins
+// with "~/", which a reader can take for it (leadsTo).
+func engineIn(repo, rootDir string) func(name string) []string {
+	home, _ := os.UserHomeDir()
+	return func(name string) (names []string) {
+		if rest, ofHome := strings.CutPrefix(name, "~/"); ofHome && home != "" && filepath.IsAbs(home) {
+			names = append(names, home+"/"+rest)
+		}
+		if path, ok := from(filepath.Join(repo, rootDir), name); ok && name != "" {
+			names = append(names, path)
+		}
+		return names
+	}
+}
+
+// namedByBackend returns the files that the arguments of the backend of a
+// root module name, wherever they are, as the engine finds them there: by
+// the blocks that were read, and else by what init recorded in the work tree
+// alone. A file outside of the repository is among them, since its settings
+// can name a file of the repository; one that is not there names nothing.
+func namedByBackend(repo, rootDir string, work discover.WorkTree, blocks ...[]discover.Backend) []settingsFile {
+	names := work.RecordedNames()
+	for _, b := range blocks {
+		names = append(names, discover.NamesOf(b)...)
+	}
+	var out []settingsFile
+	find := engineIn(repo, rootDir)
+	for _, name := range names {
+		out = append(out, filesBy(find(name), "the backend")...)
+	}
+	return out
+}
+
+// filesOfBackend is filesOfSettings for the files that the backend of the
+// root module in the work tree names, as the files of the work tree have
+// the blocks and as init recorded them, for a command that has not read the
+// backend otherwise. The blocks are read as each engine reads the files of
+// the module. Blocks that cannot be read name nothing here: a command that
+// plans refuses them (backendOf), and what init recorded counts in any case.
+func filesOfBackend(ctx context.Context, repo, rootDir, base string) error {
+	work, err := discover.WorkTreeOf(repo, rootDir)
+	if err != nil {
+		work = discover.WorkTree{Repo: repo} // run init again, as a command says that needs it
+	}
+	var blocks [][]discover.Backend
+	for _, tofu := range []bool{false, true} {
+		if read, err := discover.BackendsIn(repo, rootDir, tofu, work); err == nil {
+			blocks = append(blocks, read)
+		}
+	}
+	return filesOfSettings(ctx, repo, base, namedByBackend(repo, rootDir, work, blocks...), engineIn(repo, rootDir))
 }
 
 // filesOfSettings refuses a file that the files with settings of AWS name, a

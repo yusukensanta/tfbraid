@@ -174,9 +174,15 @@ its readers take it: from the root module, where the engine runs, and from the d
 that tfbraid runs in. Each of these files that the repository has, has to be the same in
 the base, and a link on the way to it as well; the log names the file and the variable
 or the setting that leads to it, and the answer is the same finding or error. A file that git does not track and a file outside of
-the checkout are taken as they are, by a whole path or by another one. In plan, apply
-and rollback this goes for what a file names that the backend names, too, in a root
-module that the base has. An `endpoint_url` names a server and no file, and is part of
+the checkout are taken as they are, by a whole path or by another one. This goes for
+what a file names that the backend names, too (`shared_config_files`,
+`shared_credentials_files`, and any other argument that names a file), wherever that
+file is: in the repository, or outside of it where a step of the job wrote it. Every
+command reads the block of the root module as the checkout has it, and what `init`
+recorded in `.terraform`, which has the arguments that `-backend-config` gave; plan,
+apply and rollback read the block as the base has it as well, in a root module that
+the base has. A file that is named and is not there names nothing. A block that cannot
+be read names nothing in the commands that do not plan; those that plan refuse it. An `endpoint_url` names a server and no file, and is part of
 the file that it is written in.
 
 **The command of a `credential_process` is not compared while another commit than the

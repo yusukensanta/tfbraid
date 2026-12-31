@@ -304,6 +304,63 @@ func TestTheCommandOfSettingsOfTheBackendWhileAChangeIsCheckedOut(t *testing.T) 
 	s.startedNothing()
 }
 
+// A file with settings that the backend names can lie outside of the
+// repository, where a step of the job wrote it. It is read all the same: a
+// command in it that names a file of the checkout is refused while a change
+// is checked out, and a token that it names counts as the base has it. The
+// plan ends before the engine reads the shared state.
+func TestSettingsThatTheBackendNamesOutsideOfTheRepository(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "awsconfig")
+	if err := os.WriteFile(outside, []byte("[profile other]\nregion = r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newProgramsFixture(t, `shared_config_files = ["aws.conf", "`+outside+`"]`)
+	s.commit(map[string]string{"ci/creds.sh": "touch '" + s.mark + "'\n", "token": "t0\n"})
+	s.branch("later", map[string]string{"ci/creds.sh": "touch '" + s.mark + "'\nexit 1\n"})
+	s.branch("token", map[string]string{"token": "t1\n"})
+	s.branch("other", map[string]string{"d.tf": changeOfD})
+	for name, tt := range map[string]struct {
+		settings, head, result, says, leads string
+		keys                                []report.Key
+	}{
+		"a program of the repository": {"credential_process = ./ci/creds.sh\n", "later", report.Blocked, "A word of the command stands for a file or a directory of the repository",
+			"the command that the setting credential_process of a file with settings of AWS names", []report.Key{{Key: "cfg:file:ci/creds.sh", Mode: "r"}}},
+		"a program of the repository, and another change": {"credential_process = ./ci/creds.sh\n", "other", report.Blocked, "A word of the command stands for a file or a directory of the repository",
+			"the command that the setting credential_process of a file with settings of AWS names", []report.Key{{Key: "cfg:file:ci/creds.sh", Mode: "r"}}},
+		"a token that the change altered": {"role_arn = arn:aws:iam::123456789012:role/r\nweb_identity_token_file = token\n", "token", report.Blocked, "the base does not have it as it is here",
+			"to which the setting web_identity_token_file of a file with settings of AWS leads", []report.Key{{Key: "cfg:file:token", Mode: "r"}}},
+		"a token as the base has it": {"role_arn = arn:aws:iam::123456789012:role/r\nweb_identity_token_file = token\n", "other", report.OK, "", "", nil},
+		"a program outside":          {"credential_process = /usr/local/bin/creds --json\n", "later", report.OK, "", "", nil},
+	} {
+		if err := os.WriteFile(outside, []byte("[profile other]\n"+tt.settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, err, log := s.planned(tt.head, nil)
+		if err != nil || rep.Result != tt.result {
+			t.Fatalf("%s: %v %+v\n%s", name, err, rep, log)
+		}
+		if tt.says == "" {
+			continue
+		}
+		f := finding(rep, "SETTINGS_IN_REPOSITORY")
+		if len(rep.Findings) != 1 || !f.Blocking || !reflect.DeepEqual(f.Keys, tt.keys) || !strings.Contains(f.Message, tt.says) || !strings.Contains(log, tt.leads) {
+			t.Errorf("%s: %+v\n%s", name, rep, log)
+		}
+		// The check before a command, which every command asks, says the same.
+		s.run(s.repo, "git", "checkout", "-q", tt.head)
+		noSettingsOfAWS(t)
+		err = CheckSettingsOfAWS(ctx, s.root, "main")
+		s.run(s.repo, "git", "checkout", "-q", "main")
+		if err == nil || !strings.Contains(err.Error(), tt.leads) {
+			t.Errorf("%s, before a command: %v", name, err)
+		}
+		if err := CheckSettingsOfAWS(ctx, s.root, "main"); err != nil {
+			t.Errorf("%s, before a command in a checkout of the base: %v", name, err)
+		}
+	}
+	s.startedNothing()
+}
+
 func TestPathsOfCommand(t *testing.T) {
 	for command, want := range map[string][]string{
 		"":                                  nil,

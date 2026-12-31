@@ -145,7 +145,12 @@ func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
 	if err := programsOfTheBase(ctx, at.Repo, base, names, "a variable of the environment or the home directory"); err != nil {
 		return err
 	}
-	return filesOfSettings(ctx, at.Repo, base, files, func(name string) []string { return leadsTo(name, at, here, home) })
+	if err := filesOfSettings(ctx, at.Repo, base, files, func(name string) []string { return leadsTo(name, at, here, home) }); err != nil {
+		return err
+	}
+	// The files that the backend of the root module names, also those outside
+	// of the repository: the engine reads them when it reads the shared state.
+	return filesOfBackend(ctx, at.Repo, at.Dir, base)
 }
 
 // programsOfTheBase refuses each of the files that the repository of the work

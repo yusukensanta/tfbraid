@@ -7165,8 +7165,17 @@ while the backend block stays the same. So:
   `SETTINGS_IN_REPOSITORY`, as for the other files of this check, with the file or the
   directory as its key where a word names one; the words of the command are not in the
   log but for the one that is refused, since an argument can be a secret (decided on 31
-  December 2026). What a file names that the backend names is compared before the shared state is
-  read, in a root module that the base has (`tx.filesOfSettings`). An `endpoint_url` is
+  December 2026). What a file names that the backend names is compared, and its command read,
+  before the shared state is read, in a root module that the base has
+  (`tx.filesOfSettings`). The file itself can be anywhere: the names of all files that the
+  arguments of the block name are taken (`discover.NamesOf`), also of one outside of the
+  repository that the job wrote, since its settings can name a file of the repository.
+  A plan reads the block as the base has it, as the work tree has it, and as init
+  recorded it; the check before every command (`tx.CheckSettingsOfAWS`) reads it as the
+  work tree has it and as init recorded it, which is what an engine in the work tree
+  takes, and a block that cannot be read names nothing there. A named file that is not
+  there names nothing: nobody can read it, and one that is written later is written by
+  the job. An `endpoint_url` is
   no path: it is part of the file that has it, or of the block of the backend. The
   arguments of a `provider` block are configuration of the commit that is planned, and
   are not settings of the job. These settings say with which account tfbraid reads a
