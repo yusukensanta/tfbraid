@@ -4837,7 +4837,7 @@ What `land` does with the transaction that it is given:
      `tfbraid-rollback-<tx>` that the push of its report names (13.8).
      `ask_human` has no command: a person looks whether the base branch has
      the change, and lands at a machine with `-unmerged`. `-checked` and
-     `-unmerged` together are an error before anything is read, and nothing
+     `-unmerged` together are an error before the registry is read, and nothing
      lands: one says that nothing lands without the check, the other that it
      lands whatever the check says, and no order between them is guessed. An
      error is the safer answer than either reading, and `-unmerged` stays
