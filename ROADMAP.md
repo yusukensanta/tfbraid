@@ -265,8 +265,8 @@ a plain error today, and, optional, for those who want a second net below
 prediction: a proxy in the job that sees the provider's calls.
 
 - [ ] Postgres coordinator ([#39](https://github.com/yusukensanta/tfbraid/issues/39))
-- [ ] Policy for GCP core types ([#41](https://github.com/yusukensanta/tfbraid/issues/41))
-- [ ] Policy for Azure core types ([#43](https://github.com/yusukensanta/tfbraid/issues/43))
+- [x] Policy for GCP core types ([#41](https://github.com/yusukensanta/tfbraid/issues/41))
+- [x] Policy for Azure core types ([#43](https://github.com/yusukensanta/tfbraid/issues/43))
 - [ ] The commit against GCS and azurerm state backends ([#46](https://github.com/yusukensanta/tfbraid/issues/46))
 - [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
 - [ ] Refusals that are plain errors today as findings with next actions ([#255](https://github.com/yusukensanta/tfbraid/issues/255))

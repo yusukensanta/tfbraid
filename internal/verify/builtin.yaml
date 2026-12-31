@@ -1,11 +1,12 @@
 # The policy that ships with tfbraid, in the format of docs/DESIGN.md 13.4.
 # A repository replaces a rule here, by resource type, in .tfbraid/policy.yaml.
 #
-# These are the rules for the core types of the provider hashicorp/aws.
+# First come the rules for the core types of the provider hashicorp/aws.
 # docs/policy-aws.md lists them by class and says what is left out. Every type
 # and attribute named here is checked against the schema of the provider by a
 # test (aws_test.go, testdata/aws-schema.json): after a change, run the script
-# that the test names.
+# that the test names. The rules for hashicorp/google and for hashicorp/azurerm
+# come after them, each with what is particular to it.
 #
 # How the rules are written:
 #
@@ -1182,3 +1183,660 @@ rules:
   - type: aws_ecs_cluster_capacity_providers
     touches:
       - { attribute: cluster_name, as: aws_ecs_cluster, mode: w }
+
+  # ==== The provider hashicorp/google =====================================
+  #
+  # docs/policy-gcp.md lists these rules and says what is left out. Every type
+  # and attribute is checked against the schema of the provider by a test
+  # (google_test.go, testdata/google-schema.json), and the keys of each rule
+  # against plans that the provider itself made of new objects
+  # (testdata/google-plans.json). No rule was tried against a project of
+  # Google Cloud. What holds for the rules above holds here; these points are
+  # particular to Google Cloud:
+  #
+  # - An object has several names: the short name, the `id` of the form
+  #   projects/{project}/.../{name}, and for Compute Engine the URL in
+  #   `self_link`. An argument that refers to it takes any of them, the plan
+  #   of a new resource has it as the configuration writes it, and the state
+  #   has it as the provider stores it, which is another form for many types.
+  #   So a type that others refer to claims itself by each of these forms:
+  #   by `id` like every type, and by its name and its `self_link` with an
+  #   entry under its own type. The claim by the name is the same for objects
+  #   of one name in two projects or regions, which only blocks more.
+  #   `self_link` is not known before an object exists, and nothing can name
+  #   it then: `unset: none`.
+  #
+  # - Such an entry is written only where every form that the documentation
+  #   of the provider gives for the argument is one of these. Where the
+  #   provider stores a form that no attribute of the parent holds, such as
+  #   b/{bucket} for the bucket of an IAM resource, a rule cannot make the
+  #   plan of a new resource meet the plan of one that exists, and the types
+  #   have no rule (policy-gcp.md, "What is left out").
+  #
+  # - `project` is what the provider is configured with when the
+  #   configuration leaves it out, and the plan of 8.12.0 has that value.
+  #   `region`, `zone`, and `location` are filled in at the apply, and the
+  #   plan does not know them. All of them are `default_parts` of a natural
+  #   key, so that a create which leaves one out meets a create of the same
+  #   name which does not. They are part of no entry of `touches`: a value
+  #   that the plan does not know there takes the whole state.
+  #
+  # - IAM. A `_member` and a `_binding` read the policy of the resource,
+  #   change it, and write it back with the etag that they read; the provider
+  #   starts again when the etag is stale (tpgiamresource/iam.go). So they
+  #   leave the same policy in either order, and claim it in mode c. A
+  #   `_policy` writes the whole policy: w. A binding is all members of its
+  #   role: the role of the resource is a domain, which a binding claims in
+  #   mode w and a member in mode c. `member` is in no key: it can be the
+  #   email address of a person.
+  #
+  # - No rule has an `import_id`: the formats were not tried with an import,
+  #   and recover takes what an import ID finds for the object that a job was
+  #   creating (DESIGN.md 13.7).
+
+  # ---- IAM of a project --------------------------------------------------
+  # `project` is required, and nothing rewrites it.
+  - type: google_project_iam_policy
+    touches:
+      - { attribute: project, as: google_project_iam_policy, mode: w }
+  - type: google_project_iam_binding
+    touches:
+      - { attribute: project, as: google_project_iam_policy, mode: c }
+      - { attributes: [project, role], as: google_project_iam_binding, mode: w }
+  - type: google_project_iam_member
+    touches:
+      - { attribute: project, as: google_project_iam_policy, mode: c }
+      - { attributes: [project, role], as: google_project_iam_binding, mode: c }
+  # The audit configuration of one service, in the same policy document.
+  - type: google_project_iam_audit_config
+    touches:
+      - { attribute: project, as: google_project_iam_policy, mode: c }
+      - { attributes: [project, service], as: google_project_iam_audit_config, mode: w }
+
+  # ---- Service accounts --------------------------------------------------
+  # `service_account_id` of the IAM types must be the full name,
+  # projects/{project}/serviceAccounts/{email}, which the provider checks. It
+  # is the `id` of the account.
+  - type: google_service_account
+    natural_key: [project, account_id]
+    default_parts: [project]
+  - type: google_service_account_iam_policy
+    touches:
+      - { attribute: service_account_id, as: google_service_account_iam_policy, mode: w }
+  - type: google_service_account_iam_binding
+    touches:
+      - { attribute: service_account_id, as: google_service_account_iam_policy, mode: c }
+      - { attributes: [service_account_id, role], as: google_service_account_iam_binding, mode: w }
+  - type: google_service_account_iam_member
+    touches:
+      - { attribute: service_account_id, as: google_service_account_iam_policy, mode: c }
+      - { attributes: [service_account_id, role], as: google_service_account_iam_binding, mode: c }
+
+  # ---- Services of a project ---------------------------------------------
+  # Enabling a service twice succeeds, and the end of either resource
+  # disables it for both.
+  - type: google_project_service
+    natural_key: [project, service]
+    default_parts: [project]
+
+  # ---- Compute Engine: networks ------------------------------------------
+  # A firewall rule, a route, and a subnetwork are objects of their own, made
+  # by a call each. `network` is required and holds the name, the `id`, or
+  # the `self_link` of the network; the state has the `self_link`.
+  - type: google_compute_network
+    natural_key: [project, name]
+    default_parts: [project]
+    touches:
+      - { attribute: name, as: google_compute_network, mode: w }
+      - { attribute: self_link, as: google_compute_network, mode: w, unset: none }
+  - type: google_compute_subnetwork
+    natural_key: [project, region, name]
+    default_parts: [project, region]
+    touches:
+      - { attribute: network, as: google_compute_network, mode: c }
+  - type: google_compute_firewall
+    natural_key: [project, name]
+    default_parts: [project]
+    touches:
+      - { attribute: network, as: google_compute_network, mode: c }
+  - type: google_compute_route
+    natural_key: [project, name]
+    default_parts: [project]
+    touches:
+      - { attribute: network, as: google_compute_network, mode: c }
+
+  # ---- Compute Engine: addresses and disks -------------------------------
+  - type: google_compute_address
+    natural_key: [project, region, name]
+    default_parts: [project, region]
+  - type: google_compute_global_address
+    natural_key: [project, name]
+    default_parts: [project]
+  - type: google_compute_disk
+    natural_key: [project, zone, name]
+    default_parts: [project, zone]
+    stores_data: true
+
+  # ---- Cloud Storage -----------------------------------------------------
+  # The name of a bucket is unique in all of Cloud Storage, and it is the
+  # `id`. `bucket` of the types below holds the name; that of an access
+  # control may hold the `self_link` as well.
+  - type: google_storage_bucket
+    natural_key: [name]
+    stores_data: true
+    touches:
+      - { attribute: self_link, as: google_storage_bucket, mode: w, unset: none }
+  # A second object of one name replaces the first.
+  - type: google_storage_bucket_object
+    touches:
+      - { attribute: bucket, as: google_storage_bucket, mode: c }
+      - { attributes: [bucket, name], as: google_storage_bucket_object, mode: w }
+  # Removes every entry of the bucket's ACL that it does not list.
+  - type: google_storage_bucket_acl
+    touches:
+      - { attribute: bucket, as: google_storage_bucket, mode: c }
+      - { attribute: bucket, as: google_storage_bucket_acl, mode: w }
+  # One entry of the ACL, by a call of its own.
+  - type: google_storage_bucket_access_control
+    touches:
+      - { attribute: bucket, as: google_storage_bucket, mode: c }
+      - { attribute: bucket, as: google_storage_bucket_acl, mode: c }
+      - { attributes: [bucket, entity], as: google_storage_bucket_access_control, mode: w }
+
+  # ---- Cloud DNS ---------------------------------------------------------
+  # `managed_zone` holds the name of the zone, or its `id`. The name of a
+  # record set is written whole, with the dot at the end; `dns_name` is here
+  # for upper and lower case.
+  - type: google_dns_managed_zone
+    natural_key: [project, name]
+    default_parts: [project]
+    touches:
+      - { attribute: name, as: google_dns_managed_zone, mode: w }
+  - type: google_dns_record_set
+    natural_key: [project, managed_zone, name, type]
+    default_parts: [project]
+    dns_name: name
+    touches:
+      - { attribute: managed_zone, as: google_dns_managed_zone, mode: c }
+
+  # ---- Cloud SQL ---------------------------------------------------------
+  # The name of an instance is unique in its project, whatever the region.
+  # Left out, the provider makes one up, which nothing can name before the
+  # instance exists: `unset: none`. `instance` holds the name. Cloud SQL runs one operation on an instance at
+  # a time and refuses a second. The provider tries again for a user and not
+  # for a database, so a database claims its instance in mode w.
+  - type: google_sql_database_instance
+    natural_key: [project, name]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: name, as: google_sql_database_instance, mode: w, unset: none }
+  - type: google_sql_database
+    natural_key: [project, instance, name]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: instance, as: google_sql_database_instance, mode: w }
+  # A user of MySQL is name and host; the host is in no key, so two users of
+  # one name wait for each other.
+  - type: google_sql_user
+    natural_key: [project, instance, name]
+    default_parts: [project]
+    touches:
+      - { attribute: instance, as: google_sql_database_instance, mode: c }
+
+  # ---- Kubernetes Engine -------------------------------------------------
+  # `cluster` holds the name of the cluster, or its `id`.
+  - type: google_container_cluster
+    natural_key: [project, location, name]
+    default_parts: [project, location]
+    touches:
+      - { attribute: name, as: google_container_cluster, mode: w }
+  - type: google_container_node_pool
+    natural_key: [project, location, cluster, name]
+    default_parts: [project, location]
+    touches:
+      - { attribute: cluster, as: google_container_cluster, mode: c }
+
+  # ---- Pub/Sub -----------------------------------------------------------
+  # A subscription refers to its topic and is no part of it.
+  - type: google_pubsub_topic
+    natural_key: [project, name]
+    default_parts: [project]
+  - type: google_pubsub_subscription
+    natural_key: [project, name]
+    default_parts: [project]
+
+  # ---- Cloud KMS ---------------------------------------------------------
+  # Neither a key ring nor a key can be deleted: the end of the resource
+  # leaves the key ring as it is, and destroys the versions of the key.
+  # `key_ring` holds the `id` of the key ring.
+  - type: google_kms_key_ring
+    natural_key: [project, location, name]
+    default_parts: [project]
+    rollback: { create: irreversible }
+  - type: google_kms_crypto_key
+    natural_key: [key_ring, name]
+    stores_data: true
+    rollback: { create: irreversible }
+    touches:
+      - { attribute: key_ring, as: google_kms_key_ring, mode: c }
+
+  # ---- Secret Manager ----------------------------------------------------
+  # `secret` holds the `id` of the secret, its `name`, which has the number
+  # of the project, or the `secret_id` alone. A version is made by a call of
+  # its own.
+  - type: google_secret_manager_secret
+    natural_key: [project, secret_id]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: secret_id, as: google_secret_manager_secret, mode: w }
+      - { attribute: name, as: google_secret_manager_secret, mode: w, unset: none }
+  - type: google_secret_manager_secret_version
+    stores_data: true
+    touches:
+      - { attribute: secret, as: google_secret_manager_secret, mode: c }
+
+  # ---- Cloud Run ---------------------------------------------------------
+  - type: google_cloud_run_v2_service
+    natural_key: [project, location, name]
+    default_parts: [project]
+
+  # ---- BigQuery ----------------------------------------------------------
+  # `dataset_id` is the short ID in both types.
+  - type: google_bigquery_dataset
+    natural_key: [project, dataset_id]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: dataset_id, as: google_bigquery_dataset, mode: w }
+  - type: google_bigquery_table
+    natural_key: [project, dataset_id, table_id]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: dataset_id, as: google_bigquery_dataset, mode: c }
+
+  # ==== The provider hashicorp/azurerm ====================================
+  #
+  # docs/policy-azure.md lists these rules and says what is left out. Every
+  # type and attribute is checked against the schema of the provider by a test
+  # (azure_test.go, testdata/azurerm-schema.json), and the keys of each rule
+  # against plans that an engine made with the released provider
+  # (testdata/azurerm-plans.json). Nothing was applied, and no rule was tried
+  # against a subscription. What holds for the rules above holds here; these
+  # points are particular to Azure:
+  #
+  # - The `id` of an object is its path at the resource manager:
+  #   /subscriptions/{subscription}/resourceGroups/{group}/providers/{namespace}/{kind}/{name}.
+  #   The provider makes it from the names as the configuration writes them.
+  #   A newer type refers to its parent by that ID (`key_vault_id`,
+  #   `server_id`), and an older one by the name of the parent beside
+  #   `resource_group_name` (`virtual_network_name`, `zone_name`). No
+  #   attribute of the parent has the two names as one value, and a key of
+  #   several attributes has their names in it, which differ between parent
+  #   and child. So a parent that is referred to by name claims itself by its
+  #   name alone, with an entry under its own type, and the child claims that.
+  #   The claim is the same for objects of one name in two resource groups or
+  #   subscriptions, which only blocks more.
+  #
+  # - The resource manager does not tell upper case from lower in the name of
+  #   a resource group or of a resource, nor in an ID. `lower_case` is said
+  #   for the types of the resource manager that are referred to, and for
+  #   those whose natural key has the resource group. It is not said for what
+  #   is inside a service: a database, a secret, a container.
+  #
+  # - The subscription comes from the configuration of the provider, and no
+  #   attribute of a resource has it before the object exists. So it is in no
+  #   natural key: two new objects of one name in one resource group name, in
+  #   two subscriptions, wait for each other.
+  #
+  # - Mode c is written where the provider itself writes the children of one
+  #   parent at the same time. Where it takes a lock on the parent first, as
+  #   for the subnets of a virtual network and the routes of a route table,
+  #   Azure runs one operation on the parent at a time, and the mode is w:
+  #   nothing holds that lock between two jobs.
+  #
+  # - No rule has an `import_id`: none was tried with an import (DESIGN.md
+  #   13.7).
+
+  # ---- Resource groups ---------------------------------------------------
+  # Nothing claims its resource group: a reference is found in the
+  # configuration.
+  - type: azurerm_resource_group
+    natural_key: [name]
+    lower_case: true
+
+  # ---- Virtual networks and subnets --------------------------------------
+  # An update of a virtual network reads it with its subnets, and writes all of
+  # it back. `subnet` has the subnets of the network with their IDs, also
+  # those that an azurerm_subnet made; a new network that leaves it out has
+  # none. A subnet in `subnet` that is new or changed has no ID in the plan,
+  # and that change takes the whole state.
+  - type: azurerm_virtual_network
+    natural_key: [resource_group_name, name]
+    lower_case: true
+    touches:
+      - { attribute: name, as: azurerm_virtual_network, mode: w }
+      - { attribute: subnet.*.id, as: azurerm_subnet, mode: w, unset: none }
+  # The provider locks the network for every change of a subnet.
+  - type: azurerm_subnet
+    natural_key: [resource_group_name, virtual_network_name, name]
+    lower_case: true
+    touches:
+      - { attribute: virtual_network_name, as: azurerm_virtual_network, mode: w }
+  # Reads the network, sets its DNS servers, and writes it back.
+  - type: azurerm_virtual_network_dns_servers
+    touches:
+      - { attribute: virtual_network_id, as: azurerm_virtual_network, mode: w }
+  # The provider makes one peering at a time. The other network is referred
+  # to, and is no part of the peering.
+  - type: azurerm_virtual_network_peering
+    natural_key: [resource_group_name, virtual_network_name, name]
+    lower_case: true
+    touches:
+      - { attribute: virtual_network_name, as: azurerm_virtual_network, mode: w }
+
+  # ---- Network security groups -------------------------------------------
+  # A rule is a call of its own, and the provider makes the rules of one group
+  # at the same time. An update of the group writes all of its rules.
+  - type: azurerm_network_security_group
+    natural_key: [resource_group_name, name]
+    lower_case: true
+    touches:
+      - { attribute: name, as: azurerm_network_security_group, mode: w }
+  - type: azurerm_network_security_rule
+    natural_key: [resource_group_name, network_security_group_name, name]
+    lower_case: true
+    touches:
+      - { attribute: network_security_group_name, as: azurerm_network_security_group, mode: c }
+
+  # ---- Route tables ------------------------------------------------------
+  # The provider locks the table for every change of a route.
+  - type: azurerm_route_table
+    natural_key: [resource_group_name, name]
+    lower_case: true
+    touches:
+      - { attribute: name, as: azurerm_route_table, mode: w }
+  - type: azurerm_route
+    natural_key: [resource_group_name, route_table_name, name]
+    lower_case: true
+    touches:
+      - { attribute: route_table_name, as: azurerm_route_table, mode: w }
+
+  # ---- What is attached to a subnet --------------------------------------
+  # Each of these reads the subnet, sets the one value that it has of the
+  # other object, and writes the subnet back. The other object is claimed in
+  # mode c: Azure keeps a list of the subnets in it.
+  - type: azurerm_subnet_network_security_group_association
+    touches:
+      - { attribute: subnet_id, as: azurerm_subnet, mode: w }
+      - { attribute: network_security_group_id, as: azurerm_network_security_group, mode: c }
+  - type: azurerm_subnet_route_table_association
+    touches:
+      - { attribute: subnet_id, as: azurerm_subnet, mode: w }
+      - { attribute: route_table_id, as: azurerm_route_table, mode: c }
+  - type: azurerm_subnet_nat_gateway_association
+    touches:
+      - { attribute: subnet_id, as: azurerm_subnet, mode: w }
+      - { attribute: nat_gateway_id, as: azurerm_nat_gateway, mode: c }
+  - type: azurerm_nat_gateway
+    natural_key: [resource_group_name, name]
+    lower_case: true
+
+  # ---- Addresses and network interfaces ----------------------------------
+  # An interface refers to its subnet and to its address, and is no part of
+  # them.
+  - type: azurerm_public_ip
+    natural_key: [resource_group_name, name]
+    lower_case: true
+  - type: azurerm_network_interface
+    natural_key: [resource_group_name, name]
+    lower_case: true
+  # Reads the interface, sets its security group, and writes it back.
+  - type: azurerm_network_interface_security_group_association
+    touches:
+      - { attribute: network_interface_id, as: azurerm_network_interface, mode: w }
+      - { attribute: network_security_group_id, as: azurerm_network_security_group, mode: c }
+
+  # ---- Storage -----------------------------------------------------------
+  # The name of a storage account is unique in all of Azure, and has no upper
+  # case; `lower_case` is for the resource group in its ID. A container names
+  # its account by `storage_account_name` or by `storage_account_id`, one of
+  # them, and the other is empty.
+  - type: azurerm_storage_account
+    natural_key: [name]
+    lower_case: true
+    stores_data: true
+    touches:
+      - { attribute: name, as: azurerm_storage_account, mode: w }
+  - type: azurerm_storage_container
+    stores_data: true
+    touches:
+      - { attribute: storage_account_name, as: azurerm_storage_account, mode: c }
+      - { attribute: storage_account_id, as: azurerm_storage_account, mode: c }
+      - { attributes: [storage_account_name, name], as: azurerm_storage_container, mode: w }
+      - { attributes: [storage_account_id, name], as: azurerm_storage_container, mode: w }
+
+  # ---- Role assignments and role definitions -----------------------------
+  # Azure has one assignment of a role to a principal at a scope, and refuses
+  # a second. All three are IDs. `principal_id` is the object ID of the
+  # principal, and never a name or an address. A role that is written by
+  # `role_definition_name` has no ID in the plan, and no key. The name of a
+  # role of one's own is unique in the directory.
+  - type: azurerm_role_assignment
+    natural_key: [scope, role_definition_id, principal_id]
+    lower_case: true
+  - type: azurerm_role_definition
+    natural_key: [name]
+
+  # ---- Key Vault ---------------------------------------------------------
+  # The name of a vault is unique in all of Azure. A secret, a key, and a
+  # certificate are calls of their own. An access policy is an entry of a
+  # list of the vault, which the vault writes whole from its `access_policy`
+  # blocks; the provider locks the vault for each. So the policies of one
+  # vault are a place, and a secret does not wait for them.
+  - type: azurerm_key_vault
+    natural_key: [name]
+    lower_case: true
+    stores_data: true
+  - type: azurerm_key_vault_access_policy
+    touches:
+      - { attribute: key_vault_id, as: azurerm_key_vault, mode: c }
+      - { attribute: key_vault_id, as: azurerm_key_vault_access_policy, mode: w }
+  - type: azurerm_key_vault_secret
+    natural_key: [key_vault_id, name]
+    stores_data: true
+    touches:
+      - { attribute: key_vault_id, as: azurerm_key_vault, mode: c }
+  - type: azurerm_key_vault_key
+    natural_key: [key_vault_id, name]
+    stores_data: true
+    touches:
+      - { attribute: key_vault_id, as: azurerm_key_vault, mode: c }
+  # A certificate makes a key and a secret of its own name in the vault.
+  - type: azurerm_key_vault_certificate
+    natural_key: [key_vault_id, name]
+    stores_data: true
+    touches:
+      - { attribute: key_vault_id, as: azurerm_key_vault, mode: c }
+      - { attributes: [key_vault_id, name], as: azurerm_key_vault_secret, mode: w }
+      - { attributes: [key_vault_id, name], as: azurerm_key_vault_key, mode: w }
+
+  # ---- Managed identities ------------------------------------------------
+  - type: azurerm_user_assigned_identity
+    natural_key: [resource_group_name, name]
+    lower_case: true
+
+  # ---- DNS ---------------------------------------------------------------
+  # The name of a zone is unique in its resource group. A record set is a call
+  # of its own; its name is written without the name of the zone. Each kind
+  # of record is a type, so the kind is in the key.
+  - type: azurerm_dns_zone
+    natural_key: [resource_group_name, name]
+    lower_case: true
+    touches:
+      - { attribute: name, as: azurerm_dns_zone, mode: w }
+  - type: azurerm_dns_a_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+  - type: azurerm_dns_aaaa_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+  - type: azurerm_dns_caa_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+  - type: azurerm_dns_cname_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+  - type: azurerm_dns_mx_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+  - type: azurerm_dns_ns_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+  - type: azurerm_dns_ptr_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+  - type: azurerm_dns_srv_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+  - type: azurerm_dns_txt_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_dns_zone, mode: c }
+
+  # ---- Private DNS -------------------------------------------------------
+  # As DNS. A link refers to its virtual network and is no part of it.
+  - type: azurerm_private_dns_zone
+    natural_key: [resource_group_name, name]
+    lower_case: true
+    touches:
+      - { attribute: name, as: azurerm_private_dns_zone, mode: w }
+  - type: azurerm_private_dns_a_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_private_dns_zone, mode: c }
+  - type: azurerm_private_dns_aaaa_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_private_dns_zone, mode: c }
+  - type: azurerm_private_dns_cname_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_private_dns_zone, mode: c }
+  - type: azurerm_private_dns_mx_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_private_dns_zone, mode: c }
+  - type: azurerm_private_dns_ptr_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_private_dns_zone, mode: c }
+  - type: azurerm_private_dns_srv_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_private_dns_zone, mode: c }
+  - type: azurerm_private_dns_txt_record
+    natural_key: [resource_group_name, zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: zone_name, as: azurerm_private_dns_zone, mode: c }
+  - type: azurerm_private_dns_zone_virtual_network_link
+    natural_key: [resource_group_name, private_dns_zone_name, name]
+    lower_case: true
+    touches:
+      - { attribute: private_dns_zone_name, as: azurerm_private_dns_zone, mode: c }
+
+  # ---- SQL ---------------------------------------------------------------
+  # The name of a server is unique in all of Azure, and has no upper case. A
+  # database and a firewall rule are calls of their own.
+  - type: azurerm_mssql_server
+    natural_key: [name]
+    lower_case: true
+    stores_data: true
+  - type: azurerm_mssql_database
+    natural_key: [server_id, name]
+    stores_data: true
+    touches:
+      - { attribute: server_id, as: azurerm_mssql_server, mode: c }
+  - type: azurerm_mssql_firewall_rule
+    natural_key: [server_id, name]
+    touches:
+      - { attribute: server_id, as: azurerm_mssql_server, mode: c }
+
+  # ---- PostgreSQL flexible servers ---------------------------------------
+  # The name of a server is unique in all of Azure. The provider locks the
+  # server for a database, a firewall rule, and a setting. A setting exists
+  # always: its resource sets the value, and two resources for one setting
+  # write over each other.
+  - type: azurerm_postgresql_flexible_server
+    natural_key: [name]
+    lower_case: true
+    stores_data: true
+  - type: azurerm_postgresql_flexible_server_database
+    natural_key: [server_id, name]
+    stores_data: true
+    touches:
+      - { attribute: server_id, as: azurerm_postgresql_flexible_server, mode: w }
+  - type: azurerm_postgresql_flexible_server_firewall_rule
+    natural_key: [server_id, name]
+    touches:
+      - { attribute: server_id, as: azurerm_postgresql_flexible_server, mode: w }
+  - type: azurerm_postgresql_flexible_server_configuration
+    natural_key: [server_id, name]
+    touches:
+      - { attribute: server_id, as: azurerm_postgresql_flexible_server, mode: w }
+
+  # ---- Kubernetes --------------------------------------------------------
+  # Whether two node pools of one cluster can change at the same time was not
+  # found out: w.
+  - type: azurerm_kubernetes_cluster
+    natural_key: [resource_group_name, name]
+    lower_case: true
+  - type: azurerm_kubernetes_cluster_node_pool
+    natural_key: [kubernetes_cluster_id, name]
+    touches:
+      - { attribute: kubernetes_cluster_id, as: azurerm_kubernetes_cluster, mode: w }
+
+  # ---- Registries, web apps, and logs ------------------------------------
+  # The names of a registry and of a web app are unique in all of Azure. A web
+  # app refers to its plan and is no part of it.
+  - type: azurerm_container_registry
+    natural_key: [name]
+    lower_case: true
+    stores_data: true
+  - type: azurerm_service_plan
+    natural_key: [resource_group_name, name]
+    lower_case: true
+  - type: azurerm_linux_web_app
+    natural_key: [name]
+    lower_case: true
+  - type: azurerm_log_analytics_workspace
+    natural_key: [resource_group_name, name]
+    lower_case: true
+    stores_data: true

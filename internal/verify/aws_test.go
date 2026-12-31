@@ -14,7 +14,9 @@ import (
 )
 
 // These tests are about the rules in builtin.yaml for the provider
-// hashicorp/aws. policy_test.go is about the format.
+// hashicorp/aws. policy_test.go is about the format, google_test.go about the
+// rules for hashicorp/google, and azure_test.go about those for
+// hashicorp/azurerm.
 
 const (
 	awsSchemaFile = "testdata/aws-schema.json"
@@ -33,6 +35,12 @@ type awsSchema struct {
 
 func loadAWSSchema(t *testing.T) awsSchema {
 	t.Helper()
+	return loadSchema(t, awsSchemaFile, "hashicorp/aws")
+}
+
+// loadSchema reads the extract of the schema of a provider.
+func loadSchema(t *testing.T, awsSchemaFile, provider string) awsSchema {
+	t.Helper()
 	data, err := os.ReadFile(awsSchemaFile)
 	if err != nil {
 		t.Fatal(err)
@@ -45,9 +53,9 @@ func loadAWSSchema(t *testing.T) awsSchema {
 	if err := json.Unmarshal(data, &file); err != nil {
 		t.Fatalf("%s: %v", awsSchemaFile, err)
 	}
-	if file.Provider != "hashicorp/aws" || file.Version == "" || len(file.Resources) == 0 {
-		t.Fatalf("%s: want the provider hashicorp/aws, a version, and resources; got %q, %q, %d resources",
-			awsSchemaFile, file.Provider, file.Version, len(file.Resources))
+	if file.Provider != provider || file.Version == "" || len(file.Resources) == 0 {
+		t.Fatalf("%s: want the provider %s, a version, and resources; got %q, %q, %d resources",
+			awsSchemaFile, provider, file.Provider, file.Version, len(file.Resources))
 	}
 	// The file has kind to paths, which is shorter; the tests ask for the
 	// kind of a path.
@@ -60,6 +68,21 @@ func loadAWSSchema(t *testing.T) awsSchema {
 			}
 		}
 		out.Resources[typ] = kinds
+	}
+	return out
+}
+
+// awsTypes returns the types of hashicorp/aws that have a built-in rule.
+func awsTypes(policy *Policy) []string { return typesOf(policy, "aws_") }
+
+// typesOf returns the types with a rule whose names begin with prefix, which
+// is how a provider names its own.
+func typesOf(policy *Policy, prefix string) []string {
+	var out []string
+	for _, typ := range policy.Types() {
+		if strings.HasPrefix(typ, prefix) {
+			out = append(out, typ)
+		}
 	}
 	return out
 }
@@ -128,16 +151,24 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 		t.Fatal("the built-in policy has no rules")
 	}
 
-	named := map[string]bool{}
 	for _, typ := range policy.Types() {
+		if !strings.HasPrefix(typ, "aws_") && !strings.HasPrefix(typ, "google_") && !strings.HasPrefix(typ, "azurerm_") {
+			t.Errorf("%s: the built-in policy has rules for hashicorp/aws, hashicorp/google, and hashicorp/azurerm only; add the schema of another provider before a rule for it", typ)
+		}
+	}
+	matchesSchema(t, policy, schema, awsTypes(policy), awsSchemaFile, awsSchemaHelp)
+}
+
+// matchesSchema holds the rules of the types of one provider to the extract
+// of its schema.
+func matchesSchema(t *testing.T, policy *Policy, schema awsSchema, types []string, awsSchemaFile, awsSchemaHelp string) {
+	t.Helper()
+	named := map[string]bool{}
+	for _, typ := range types {
 		named[typ] = true
 		rule, _ := policy.Rule(typ)
-		if !strings.HasPrefix(typ, "aws_") {
-			t.Errorf("%s: the built-in policy has rules for hashicorp/aws only; add the schema of another provider before a rule for it", typ)
-			continue
-		}
 		if schema.Resources[typ] == nil {
-			t.Errorf("%s: not a resource type in %s (hashicorp/aws %s); %s", typ, awsSchemaFile, schema.Version, awsSchemaHelp)
+			t.Errorf("%s: not a resource type in %s (version %s); %s", typ, awsSchemaFile, schema.Version, awsSchemaHelp)
 			continue
 		}
 		check := func(field, path string, allowed []string) {
@@ -466,7 +497,7 @@ func TestBuiltinAWSDomains(t *testing.T) {
 		},
 	}
 	got := map[string][]string{}
-	for _, typ := range policy.Types() {
+	for _, typ := range awsTypes(policy) {
 		rule, _ := policy.Rule(typ)
 		for _, touch := range rule.Touches {
 			// An entry names a domain if it has several attributes, or if it
@@ -666,15 +697,15 @@ func TestBuiltinAWSDocumented(t *testing.T) {
 	for _, line := range strings.Split(doc, "\n") {
 		lines[line] = true
 	}
-	for _, typ := range policy.Types() {
+	for _, typ := range awsTypes(policy) {
 		rule, _ := policy.Rule(typ)
 		if row := docRow(rule); !lines[row] {
 			t.Errorf("docs/policy-aws.md has no row for %s that says what its rule says; it must be:\n%s", typ, row)
 		}
 	}
 	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z0-9_]+)` \\|").FindAllStringSubmatch(doc, -1) {
-		if _, listed := policy.Rule(m[1]); !listed {
-			t.Errorf("docs/policy-aws.md has a row for %s, which has no rule", m[1])
+		if _, listed := policy.Rule(m[1]); !listed || !strings.HasPrefix(m[1], "aws_") {
+			t.Errorf("docs/policy-aws.md has a row for %s, which has no rule for hashicorp/aws", m[1])
 		}
 	}
 	// The import IDs have a table of their own, with the reason where a type
@@ -689,12 +720,12 @@ func TestBuiltinAWSDocumented(t *testing.T) {
 	for _, line := range strings.Split(section, "\n") {
 		inSection[line] = true
 	}
-	for _, typ := range policy.Types() {
+	for _, typ := range awsTypes(policy) {
 		if rule, _ := policy.Rule(typ); rule.ARNName != "" && !lines[fmt.Sprintf("| `%s` | `%s` |", typ, rule.ARNName)] {
 			t.Errorf("docs/policy-aws.md has no row under \"One object, two forms\" for %s and %s", typ, rule.ARNName)
 		}
 	}
-	for _, typ := range policy.Types() {
+	for _, typ := range awsTypes(policy) {
 		rule, _ := policy.Rule(typ)
 		switch {
 		case slices.Contains(importIDPending, typ):
@@ -1033,7 +1064,7 @@ func TestBuiltinAWSImportIDs(t *testing.T) {
 	reasons := withoutImportID(t)
 
 	templates := 0
-	for _, typ := range policy.Types() {
+	for _, typ := range awsTypes(policy) {
 		rule, _ := policy.Rule(typ)
 		reason, marked := reasons[typ]
 		switch {

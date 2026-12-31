@@ -158,7 +158,7 @@ func TestKeysOfV033(t *testing.T) {
 			}
 		}
 	}
-	for _, typ := range policy.Types() {
+	for _, typ := range awsTypes(policy) {
 		if !seen[typ] && !slices.Contains(notRecorded, typ) {
 			t.Errorf("%s has a rule and no recorded change", typ)
 		}
@@ -233,9 +233,9 @@ func TestReservedByV041(t *testing.T) {
 		c    Change
 	}{
 		{"google-beta, and the object through google-beta", []string{"w real:google-beta/google_compute_network/projects/p/global/networks/n", "c real:google-beta/google_compute_network/*"},
-			Change{Type: "google_compute_network", Provider: betaProvider, Before: object{"id": "projects/p/global/networks/n"}}},
+			Change{Type: "google_compute_network", Provider: betaProvider, Before: object{"id": "projects/p/global/networks/n", "project": "p", "name": "n", "self_link": "https://www.googleapis.com/compute/v1/projects/p/global/networks/n"}}},
 		{"google, and the object through google-beta", []string{"w real:google/google_compute_network/projects/p/global/networks/n", "c real:google/google_compute_network/*"},
-			Change{Type: "google_compute_network", Provider: betaProvider, Before: object{"id": "projects/p/global/networks/n"}}},
+			Change{Type: "google_compute_network", Provider: betaProvider, Before: object{"id": "projects/p/global/networks/n", "project": "p", "name": "n", "self_link": "https://www.googleapis.com/compute/v1/projects/p/global/networks/n"}}},
 		{"a type that got same_as", []string{"w real:aws/aws_docdb_subnet_group/main", "w real:aws/aws_docdb_subnet_group/arn:aws:rds:eu-west-1:123456789012:subgrp:main", "c real:aws/aws_docdb_subnet_group/*"},
 			Change{Type: "aws_docdb_subnet_group", Before: object{"id": "main", "arn": "arn:aws:rds:eu-west-1:123456789012:subgrp:main", "name": "main"}}},
 		{"the type that same_as names", []string{"w real:aws/aws_db_subnet_group/name=main"},

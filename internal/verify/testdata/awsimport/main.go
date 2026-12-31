@@ -97,7 +97,8 @@ func run(dir, schemaFile string) ([]byte, error) {
 	first := true
 	for _, typ := range policy.Types() {
 		rule, _ := policy.Rule(typ)
-		if len(rule.NaturalKey) == 0 && rule.ImportID == "" {
+		// The policy has the rules of other providers as well.
+		if !strings.HasPrefix(typ, "aws_") || len(rule.NaturalKey) == 0 && rule.ImportID == "" {
 			continue
 		}
 		e, err := docs.resource(typ)

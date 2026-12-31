@@ -13,7 +13,7 @@ This document describes the design, and not all of it is built. As of December
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built. An object that a plan moves, by a `moved` block or by `count` or `for_each` put on or taken off, is committed under both addresses, a move alone too; a landing whose outputs read a resource with a pending move stops with an error of the engine (`-skip-outputs`). A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, for a root module behind a link or in a submodule, for one that git takes for a repository of its own, and for a change of the backend block; the backend is checked after init. `land` asks git whether the base branch has the change, and refuses a transaction that is PARTIAL. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit, and so is the name of the provider where a change gives a resource another one. Where the plan creates an object in place of one that was not found, and the creation fails, the state keeps the old entry. The paths of the inputs are remembered for a retry and for recover. Providers that only the state needs are installed for a plan, and a change is refused that would destroy with a provider whose settings are gone. The filters of git are applied, Git LFS among them; a pointer whose content is not there is refused, but for what `lfs.leave` of the base branch names, and outputs are not settled in a work tree that has one |
 | Recover | 13.7 | Built. It records who ran it. The GitHub Action runs it for one transaction, in a run started by hand or through the API (`command: recover`, 13.11); `-release`, `-state`, `-show`, and `-forget-base` are for a person at a machine. An entry stays, with a note, where the object was not found and the change gives its provider other settings or another alias, or where that cannot be told, and where an earlier change that was merged without an apply may have moved the object: settings are followed through locals, variables, module calls, and files of the repository, and not through credentials or the environment. Another object with the same ID in the new place is not taken for the old one. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. An object that is found by a name that types share is compared with the change (`import_check`), such as the engine of a cluster. What the attempt deleted, with a recorded end, stays out of the state whatever has its name since, but for the built-in provider. The built-in rules for AWS name import IDs for 64 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, and that object is another one than the attempt itself found there: an attempt records in the journal what it is about to write and what the state had (`write_planned`), so a retry has a "before" of its own. What is open is read from the last attempt and from what no recover has settled (`journal_settled`). An apply whose engine ended with a creation that has no end, could not write its state, or lost a provider, whose output was cut, or in which a creation failed after an interrupt, is left to recover (QUARANTINED) and not ended PARTIAL. An object that the change moves is read and committed under both addresses, and a replacement of a moved object is compared with the digest of that object in the journal. Recover writes nothing at an address that it leaves in doubt while the object there still exists, nor at one that a change gave another provider alias where that provider finds nothing. Not built: a digest of what identifies an object; a way to tell recover that a person looked and found nothing, short of `recover -release`. Not tested: a moved replacement whose old object is gone |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`, `mode`; `status -actor` and `-pr` list transactions that have ended, too; `show` prints the whole record of a transaction, with a schema of its own. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
-| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write of a type without a rule also claims the type as a whole, for strict mode, and the report and the comment of a plan name these types. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. A name and an ARN give one key where the rule has an `arn_name`, for functions, KMS keys, ECS clusters, secrets, database instances, and S3 buckets. The policy is the built-in one, with rules for 201 AWS types ([policy-aws.md](policy-aws.md)). `e2e/predicted` compares the calls of the AWS provider with the keys, against an emulator, before every release; its `types.txt` has the exceptions. `.tfbraid/policy.yaml` of the base commit goes over the built-in one. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
+| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write of a type without a rule also claims the type as a whole, for strict mode, and the report and the comment of a plan name these types. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. A name and an ARN give one key where the rule has an `arn_name`, for functions, KMS keys, ECS clusters, secrets, database instances, and S3 buckets. The policy is the built-in one, with rules for 201 AWS types ([policy-aws.md](policy-aws.md)) for 36 types of Google Cloud ([policy-gcp.md](policy-gcp.md)), and for 58 types of Azure ([policy-azure.md](policy-azure.md)). Those for Google Cloud are checked against the schema of the provider and against plans that the provider itself made without an engine, and against no project. Those for Azure are checked against the schema and against plans that an engine made with the released provider, and against no subscription. `e2e/predicted` compares the calls of the AWS provider with the keys, against an emulator, before every release; its `types.txt` has the exceptions. `.tfbraid/policy.yaml` of the base commit goes over the built-in one. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, a run for Google Cloud or for Azure that compares the calls of the provider with the keys, the names of an object of Google Cloud read as one, the name and the ID of an object of Azure read as one (13.4) |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. A change of a provider alias is undone, too, also where it wrote nothing. A write that can meet another object than the state has, because the provider has other settings or another alias, is refused until it is accepted by its address. Tested with the built-in resource and a stand-in for a provider only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. The GitHub Action runs it for one transaction, in a run started by hand or through the API, and applies it by the digest of its plan only (`command: rollback`, 13.11); `-accept-loss` and `-auto-approve` are for a person at a machine, and so is the push of the revert commit, unless the workflow is given a job of its own for it; the action lands a rollback by its ID (`command: land` with `tx`, 13.11), and refuses a landing that the clone cannot check (`land -checked`, 13.7): a rollback of a merged change lands from the action only where the revert commit was pushed to a branch of origin, and otherwise at a machine. The workflow that lands a rollback and the job that pushes have not run on GitHub. Not built: dependents by real object, undoing side effects |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. After a merge without an apply that gave a provider other settings, it reads with the earlier ones as well, and keeps and reports what is still there or cannot be looked for, until a person says `-accept-loss`; a squash of such a change with other commits before it can leave entries kept (13.9). `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`, which also counts the differences that the runs of reconcile put down to `outside`, for each run and in sum; no rate and no switch uses that number. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
@@ -2309,8 +2309,17 @@ the mode. Two changes to different roles run in parallel; two to one role do not
 This table is data: a versioned policy file ships with the binary for AWS, GCP,
 and Azure core types, and a repository can override entries. A policy change is
 read from the base branch, never from the PR it would affect. The rules for AWS
-are written and listed, type by type, in [policy-aws.md](policy-aws.md); there
-are none for GCP and Azure yet.
+are written and listed, type by type, in [policy-aws.md](policy-aws.md), and
+those for Google Cloud in [policy-gcp.md](policy-gcp.md), and those for Azure
+in [policy-azure.md](policy-azure.md). The rules for Google Cloud follow the classes of the table: the
+policy of a project or a service account in the place of the role, a network
+in the place of the VPC, a bucket and what is in it, a zone and its record
+sets. They were written from the source of the provider, and tried against no
+project. The rules for Azure follow them too: a virtual network and its
+subnets, a security group and its rules, a storage account and its containers,
+a vault and what is in it, a zone and its record sets. They are checked
+against plans that an engine made with the released provider, and tried
+against no subscription.
 
 **A type without a rule.** The last row of the table says what is known of such
 a type: nothing but the object itself. So every write of it also claims the
@@ -2636,7 +2645,8 @@ ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
 - Mode `c` is written only where each child is a call of its own at the API of
   the cloud, so that two transactions that add or remove different children
   leave the same result in either order. Where the provider reads a list or a
-  document of the parent, changes it, and writes it back, the mode is `w`. So
+  document of the parent, changes it, and writes it back, the mode is `w`
+  (but for IAM of Google Cloud, below). So
   it is for a resource that sets the one value a parent has of something, and
   for one that removes every child that it does not list. In doubt it is `w`,
   or no entry: a wrong `c` lets two changes run together that must not, and a
@@ -2671,6 +2681,49 @@ ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
   no plan of a create knows, and the create takes the whole state (13.5).
   The format has no field for "a create adopts": the touch says it, and a
   field would only say it again.
+- An object of Google Cloud has several names: a short name, an `id` of the
+  form `projects/{project}/.../{name}`, and for some a URL in `self_link`. An
+  argument that refers to it takes several of them, and the provider stores
+  another one than the configuration writes. The format has nothing like
+  `arn_name` for these. So a type that others refer to touches its own type by
+  its name and by its `self_link`, in mode `w`, beside the claim by `id`, and a
+  child meets one of the three whatever it has. The entry for `self_link` says
+  `unset: none`: a new object has none that anybody could name. The claim by
+  the short name is shared by objects of one name in two projects. Where the
+  provider stores a form that no attribute of the parent holds, as `b/{bucket}`
+  in the IAM types of a bucket, no rule is written
+  ([policy-gcp.md](policy-gcp.md#what-is-left-out)).
+- `project`, `region`, `zone`, and `location` of a type of Google Cloud are
+  `default_parts` of its natural key and part of no entry of `touches`: the
+  provider fills them in, the first at the plan and the others at the apply.
+- The IAM types of Google Cloud are the one case of mode `c` for a document
+  that is read, changed, and written back. The write carries the etag that
+  was read, the API refuses it when the policy changed in between, and the
+  provider starts again. So two members leave the same policy in either
+  order. The role in a policy is a domain that is not only written: a
+  binding, which is all members of its role, claims it in mode `w`, and a
+  member of the role in mode `c`.
+- An object of Azure has an `id`, its path at the resource manager, which the
+  provider makes from the subscription, the resource group, and the name. A
+  newer type refers to its parent by that ID, and an older one by the name of
+  the parent beside `resource_group_name`. No attribute of the parent holds
+  the two names as one value, and a key of several attributes has their names
+  in it. So a parent that is referred to by name touches its own type by its
+  name alone, in mode `w`, and the child claims that. The claim is shared by
+  objects of one name in two resource groups or subscriptions. The
+  subscription is an attribute of no resource, and is in no natural key.
+- The mode of a child of Azure follows the provider. Where the provider takes
+  a lock on the parent for every write of a child, as for a subnet and its
+  virtual network, Azure runs one operation on the parent at a time, and no
+  lock holds between two jobs: the mode is `w`. Where it writes the children
+  at the same time, as security rules and record sets, the mode is `c`.
+- A virtual network of Azure touches every subnet that its `subnet` argument
+  lists, by `subnet.*.id`, since an update writes them all back. A subnet in
+  that list that is new or changed has no ID in the plan, and the change
+  takes the whole state ([policy-azure.md](policy-azure.md#networks)).
+- The resource manager of Azure does not tell upper case from lower in a name
+  or an ID. The types that others refer to, and those whose natural key has
+  the resource group, say `lower_case`.
 
 A rule of the repository replaces the built-in rule for the same type as a
 whole, not field by field, so that one rule tells everything about its type. A
