@@ -336,6 +336,13 @@ The jobs that build and test only read. `publish` builds nothing: it publishes
 what the others handed over. The tests in
 [release/publish_test.go](release/publish_test.go) hold this.
 
+`binaries` builds without a cache: its `setup-go` has `cache: false`, because
+the action restores a build cache by default, and another run of the repository
+could have written it. `image` sets up no Go and builds in the Dockerfile, with
+a builder that is new in every run. The test in
+[release/goversion_test.go](release/goversion_test.go) holds this for every
+`setup-go` of the release workflow.
+
 On a pull request that changes the release workflow or the Dockerfile, the same
 workflow builds everything and publishes nothing: `publish` does not run. Its
 push of the image is tried in `image`, to a registry of that job. Its login, the
