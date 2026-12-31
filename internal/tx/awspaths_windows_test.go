@@ -1,7 +1,10 @@
 package tx
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +45,54 @@ func TestPathsOfCommandWithADrive(t *testing.T) {
 	} {
 		if got := pathsOfCommand(command); !slices.Equal(got, want) {
 			t.Errorf("%q: %q, want %q", command, got, want)
+		}
+	}
+}
+
+// The command of a credential_process where paths have drives, while another
+// commit than the base is checked out: the backslash is part of a path, a
+// name between double quotes can have parentheses, and a program without a
+// directory is one of the directory that the command runs in, with an ending
+// of PATHEXT.
+func TestACommandWithADriveWhileAnotherCommitIsCheckedOut(t *testing.T) {
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	for _, name := range []string{filepath.Join(top, "helper.bat"), filepath.Join(top, "lib.cmd"), filepath.Join(outside, "creds.exe")} {
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", outside)
+	t.Setenv("PATHEXT", "")
+	lead := func(name string) []string {
+		if path, ok := from(top, name); ok && name != "" {
+			return []string{path}
+		}
+		return nil
+	}
+	const names, unread = "a file or a directory of the repository or in the checkout", "cannot be read for the files that it runs"
+	for command, want := range map[string]string{
+		`helper --json`:                             names,
+		`.\helper.bat`:                              names,
+		`creds.exe --config=lib.cmd`:                names,
+		`"` + filepath.Join(top, "lib.cmd") + `" x`: names,
+		`creds.exe %USERPROFILE%\x`:                 unread,
+		`creds.exe a ^& b`:                          unread,
+		`creds.exe (x)`:                             unread,
+		`cmd /C creds.exe`:                          unread,
+		`C:\Windows\System32\cmd.exe /C creds.exe`:  unread,
+		`powershell -File x.ps1`:                    unread,
+		`creds.exe --json`:                          "",
+		`creds --json`:                              "",
+		`"C:\Program Files (x86)\h\creds.exe" a\b`:  "",
+		`C:\PROGRA~1\h\creds.exe /C x`:              "",
+	} {
+		err := commandOutsideOfCheckout(top, command, "the setting credential_process of a file with settings of AWS", lead)
+		if (err != nil) != (want != "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want %q: %v", command, want, err)
 		}
 	}
 }

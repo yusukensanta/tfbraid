@@ -110,11 +110,13 @@ ln -s token ci/link; printf 'made\nroot/made\n' > .gitignore; git add -A; git co
 
 // A file with settings of AWS, wherever it is, can name a token, certificates,
 // and a command. Each file that these name counts only as the base has it
-// where the repository has it.
+// where the repository has it. What a command names is refused as the base
+// has it as well while another commit is checked out, and is compared where
+// the checkout is the base.
 func TestFilesThatSettingsOfAWSNameAreOfTheBase(t *testing.T) {
 	noSettingsOfAWS(t)
 	repo := gitRepo(t, `
-mkdir -p root ci; touch root/main.tf; echo t0 > root/token; echo t0 > ci/token; echo c0 > ci/ca.pem; echo true > ci/run.sh; echo '{}' > ci/helper.json
+mkdir -p root ci; touch root/main.tf; echo t0 > root/token; echo t0 > ci/token; echo c0 > ci/ca.pem; echo true > ci/run.sh; echo '{}' > ci/helper.json; echo t0 > 'ci/to#ken'
 printf '[default]\nweb_identity_token_file = ci/token\n' > ci/conf
 printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q -b change`)
 	out := t.TempDir()
@@ -126,7 +128,7 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 	in := func(name string) string { return filepath.Join(repo, "ci", name) }
 	t.Chdir(repo)
 	const same, notAsBase = "true", "the base does not have it as it is here"
-	const altered = "echo t1 > root/token; echo t1 > ci/token; echo c1 > ci/ca.pem; echo false > ci/run.sh; echo '[]' > ci/helper.json"
+	const altered = "echo t1 > root/token; echo t1 > ci/token; echo c1 > ci/ca.pem; echo false > ci/run.sh; echo '[]' > ci/helper.json; echo t1 > 'ci/to#ken'"
 	for name, tt := range map[string]struct {
 		settings string
 		refused  string // the setting that leads to the file, if it is refused when altered
@@ -136,6 +138,14 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 		"a token, in other letters":        {"[default]\n  Web_Identity_Token_File : ./token\n", "web_identity_token_file"},
 		"a token and a comment":            {"[default]\nweb_identity_token_file = token # of the job\n", "web_identity_token_file"},
 		"certificates":                     {"[default]\nca_bundle = ../ci/ca.pem\n", "ca_bundle"},
+		"a token between quotes":           {"[default]\nweb_identity_token_file = \"ci/token\"\n", "web_identity_token_file"},
+		"certificates between quotes":      {"[default]\nca_bundle = '../ci/ca.pem'\n", "ca_bundle"},
+		"quotes and a comment":             {"[default]\nca_bundle = \"../ci/ca.pem\" ; ours\n", "ca_bundle"},
+		"a program on a further line":      {"[default]\ncredential_process = sh\n  ci/run.sh\n", "credential_process"},
+		"a program on two further lines":   {"[default]\ncredential_process = /usr/bin/helper\n\t--json\n\t../ci/helper.json\n", "credential_process"},
+		"a token on a further line":        {"[default]\nregion = r\n  web_identity_token_file = token\n", "web_identity_token_file"},
+		"a comment behind a sign in it":    {"[default]\nweb_identity_token_file = ci/to#ken # x\n", "web_identity_token_file"},
+		"a comment behind a tab":           {"[default]\nca_bundle = ../ci/ca.pem\t; x # y\n", "ca_bundle"},
 		"a program":                        {"[default]\ncredential_process = ./ci/run.sh\n", "credential_process"},
 		"a program with arguments":         {"[default]\ncredential_process = ci/run.sh --json\n", "credential_process"},
 		"a program between quotes":         {"[default]\ncredential_process = \"ci/run.sh\" x\n", "credential_process"},
@@ -148,7 +158,7 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 		"a program by a whole path":        {"[default]\ncredential_process = \"" + in("run.sh") + "\" x\n", "credential_process"},
 		"what a program reads, so":         {"[default]\ncredential_process = sh " + in("run.sh") + "\n", "credential_process"},
 		"no path":                          {"[default]\nregion = r\noutput = json\nendpoint_url = http://127.0.0.1:9/ci/token\n# web_identity_token_file = token\n; ca_bundle = ci/ca.pem\n", ""},
-		"a program of the system":          {"[default]\ncredential_process = aws-vault exec p --json --role arn:aws:iam::123456789012:role/r --url=https://example.invalid/ci/token 2>/dev/null $HOME/x ~/y -ci/token\n", ""},
+		"a program of the system":          {"[default]\ncredential_process = aws-vault exec p --json --role arn:aws:iam::123456789012:role/r --url=https://example.invalid/ci/token -ci/token\n", ""},
 		"whole paths outside":              {"[default]\nweb_identity_token_file = " + filepath.Join(out, "token") + "\nca_bundle = " + filepath.Join(out, "ca.pem") + " # ours\ncredential_process = " + filepath.Join(out, "run.sh") + " x\n", ""},
 		"a file of the job":                {"[default]\nweb_identity_token_file = made\nca_bundle = " + filepath.Join(repo, "made") + "\n", ""},
 	} {
@@ -171,12 +181,18 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 					if err := os.WriteFile(file, []byte(tt.settings), 0o600); err != nil {
 						t.Fatal(err)
 					}
-					refused := script == altered && tt.refused != ""
+					// What a command names is not compared: another commit than the
+					// base is checked out, and that refuses it as the base has it.
+					ofCommand := tt.refused == "credential_process"
+					refused, says, leads := script == altered && tt.refused != "" || ofCommand, notAsBase, "to which the setting "+tt.refused+" of a file with settings of AWS leads"
+					if ofCommand {
+						says, leads = "nother commit than the base is checked out", "the command that the setting credential_process of a file with settings of AWS names"
+					}
 					err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main")
-					if (err != nil) != refused || err != nil && !strings.Contains(err.Error(), notAsBase) {
+					if (err != nil) != refused || err != nil && !strings.Contains(err.Error(), says) {
 						t.Fatalf("refused %v: %v", refused, err)
 					}
-					if err != nil && !strings.Contains(err.Error(), "to which the setting "+tt.refused+" of a file with settings of AWS leads") {
+					if err != nil && !strings.Contains(err.Error(), leads) {
 						t.Errorf("it does not say what leads there: %v", err)
 					}
 					if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "HEAD"); err != nil {
@@ -197,6 +213,21 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 	gitScript(t, repo, "git checkout -q -f -B change main")
 	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err != nil {
 		t.Errorf("a file of the repository, and nothing altered: %v", err)
+	} // In a checkout of the base, the files of a command are compared, also
+	// where the command goes on in a further line.
+	file := filepath.Join(t.TempDir(), "settings")
+	if err := os.WriteFile(file, []byte("[default]\ncredential_process = sh\n  ci/run.sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", file)
+	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err != nil {
+		t.Errorf("a command in two lines, and nothing altered: %v", err)
+	}
+	gitScript(t, repo, "echo false > ci/run.sh")
+	// A tracked file that is not as the commit has it: the command is read
+	// as with another commit, in its two lines.
+	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err == nil || !strings.Contains(err.Error(), "the files here are not those of the commit") {
+		t.Errorf("a command in two lines, not committed: %v", err)
 	}
 }
 
@@ -229,6 +260,109 @@ func TestFilesThatSettingsOfTheBackendNameAreOfTheBase(t *testing.T) {
 	}
 }
 
+// A file with settings that the backend names can be one that a step of the
+// job wrote in the checkout. Its command is read as that of any such file
+// while a change is checked out: a plan ends with the finding before the
+// shared state is read, and goes on with a program outside of the checkout.
+func TestTheCommandOfSettingsOfTheBackendWhileAChangeIsCheckedOut(t *testing.T) {
+	s := newProgramsFixture(t, `shared_config_files = ["aws.conf"]`)
+	settings, err := os.ReadFile(filepath.Join(s.root, "aws.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The file is of the job from here on: git does not track it.
+	s.run(s.repo, "git", "rm", "-q", "--cached", "aws.conf")
+	s.commit(map[string]string{".gitignore": ".terraform/\naws.conf\n"})
+	s.branch("later", map[string]string{"d.tf": changeOfD})
+	for command, want := range map[string]struct {
+		result string
+		says   string
+		keys   []report.Key
+	}{
+		"/usr/local/bin/creds --json":       {report.OK, "", nil},
+		"aws-vault exec prod --json":        {report.OK, "", nil},
+		"sh ./backend.tf":                   {report.Blocked, "A word of the command stands for a file or a directory of the repository", []report.Key{{Key: "cfg:file:backend.tf", Mode: "r"}}},
+		"/usr/local/bin/creds --json | cat": {report.Blocked, "tfbraid cannot read the command for the files that it runs", nil},
+	} {
+		s.write(map[string]string{"aws.conf": string(settings) + "[profile other]\ncredential_process = " + command + "\n"})
+		rep, err, log := s.planned("later", nil)
+		if err != nil || rep.Result != want.result {
+			t.Fatalf("%s: %v %+v\n%s", command, err, rep, log)
+		}
+		if want.says == "" {
+			continue
+		}
+		f := finding(rep, "SETTINGS_IN_REPOSITORY")
+		if len(rep.Findings) != 1 || !f.Blocking || !reflect.DeepEqual(f.NextActions, askHuman()) || !reflect.DeepEqual(f.Keys, want.keys) || !strings.Contains(f.Message, want.says) ||
+			!strings.Contains(log, "the command that the setting credential_process of a file with settings of AWS names") {
+			t.Errorf("%s: %+v\n%s", command, rep, log)
+		}
+		// In a checkout of the base, nothing of it is of a change.
+		var atBase lockedBuffer
+		if rep, err := Plan(ctx, PlanOptions{Dir: s.root, Base: "main", Head: "later", Engine: s.bin, Log: &atBase}); err != nil || rep.Result != report.OK {
+			t.Errorf("%s, in a checkout of the base: %v %+v\n%s", command, err, rep, atBase.String())
+		}
+	}
+	s.startedNothing()
+}
+
+// A file with settings that the backend names can lie outside of the
+// repository, where a step of the job wrote it. It is read all the same: a
+// command in it that names a file of the checkout is refused while a change
+// is checked out, and a token that it names counts as the base has it. The
+// plan ends before the engine reads the shared state.
+func TestSettingsThatTheBackendNamesOutsideOfTheRepository(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "awsconfig")
+	if err := os.WriteFile(outside, []byte("[profile other]\nregion = r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newProgramsFixture(t, `shared_config_files = ["aws.conf", "`+outside+`"]`)
+	s.commit(map[string]string{"ci/creds.sh": "touch '" + s.mark + "'\n", "token": "t0\n"})
+	s.branch("later", map[string]string{"ci/creds.sh": "touch '" + s.mark + "'\nexit 1\n"})
+	s.branch("token", map[string]string{"token": "t1\n"})
+	s.branch("other", map[string]string{"d.tf": changeOfD})
+	for name, tt := range map[string]struct {
+		settings, head, result, says, leads string
+		keys                                []report.Key
+	}{
+		"a program of the repository": {"credential_process = ./ci/creds.sh\n", "later", report.Blocked, "A word of the command stands for a file or a directory of the repository",
+			"the command that the setting credential_process of a file with settings of AWS names", []report.Key{{Key: "cfg:file:ci/creds.sh", Mode: "r"}}},
+		"a program of the repository, and another change": {"credential_process = ./ci/creds.sh\n", "other", report.Blocked, "A word of the command stands for a file or a directory of the repository",
+			"the command that the setting credential_process of a file with settings of AWS names", []report.Key{{Key: "cfg:file:ci/creds.sh", Mode: "r"}}},
+		"a token that the change altered": {"role_arn = arn:aws:iam::123456789012:role/r\nweb_identity_token_file = token\n", "token", report.Blocked, "the base does not have it as it is here",
+			"to which the setting web_identity_token_file of a file with settings of AWS leads", []report.Key{{Key: "cfg:file:token", Mode: "r"}}},
+		"a token as the base has it": {"role_arn = arn:aws:iam::123456789012:role/r\nweb_identity_token_file = token\n", "other", report.OK, "", "", nil},
+		"a program outside":          {"credential_process = /usr/local/bin/creds --json\n", "later", report.OK, "", "", nil},
+	} {
+		if err := os.WriteFile(outside, []byte("[profile other]\n"+tt.settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep, err, log := s.planned(tt.head, nil)
+		if err != nil || rep.Result != tt.result {
+			t.Fatalf("%s: %v %+v\n%s", name, err, rep, log)
+		}
+		if tt.says == "" {
+			continue
+		}
+		f := finding(rep, "SETTINGS_IN_REPOSITORY")
+		if len(rep.Findings) != 1 || !f.Blocking || !reflect.DeepEqual(f.Keys, tt.keys) || !strings.Contains(f.Message, tt.says) || !strings.Contains(log, tt.leads) {
+			t.Errorf("%s: %+v\n%s", name, rep, log)
+		}
+		// The check before a command, which every command asks, says the same.
+		s.run(s.repo, "git", "checkout", "-q", tt.head)
+		noSettingsOfAWS(t)
+		err = CheckSettingsOfAWS(ctx, s.root, "main")
+		s.run(s.repo, "git", "checkout", "-q", "main")
+		if err == nil || !strings.Contains(err.Error(), tt.leads) {
+			t.Errorf("%s, before a command: %v", name, err)
+		}
+		if err := CheckSettingsOfAWS(ctx, s.root, "main"); err != nil {
+			t.Errorf("%s, before a command in a checkout of the base: %v", name, err)
+		}
+	}
+	s.startedNothing()
+}
+
 func TestPathsOfCommand(t *testing.T) {
 	for command, want := range map[string][]string{
 		"":                                  nil,
@@ -242,7 +376,8 @@ func TestPathsOfCommand(t *testing.T) {
 		"helper --file=a/b --file=/c -d=e":  {"a/b", "/c"},
 		"helper arn:aws:iam::1:role/r":      nil,
 		"helper https://example.invalid/a":  nil,
-		"helper $HOME/a ~/b ${X}/c":         nil,
+		"helper $HOME/a ~/b ${X}/c ~u/d ~":  {"~/b", "~u/d"},
+		"sh\n./x.sh\r\n../y":                {"./x.sh", "../y"},
 		"helper 2>/dev/null >out/log <in":   {"/dev/null", "out/log"},
 		`sh -c "cd /srv && exec ./helper"`:  {"/srv", "./helper"},
 		`sh -c "helper | jq -r '.a | {b}'"`: nil,

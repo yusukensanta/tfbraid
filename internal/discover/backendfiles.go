@@ -219,6 +219,7 @@ func (r *backendReader) addFiles(to *Backend, b hcl.Body) error {
 			if strings.ContainsAny(name, "{\n") {
 				continue // the content of credentials, which some arguments take in place of a name
 			}
+			to.names = append(to.names, name)
 			file, links, missing, err := r.work.find(r.repo, r.root, name)
 			if err != nil {
 				return &UnreadableBackend{to.File, "an argument names a file that cannot be found"}
@@ -300,6 +301,36 @@ func LeaveOut(got, want []Backend, tracked func(file string) (bool, error)) erro
 		}
 	}
 	return nil
+}
+
+// NamesOf returns the paths of files that the arguments of the blocks name, as
+// they are written, and as a backend can take them that replaces variables of
+// the environment and the home directory. They are of every file, in the
+// repository or not, there or not: such a file can have settings that name
+// something of the repository in turn. What init recorded in the work tree
+// that the blocks were read for is among them.
+func NamesOf(blocks []Backend) []string {
+	var out []string
+	for _, b := range blocks {
+		out = append(out, b.names...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// RecordedNames is NamesOf for what init recorded alone, for a root module
+// whose blocks cannot be read.
+func (w WorkTree) RecordedNames() []string {
+	var out []string
+	for _, argument := range w.Recorded {
+		for _, name := range spellings(argument) {
+			if !strings.ContainsAny(name, "{\n") {
+				out = append(out, name)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // NamedFiles returns the files, by their whole path, that are in the repository

@@ -7125,13 +7125,77 @@ while the backend block stays the same. So:
   of `AWS_CA_BUNDLE` or `ca_bundle`, and what the command of a `credential_process` names
   by a path, as its program or as an argument. For these the files with settings are
   read wherever they are, since one that the job wrote can name a file of the
-  repository. A path that is not whole is followed from the two directories that its
+  repository. A value is read as the SDK reads it that tfbraid is built with
+  (`tx.settingsAsTheSDK`, a copy of the reader of aws-sdk-go-v2/config v1.34.5, which a
+  test compares with the SDK through the profile that it loads): a pair of quotes around
+  the value is not part of it, a comment begins at the first ` #` or ` ;`, and an
+  indented line goes on with the value above it. The value of the single line counts
+  beside it, with and without what can be a comment, since an engine has an SDK of its
+  own and no one reading is taken for the right one. A path that is not whole is followed from the two directories that its
   readers run in, the root module for the engine in the directory of the user and the
   working directory for tfbraid, as a path in `AWS_CONFIG_FILE` is. A path with a drive
   that is not whole is an error, since it is in a directory that nobody here knows. A
   command is read for what is written plainly in it, and not for every way to write
-  one. What a file names that the backend names is compared before the shared state is
-  read, in a root module that the base has (`tx.filesOfSettings`). An `endpoint_url` is
+  one. That is enough only in a checkout of the base, where nothing is of a change.
+  Where the files of the work tree can be of a change, the command of a
+  `credential_process` is not compared at all (`tx.commandOutsideOfCheckout`). That is
+  where another commit than the base is checked out, and where the base is checked out
+  and git says that a file which it tracks differs from the commit, in the work tree or
+  in the index, as while a merge is not committed (`tx.anotherCommit`; a file that git
+  does not track is of the job and does not count). There are two reasons. A program of
+  the repository that is as the base has it can read a file of the change, which is why
+  a tracked file with settings that names a program is refused outright. And a command
+  that goes through a shell can name a file in ways that no reading of its words
+  finds. So the command has to be a program outside of the checkout with plain
+  arguments. Three things are asked, in this order. It is refused as one that cannot be
+  read if it has a sign that a shell reads in its own way, also between quotes, or an
+  open quote; that is first, since a word beside such a sign is not what the shell
+  takes for a word, and one way to write a command gets one answer. It is refused if a
+  word of it stands for anything in the checkout, a file or a directory, tracked or
+  not, also by a link: as it is written, as what follows a `=`, as a part of a list in
+  a variable that is set or added to in front of the program, and as a word without a
+  directory in the two directories that its readers run in and in the directories of
+  `PATH`. And it is refused as one that cannot be read if a word of it is the name of a
+  program that takes what it runs from elsewhere, in three kinds with a rule each. A
+  shell or an interpreter counts wherever it is a word, also behind a `=`
+  (`python3 -m`, `sh -c`). A tool that builds or runs a project (`make`, `go`,
+  `terraform`), and a program that runs the command behind it (`env`, `timeout`), count
+  as the program and behind a word `--`, and pass as another argument: profiles, roles,
+  and sessions have such names, and one list for every word refused
+  `aws-vault exec terraform --json`. A word with a colon that is not the one of a
+  drive, as an ARN or a URL, is the name of no program. The lists are in the code, and
+  are lists: a program that is on none passes, and so does a tool behind a wrapper
+  that is on none. What a program outside of the checkout does is not followed. It can
+  read its working directory, which for the engine that reads the shared state is the
+  root module, and a bare argument can be a name that only the program understands. An
+  argument that is a name alone, with no separator of paths and no `=`, and that is not
+  the program, is refused where it names a file and not where it names a directory: a
+  bare name of a directory is what profiles and environments are called
+  (`aws-vault exec prod --json` beside a directory `prod`), and what a program outside
+  of the checkout does with its arguments is not followed in any case. That is a limit
+  and not a proof: a tool that is on no list, or one that passes as an argument, can
+  run a directory by such a name (`-C prod`, `--dir prod`). The words are tried in the
+  root module of the work tree and in the directory of tfbraid; the engines of the
+  private workspaces run in a copy of a commit elsewhere, where a word that is not a
+  whole path names a file of that commit. Nothing of this is asked without a
+  repository, where there is no base. And the files with settings are read for the
+  three settings alone: one that names a server (`endpoint_url`, a section `services`,
+  `ec2_metadata_service_endpoint`, `sso_start_url`), and the caches below `~/.aws`, are
+  covered only by the comparison of a tracked file with the base. The refusal is the finding
+  `SETTINGS_IN_REPOSITORY`, as for the other files of this check, with the file or the
+  directory as its key where a word names one; the words of the command are not in the
+  log but for the one that is refused, since an argument can be a secret (decided on 31
+  December 2026). What a file names that the backend names is compared, and its command read,
+  before the shared state is read, in a root module that the base has
+  (`tx.filesOfSettings`). The file itself can be anywhere: the names of all files that the
+  arguments of the block name are taken (`discover.NamesOf`), also of one outside of the
+  repository that the job wrote, since its settings can name a file of the repository.
+  A plan reads the block as the base has it, as the work tree has it, and as init
+  recorded it; the check before every command (`tx.CheckSettingsOfAWS`) reads it as the
+  work tree has it and as init recorded it, which is what an engine in the work tree
+  takes, and a block that cannot be read names nothing there. A named file that is not
+  there names nothing: nobody can read it, and one that is written later is written by
+  the job. An `endpoint_url` is
   no path: it is part of the file that has it, or of the block of the backend. The
   arguments of a `provider` block are configuration of the commit that is planned, and
   are not settings of the job. These settings say with which account tfbraid reads a
@@ -7749,7 +7813,10 @@ what to do (decided on 29 December 2026).
   a file that such settings name, is of the repository, and a change can say
   what is in it (13.10). Either the base does not have it as it is in the
   checkout, or it names a program and another commit than the base is checked
-  out. The key is the file, where the repository of the work tree has it, and
+  out. The same code answers for the command of a `credential_process`, in a
+  file with settings of AWS anywhere, that names something in the checkout or
+  cannot be read for the files that it runs while another commit than the
+  base is checked out; a command that cannot be read has no key. The key is the file, where the repository of the work tree has it, and
   the log names what leads to it. A person runs the command in a checkout of
   the base, or has the job write such settings outside of the repository.
 - `BASE_NOT_CLEAR`: the name that was given for the base can stand for more
