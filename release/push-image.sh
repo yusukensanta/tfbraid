@@ -7,8 +7,9 @@
 # The archive is what "docker buildx build --output type=oci" wrote, and the
 # digest is the one that the build named for it: of the index, which has every
 # platform. Each tag gets all of the archive, unchanged. Nothing is pushed from
-# an archive that is not under that digest, and it stops at a tag that the
-# registry has under another one.
+# an archive that is not under that digest, and it stops where the registry
+# names another digest for a tag after the push of it. A tag that the registry
+# had before is moved, as "latest" and the short tags of a release are.
 #
 # With PUSH_PLAIN=1 the registry is asked without TLS: for a registry of the
 # job itself, where the workflow tries this before a release needs it.
