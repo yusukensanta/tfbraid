@@ -140,7 +140,10 @@ engine a second set of AWS credentials and keeps the first from it.
   (`sts:AssumeRole`), or a metadata service of the machine. The network is not cut.
 - **Other clouds.** It is for AWS. `GOOGLE_*`, `ARM_*`, and all of `TF_*`, such as
   `TF_HTTP_PASSWORD`, are given to the engine as before. With a coordinator in
-  Google Cloud Storage or Azure Blob Storage the option is an error.
+  Google Cloud Storage or Azure Blob Storage the option is an error. With one in
+  Postgres or in a file (`sqlite:`) it is none: tfbraid does not try whether the engine
+  reaches that coordinator, and the log says "Not tried". With one in S3 it is an
+  error unless the credentials of the engine are refused there.
 - **An apply.** Like `-isolate`, it is for `plan` only.
 - **A job that runs `init` on the change.** That runs with tfbraid's credentials,
   outside of any isolation, and can start a program of the change, which then has
