@@ -164,7 +164,7 @@ func (c *command) isolate() func() (*isolate.Settings, error) {
 	})
 	keys := c.flags.Bool("isolate-credentials", false, "with -isolate: give the engine credentials of AWS of its own, those of TFBRAID_ISOLATED_AWS_ACCESS_KEY_ID, TFBRAID_ISOLATED_AWS_SECRET_ACCESS_KEY, "+
 		"and TFBRAID_ISOLATED_AWS_SESSION_TOKEN, and none of the job, with which tfbraid reads the state and the coordinator. "+
-		"An error unless they are refused at an S3 coordinator. It does not protect the state of this root module, which the engine is given, nor does it help against someone who can change the workflow")
+		"With a coordinator in S3, an error unless they are refused there; with one in Google Cloud Storage or Azure Blob Storage, an error always; with one in Postgres or in a file, the coordinator is not tried, and the log says so. An error as well if they can read the state in S3. It does not protect the state of this root module, which the engine is given, nor does it help against someone who can change the workflow")
 	return func() (*isolate.Settings, error) {
 		given := isolate.KeysGiven(os.LookupEnv)
 		switch {

@@ -175,9 +175,10 @@ provider.
 
 ## A type without a rule
 
-The built-in rules are for AWS ([policy-aws.md](../policy-aws.md)), and not for
-every type of it. There are none for Google Cloud, Azure, or any other
-provider. Of an object whose type has no rule, tfbraid knows the object itself,
+The built-in rules are for AWS ([policy-aws.md](../policy-aws.md)), for Google
+Cloud ([policy-gcp.md](../policy-gcp.md)), and for Azure
+([policy-azure.md](../policy-azure.md)), and not for every type of any of them.
+There are none for any other provider. Of an object whose type has no rule, tfbraid knows the object itself,
 by `id` and `arn`, and nothing else. So these conflicts on real objects are
 not found before the apply:
 
@@ -198,7 +199,7 @@ A plan says which types these are. The JSON report has them in
 begins with "No rule of the policy for" and names the first 20:
 
 ```json
-"types_without_rule": ["google_storage_bucket", "random_pet"]
+"types_without_rule": ["google_dataflow_job", "random_pet"]
 ```
 
 - It is a property of the report and no finding. It blocks nothing, the

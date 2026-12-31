@@ -2352,8 +2352,9 @@ and changes to resources of the type run one at a time.
   that each create an object of one name, that change an object and what it
   belongs to, or that change one object through two types. Nothing before
   the apply sees these, and reconciliation is the first net for them, not
-  the second. There are built-in rules for AWS types only, so for
-  every other provider this holds for all types.
+  the second. There are built-in rules for types of AWS, of Google Cloud,
+  and of Azure, and not for every type of any of them. For every other
+  provider this holds for all types.
 - So a report says it. A plan, an apply, a rollback, and a repair of
   reconcile name the types of their writes that have no rule in the property
   `types_without_rule` of the report: the type under which the keys are made,
@@ -2364,7 +2365,7 @@ and changes to resources of the type run one at a time.
 - It is a property and no finding. A finding is about this run: it blocks, or
   it is a note that whoever approves has to read for this plan. This is true of
   every change of the type until somebody writes a rule, it asks for no step,
-  and nearly every plan outside of AWS has it. As a finding it would be in
+  and nearly every plan of a provider without built-in rules has it. As a finding it would be in
   the way of the ones that count, and a new code is a new value of an enum
   (13.3). A property that a consumer does not know is ignored. The result
   and the exit code do not depend on it.
@@ -7757,8 +7758,10 @@ what to do (decided on 29 December 2026).
   what is trusted, so no program chooses one: a person names the base in full.
   The log says what the name can be.
 
-Nothing was planned or applied in either case, and the coordinator was not
-written to. The other commands end with the error as before: `status`,
+Nothing was planned or applied in either case, and nothing was reserved: the
+coordinator has no transaction of the run. It can have been opened by then,
+where the file is one that the backend names, so a coordinator in a file that
+was not there can have been made. The other commands end with the error as before: `status`,
 `show`, `export`, and `mode` have no base of a change, and `land` and
 `recover` were not part of the decision. What `plan -isolate` refuses of
 settings is a refusal of the isolation, and an error. So are a path with a

@@ -549,8 +549,16 @@ func TestDigestWithoutATreeHoldsWhenTheBaseMovesOn(t *testing.T) {
 		}
 		f.commit(map[string]string{"notes.md": "the base branch moves on\n"})
 		opt.Digest = planned.Transaction.PlanDigest
-		if rep := f.rollback(opt); rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || rep.Transaction.PlanDigest != opt.Digest {
+		rep := f.rollback(opt)
+		if rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || rep.Transaction.PlanDigest != opt.Digest {
 			t.Errorf("%+v %+v", rep, rep.Findings)
+		}
+		// Both reports name the type of the writes that the policy has no
+		// rule for, as those of a plan and an apply do.
+		for name, r := range map[string]report.Report{"planned": planned, "rolled back": rep} {
+			if !slices.Equal(r.TypesWithoutRule, []string{"terraform_data"}) || !strings.Contains(r.Markdown(), "`terraform_data`. ") {
+				t.Errorf("%s: types without a rule %q\n%s", name, r.TypesWithoutRule, r.Markdown())
+			}
 		}
 	})
 	t.Run("repair", func(t *testing.T) {

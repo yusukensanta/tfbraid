@@ -29,8 +29,9 @@ finding. One is `SETTINGS_IN_REPOSITORY`: the repository has a file with setting
 or of the backend, or a file that such settings name, and the base does not have it as
 it is in the checkout, or it names a program and another commit than the base is
 checked out. The other is `BASE_NOT_CLEAR`: the name of `-base` can stand for more than
-one commit. What is refused is the same as before, nothing is planned or applied, and
-the log has the same words. A job that tells a failure by exit code 1 has to take 3 for
+one commit. What is refused is the same as before, and nothing is planned or applied. The
+log names the file, or what the name can be, as before; the words around it are not all
+the same. A job that tells a failure by exit code 1 has to take 3 for
 one as well. A step of the action with `command: plan` does not fail for a result
 `blocked` unless `fail-on-blocked` is `true`, so it no longer fails here: it has no
 digest, and nothing can be approved or applied from it. The steps with `apply`,
@@ -85,6 +86,23 @@ Upgrading from v0.6.0 or older: a next action of a report can have a new propert
 answers otherwise, the property is optional, and the report keeps `schema_version` 1.
 Only a program that refuses a report for a property that it does not know has to
 learn this one.
+
+Upgrading from v0.6.0 or older: a report can have a new property, `types_without_rule`,
+the resource types of the writes for which the policy has no rule
+([A type without a rule](resource-types.md#a-type-without-a-rule)). The reports of
+`plan`, `apply`, `rollback`, and `reconcile -apply` have it, and the comment of a plan
+has a new paragraph for it, which begins with "No rule of the policy for". Nothing has
+to be done for it. It is no finding, no command answers otherwise, the property is
+optional, and the report keeps `schema_version` 1. Only a program that refuses a report
+for a property that it does not know has to learn this one, and a program that reads
+the text of the comment meets the new paragraph.
+
+Upgrading from v0.6.0 or older, on Windows, if the settings of AWS name a file by a
+path that has a drive and is not whole, such as `C:keys\token`: in a variable of AWS
+that names a file, or in `web_identity_token_file`, `ca_bundle`, or `credential_process`
+of a file with settings of AWS. Every command now ends with an error and exit code 1, and
+the log names the path: such a path is in the directory that its reader has on
+that drive, and tfbraid cannot tell which file that is. Write the whole path.
 
 Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the

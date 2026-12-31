@@ -547,6 +547,39 @@ func TestReconcileLeavesWhatIsInFlight(t *testing.T) {
 	}
 }
 
+// What a transaction holds that is RESERVED and has changed nothing is left
+// alone as well, and the report says from when another run is worth it: the
+// end of the lease of that transaction, as the registry has it.
+func TestReconcileSaysWhenToRunAgain(t *testing.T) {
+	f := newApplyFixture(t)
+	held := registry.Tx{
+		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#b",
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e", Claims: []footprint.Claim{claim("w", "addr:terraform_data.b")},
+	}
+	if _, err := coord.Update(ctx, f.c, func(reg registry.Registry) (registry.Registry, error) {
+		next, d, err := registry.Reserve(reg, held, false, time.Now(), registry.DefaultOptions())
+		if err == nil && d.Outcome != registry.Granted {
+			t.Fatal(d)
+		}
+		return next, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	until := leaseEnd(t, f.c, "HELD")
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin, fake: &fakeReality{
+		drifted:   []string{"terraform_data.b"},
+		refreshed: func(string) error { t.Error("the resources were read again"); return nil },
+	}})
+	if rep.Result != report.OK || codes(rep) != "NOT_SETTLED b" {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	want := []report.Action{{Action: "wait", AfterTx: []string{"HELD"}, Command: []string{"tfbraid", "reconcile"}, NotBefore: until}}
+	if got := rep.Findings[0].NextActions; !reflect.DeepEqual(got, want) || !until.After(rep.GeneratedAt) {
+		t.Errorf("%+v, want %+v", got, want)
+	}
+	validReport(t, rep)
+}
+
 // A resource is not as the configuration of the base branch wants it:
 // reconcile says so, says who did it, and applies nothing.
 func TestReconcileReportsWhatTheConfigurationLacks(t *testing.T) {
@@ -758,6 +791,11 @@ func TestReconcileAppliesTheBaseBranch(t *testing.T) {
 	if planned.Result != report.Blocked || planned.ExitCode() != 3 || codes(planned) != "CONFIG_DRIFT e,f; NOT_SETTLED d; PLAN_CHANGED " {
 		t.Fatalf("%+v %+v", planned, planned.Findings)
 	}
+	// The report of the repair names the type of its writes that the policy
+	// has no rule for, as the report of a plan does.
+	if !slices.Equal(planned.TypesWithoutRule, []string{"terraform_data"}) || !strings.Contains(planned.Markdown(), "`terraform_data`. ") {
+		t.Errorf("types without a rule %q\n%s", planned.TypesWithoutRule, planned.Markdown())
+	}
 	digest := planned.Transaction.PlanDigest
 	if tx := planned.Transaction; tx.Kind != "repair" || tx.Status != "PLANNED" || !strings.HasPrefix(digest, "sha256:") {
 		t.Errorf("%+v", tx)
@@ -797,6 +835,9 @@ func TestReconcileAppliesTheBaseBranch(t *testing.T) {
 	rep := f.reconcile(ReconcileOptions{Engine: bin, Apply: true, Actor: actor, Digest: digest})
 	if rep.Result != report.OK || codes(rep) != "CONFIG_DRIFT e,f; NOT_SETTLED d" || rep.Findings[0].Blocking || len(rep.Findings[0].NextActions) != 0 {
 		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	if !slices.Equal(rep.TypesWithoutRule, []string{"terraform_data"}) || !strings.Contains(rep.Markdown(), "`terraform_data`. ") {
+		t.Errorf("types without a rule %q\n%s", rep.TypesWithoutRule, rep.Markdown())
 	}
 	// The output waits for d, as at any landing.
 	if got, _, _ := strings.Cut(f.state(), " both="); got != "a=a0 b=b0 d=d1 e=e0" || inputOfF() != "v1" {
