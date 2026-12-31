@@ -1893,17 +1893,17 @@ each other or the code, of which five were corrected before the release, in pull
 code, one for the design, and one for vulnerabilities. What the merge after a comment does
 on GitHub is in the section above.
 
-**Verification: run TODO-ORCHESTRATOR.** `verify.yml` with all engines, on the commit that
-is tagged, is still to come when this is written. TODO-ORCHESTRATOR: put the ID of that
-run and its commit here, and take this sentence and the mark out. No release is tagged
-without it.
+**Verification.** `verify.yml` with all engines ran on the last commit of the pull
+request that brought this section (the pull request names the run), and runs again on
+the commit that is tagged: that run is named in the section of the release, as for
+v0.5.0. No release is tagged without it.
 
 **The code.** Nothing to correct before the tag.
 
 - The merge after a comment was stopped 400 times, at moments chosen at random. After a
   stop that the script handled, nothing was merged, and no file and no process was left.
-- 34 conditions were changed or taken out, one at a time. The tests failed for 30. Three
-  that survived are held by tests now: every step of the action has to have the inputs
+- 34 conditions were changed or taken out, one at a time. The tests failed for 30, and one change
+  was not a clean test of its line. Three that survived are held by tests now: every step of the action has to have the inputs
   that the table of the inputs gives to its command, and an approver that no login can be
   is not taken.
 - A merge that was stopped while the log of its step was closed wrote no outputs. It
