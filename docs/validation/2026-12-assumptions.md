@@ -1964,6 +1964,95 @@ Not checked: what the lines above leave out, and what "The checks before v0.6.0"
 names as not checked. Whether the tag `0.5.0` of the image names the image that it
 named before was not compared: the digest of that day was not kept.
 
+## The commit with the state in a gcs or an azurerm backend
+
+```bash
+STORAGE_EMULATOR_HOST=127.0.0.1:4443 spikes/assumptions/backends.sh tofu gcs
+AZURITE_BLOB=https://127.0.0.1:10000 AZURITE_CERT=cert.pem AZURITE_ACCOUNTS=account1:<key> \
+  spikes/assumptions/backends.sh tofu azurerm
+```
+
+31 December 2026, for issue 46. The commit pulls the state, merges, and pushes
+with the serial one higher, and is right only if of several pushes from one
+snapshot the backend accepts one (A6). `check.sh` asks that of the `local`
+backend. This script asks it of `gcs` and `azurerm`, **with emulators and on no
+account of Google Cloud or Azure**: fake-gcs-server 1.56.1 and Azurite 3.38.0,
+each one process on the machine of the test, with everything in memory. The
+head of the script says how they are started.
+
+Nine checks for each backend, under seven names, with `terraform_data` only and with
+`-lock-timeout=5m`, as tfbraid pushes:
+
+| Id | Check |
+|---|---|
+| pull | `state pull` gives what an apply wrote |
+| A6a | the first push from a snapshot is accepted |
+| A6b | the second push from the same snapshot is refused, and the state is that of the first |
+| A6c | a push with the serial that the state has, and other content, is refused |
+| A6d | a push after a new merge is accepted, and the state has both writes |
+| A6e | of six pushes at the same time from one snapshot, one is accepted; five rounds |
+| A6f | after each round, the state is that of the push that was accepted |
+
+All 18 pass on all eight engines: Terraform 1.6.6, 1.15.9, 1.16.7, 1.17.3 and
+OpenTofu 1.6.3, 1.11.14, 1.12.13, 1.13.11, linux/amd64, on one machine. No
+check failed, so no backend is refused or handled in another way.
+
+- **What decides.** The engine compares the serials itself, while it holds the
+  lock of the backend: an object `default.tflock` in `gcs`, created on the
+  condition that there is none, and a lease on the blob in `azurerm`. With the
+  script changed to push with `-lock=false`, A6e and A6f failed: two of six
+  pushes were accepted in `gcs` with OpenTofu 1.13.11 and Terraform 1.17.3,
+  and up to three in `azurerm` with Terraform 1.17.3, so that one push that
+  was accepted was written over by another. (`azurerm` with OpenTofu 1.13.11
+  passed three rounds without the lock; that is chance.) So the checks see a
+  backend whose lock does not hold, and what they show of these two is that
+  the lock of the emulator holds.
+- **How the engine reaches the emulators.** `gcs`: the engine reads
+  `STORAGE_EMULATOR_HOST`, and wants a token before it asks, so it gets a
+  made-up one, which the emulator does not read. fake-gcs-server must be
+  started with `-public-host` set to its own address: without it, it answers
+  a read of an object by its path with 404, and the engine takes that for a
+  state that is not there. `azurerm`: we know no setting of the backend for
+  the address of the blob service; the engine asks
+  `https://<account>.blob.core.windows.net`. The script gives the engine a
+  proxy (`spikes/assumptions/tunnel`) that leads from that name to Azurite and
+  refuses every other, and the certificate of Azurite, which is made for that
+  name, as the only one that the engine trusts. The engine signs with the key
+  of the account (`ARM_ACCESS_KEY`), which is made for the run. So the engine
+  runs as it does against Azure, with the address and the trust changed
+  outside of it.
+- **Nothing left the machine.** The script takes addresses of loopback only,
+  takes the credentials of Google Cloud and Azure out of the environment, and
+  sends what is not for the emulator to a proxy that refuses it: for `gcs`
+  one that does not exist, for `azurerm` the one above, which refused nothing
+  in these runs.
+- **tfbraid itself, by hand.** With OpenTofu 1.13.11 and Terraform 1.17.3, the
+  state in each of the two backends on the same emulators, and the coordinator
+  in SQLite: two changes of two `terraform_data` resources were planned and
+  applied at the same time with `tfbraid apply -digest`. Both ended COMMITTED,
+  and the state had both writes. Not scripted.
+
+Not checked, and an emulator cannot show it:
+
+- **The services.** Whether Google Cloud Storage and Azure Blob Storage keep
+  the condition and the lease under load, between regions or replicas, with
+  requests that are throttled, or with an answer that is lost: an emulator can
+  accept what the service refuses, and refuse what it accepts. This is the
+  doubt that the notes on moto have, and it holds here in the same way.
+  fake-gcs-server checks the condition for an upload, which is how the lock is
+  taken, and not for the delete that gives it back.
+- **Credentials and settings of a real account.** A service account or
+  Workload Identity for `gcs`; Entra ID, a managed identity, OIDC, or a SAS
+  token for `azurerm` (only a key of the account was used); `encryption_key`
+  and `kms_encryption_key` of `gcs`; `snapshot` and `use_azuread_auth` of
+  `azurerm`; another cloud than the public one; a workspace other than
+  `default`.
+- **Failures.** A push whose engine is killed while it holds the lock, a lock
+  that someone removes with `force-unlock`, and a lease that is broken.
+- **In CI.** The job `backends` of `verify.yml` runs the script on the eight
+  engines, with Azurite from its image. It has not run on GitHub yet: the runs
+  above were on one machine, with Azurite 3.38.0 from npm and no container.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
@@ -2041,6 +2130,10 @@ with `terraform_data` and local git repositories, and S3 for them with an
 in-process stand-in only. No engine test uses an `external` data source or a
 provider action: their handling is tested on parsed configurations.
 
-Azure and GCP providers and accounts, conditional writes on object stores other
-than S3, encrypted OpenTofu state, and states with thousands of instances. On
+Azure and GCP providers and accounts: the `gcs` and `azurerm` backends of the
+state were tried with emulators only ("The commit with the state in a gcs or an
+azurerm backend" above says what that leaves open), and any other backend than
+`local`, `s3`, and these two was not tried at all. Conditional writes on object
+stores other than S3, encrypted OpenTofu state, and states with thousands of
+instances. On
 real AWS: security groups, rollback, and anything beyond the two runs above.

@@ -4407,6 +4407,16 @@ loop:
   state push merged       # refused if state moved: loop
 log COMMITTED
 ```
+- **The backend.** The engine compares the serials itself, while it holds the
+  lock of the backend. So of several pushes from one snapshot one is accepted
+  only where that lock lets one process in at a time: without it
+  (`-lock=false`), two were accepted in the checks. This is checked for the
+  `local` backend (`spikes/assumptions/check.sh`), for `s3` once by hand
+  against an emulator, and for `gcs` and `azurerm`
+  (`spikes/assumptions/backends.sh`): the last two with emulators only, and
+  not on an account of Google Cloud or Azure
+  ([validation](validation/2026-12-assumptions.md)). The backend must have a
+  lock, and tfbraid does not check that it has one.
 - Instances are keyed by module, mode, type, name, index key, and deposed key,
   and copied whole. The state names the provider once for the whole resource.
   Where an instance is copied, that name is copied as well, as the engine
