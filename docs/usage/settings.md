@@ -160,11 +160,16 @@ is older; a root module that a change adds brings its own.)
 
 **So do the files that these settings name in turn.** They are the token that
 `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, or a setting
-`web_identity_token_file` names, the certificates of `AWS_CA_BUNDLE` or `ca_bundle`, and
-the files that the command of a `credential_process` names by a path: the program, where
-it is not one that is looked for in `PATH`, and the arguments that have the form of a
-path. tfbraid reads the files with settings for these wherever they are, also one that a
-step of the job wrote and one of the home directory. A path that is not whole is taken as
+`web_identity_token_file` names, the certificates of `AWS_CA_BUNDLE` or `ca_bundle`, and,
+in a checkout of the base, the files that the command of a `credential_process` names by
+a path: the program, where it is not one that is looked for in `PATH`, and the arguments
+that have the form of a path (for a checkout of another commit, see below). tfbraid
+reads the files with settings for these wherever they are, also one that a
+step of the job wrote and one of the home directory. A value is taken as the AWS SDK
+reads it that tfbraid is built with: without a pair of quotes around it, without a
+comment that begins with ` #` or ` ;`, and with the lines that go on below it, which
+begin with a blank. It is taken as a reader of single lines has it as well, since an
+engine has an SDK of its own. A path that is not whole is taken as
 its readers take it: from the root module, where the engine runs, and from the directory
 that tfbraid runs in. Each of these files that the repository has, has to be the same in
 the base, and a link on the way to it as well; the log names the file and the variable
@@ -174,6 +179,57 @@ and rollback this goes for what a file names that the backend names, too, in a r
 module that the base has. An `endpoint_url` names a server and no file, and is part of
 the file that it is written in.
 
+**The command of a `credential_process` is not compared while another commit than the
+base is checked out.** A program of the repository can read other files of it, so that
+the program is as the base has it says little. Such a command passes only if it is a
+program outside of the checkout with plain arguments that name nothing in the checkout:
+
+```ini
+credential_process = aws-vault exec prod --json
+credential_process = /usr/local/bin/creds --profile x
+```
+
+It is refused, with the same finding or error, in these cases:
+
+- **A word of it names something in the checkout**: a file or a directory of the
+  repository, or anything else that lies in the checkout, also a file that git does not
+  track, and also by a link. A word is looked at as it is written, as what follows a `=`
+  in it (`--config=ci/helper.json`, `NAME=value`), and, for a variable in front of the
+  program, as each part of a list (`PATH=/usr/bin:ci`). A word without a directory is
+  looked for in the root module and in the directory that tfbraid runs in, so
+  `sh creds.sh` and `go run ./ci/creds` are refused where these are in the checkout. The program
+  is looked for in the directories of `PATH` as well, and on Windows with the endings of
+  `PATHEXT`. The finding has the file or the directory as its key. This also refuses an
+  argument that only happens to be the name of a directory there, such as a profile
+  `prod` beside a directory `prod`: tfbraid cannot tell what the program takes it for.
+- **tfbraid cannot read it for the files that it runs**:
+  - it has a sign that a shell reads in its own way, or that makes a word stand for
+    other words: any of `` $ ` ; | & < > * ? [ ] { } # ! ``, a line break, and on Linux
+    and macOS `( ) ~ \`, on Windows `% ^` and, outside of double quotes, `( )`. This
+    holds between quotes, too. So `$GITHUB_WORKSPACE/ci/creds.sh`, `creds 2>/dev/null`,
+    `creds | jq .`, and a comment behind the command are refused. A quote that is not
+    closed is refused as well;
+  - a word of it, with or without a directory and a version, is a shell, an interpreter,
+    or a tool that builds or runs a project: `sh`, `bash`, `python3`, `node`, `make`,
+    `go`, `npm`, `git`, `docker`, `terraform`, and others like them (the list is
+    `runsOtherCode` in `internal/tx/awscommand.go`). Such a program takes what it runs
+    from its arguments or from the directory that it runs in, which for the engine is
+    the root module: `python3 -m pkg`, `make`, and `sh -c '...'` name no file, and run
+    files of the checkout;
+  - its program is one that runs the command behind it (`env`, `exec`, `timeout`, `sudo`,
+    `xargs`, and others), or one of a few such tools whose names are common words
+    (`task`, `just`, `uv`, `py`). These are refused as the program only, and pass as an
+    argument.
+
+**What tfbraid does not follow.** It does not follow what a program outside of the
+checkout does. A program on `PATH` or under a whole path can read files of the
+directory that it runs in, take a file from an argument that is written in a way of its
+own (`-fci/Makefile`, a list with commas), or start another program by a name that is
+not on the list. tfbraid reads the command, and not the program. Where that is not
+enough, get the credentials in a step before tfbraid, or run tfbraid in a checkout of
+the base. The files with settings are read for the three settings alone, in every
+profile, whichever profile is used.
+
 What to do:
 
 - **A pull request that changes such a file** is not planned or applied from a checkout of
@@ -181,6 +237,14 @@ What to do:
   Change the file in a pull request of its own and merge that without tfbraid. Or run
   tfbraid in a checkout of the base branch and give plan and apply the change with
   `-head`: then the file of the base branch is the one that is used.
+- **A job whose `credential_process` names a program of the checkout, or is written for
+  a shell**, is refused while a change is checked out. Put what the command does into a
+  program outside of the checkout, such as a script that a step of the job writes to
+  `$RUNNER_TEMP` or one that the image of the runner has, and name it by its whole path
+  with plain arguments. Or get the credentials in a step before tfbraid
+  (`aws-actions/configure-aws-credentials`), which needs no `credential_process`. Or
+  run tfbraid in a checkout of the base branch and give plan and apply the change with
+  `-head`.
 - **A branch from before the base branch changed the file** is refused where the job
   checks out the branch itself, as the examples do for an apply. Bring the branch up to
   date.

@@ -7125,12 +7125,43 @@ while the backend block stays the same. So:
   of `AWS_CA_BUNDLE` or `ca_bundle`, and what the command of a `credential_process` names
   by a path, as its program or as an argument. For these the files with settings are
   read wherever they are, since one that the job wrote can name a file of the
-  repository. A path that is not whole is followed from the two directories that its
+  repository. A value is read as the SDK reads it that tfbraid is built with
+  (`tx.settingsAsTheSDK`, a copy of the reader of aws-sdk-go-v2/config v1.34.5, which a
+  test compares with the SDK through the profile that it loads): a pair of quotes around
+  the value is not part of it, a comment begins at the first ` #` or ` ;`, and an
+  indented line goes on with the value above it. The value of the single line counts
+  beside it, with and without what can be a comment, since an engine has an SDK of its
+  own and no one reading is taken for the right one. A path that is not whole is followed from the two directories that its
   readers run in, the root module for the engine in the directory of the user and the
   working directory for tfbraid, as a path in `AWS_CONFIG_FILE` is. A path with a drive
   that is not whole is an error, since it is in a directory that nobody here knows. A
   command is read for what is written plainly in it, and not for every way to write
-  one. What a file names that the backend names is compared before the shared state is
+  one. That is enough only in a checkout of the base, where nothing is of a change.
+  Where another commit is checked out, the command of a `credential_process` is not
+  compared at all (`tx.commandOutsideOfCheckout`), for two reasons. A program of the
+  repository that is as the base has it can read a file of the change, which is why a
+  tracked file with settings that names a program is refused outright. And a command
+  that goes through a shell can name a file in ways that no reading of its words
+  finds. So the command has to be a program outside of the checkout with plain
+  arguments. It is refused if a word of it stands for anything in the checkout, a file
+  or a directory, tracked or not, also by a link: as it is written, as what follows a
+  `=`, as a part of a list in a variable in front of the program, as a word without a
+  directory in the two directories that its readers run in, and for the program in the
+  directories of `PATH`. And it is refused as one that cannot be read if it has a sign
+  that a shell reads in its own way, also between quotes, or an open quote; if any word
+  of it is a shell, an interpreter, or a tool that builds or runs a project, which take
+  what they run from their arguments or their working directory (`python3 -m`, `make`,
+  `go run`, `sh -c`); or if its program is one that runs the command behind it. The
+  list of these names is in the code, and is a list: a program that is not on it passes.
+  What a program outside of the checkout does is not followed. It can read its working
+  directory, which for the engine is the root module, and a bare argument can be a name
+  that only the program understands; an argument that happens to be the name of a
+  directory in the checkout is refused for that reason, which costs a job with a
+  profile `prod` beside a directory `prod` a wrapper. The refusal is the finding
+  `SETTINGS_IN_REPOSITORY`, as for the other files of this check, with the file or the
+  directory as its key where a word names one; the words of the command are not in the
+  log but for the one that is refused, since an argument can be a secret (decided on 31
+  December 2026). What a file names that the backend names is compared before the shared state is
   read, in a root module that the base has (`tx.filesOfSettings`). An `endpoint_url` is
   no path: it is part of the file that has it, or of the block of the backend. The
   arguments of a `provider` block are configuration of the commit that is planned, and
@@ -7749,7 +7780,10 @@ what to do (decided on 29 December 2026).
   a file that such settings name, is of the repository, and a change can say
   what is in it (13.10). Either the base does not have it as it is in the
   checkout, or it names a program and another commit than the base is checked
-  out. The key is the file, where the repository of the work tree has it, and
+  out. The same code answers for the command of a `credential_process`, in a
+  file with settings of AWS anywhere, that names something in the checkout or
+  cannot be read for the files that it runs while another commit than the
+  base is checked out; a command that cannot be read has no key. The key is the file, where the repository of the work tree has it, and
   the log names what leads to it. A person runs the command in a checkout of
   the base, or has the job write such settings outside of the repository.
 - `BASE_NOT_CLEAR`: the name that was given for the base can stand for more

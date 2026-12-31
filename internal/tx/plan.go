@@ -676,11 +676,16 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// finds from the root module. It is compared with the base branch as
 		// the checkout is above. In a root module that the change adds, these
 		// files are new as the others are.
-		inRoot := func(name string) []string {
-			if path, ok := from(filepath.Join(repo, rootDir), name); ok && name != "" {
-				return []string{path}
+		// A reader can take "~/" for the home directory, as leadsTo says.
+		home, _ := os.UserHomeDir()
+		inRoot := func(name string) (names []string) {
+			if rest, ofHome := strings.CutPrefix(name, "~/"); ofHome && home != "" && filepath.IsAbs(home) {
+				names = append(names, home+"/"+rest)
 			}
-			return nil
+			if path, ok := from(filepath.Join(repo, rootDir), name); ok && name != "" {
+				names = append(names, path)
+			}
+			return names
 		}
 		if refused, err := refuse(rep, filesOfSettings(ctx, repo, branch.sha, filesBy(named, "the backend"), inRoot), logf); refused || err != nil {
 			return p, err

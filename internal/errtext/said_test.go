@@ -352,7 +352,9 @@ var said = []group{
 		`internal/tx: f.by`,
 		`internal/tx: a.noun`,
 		`internal/tx.startNothing: by`,
-		`internal/tx.told: by`, // a variable, or one of the settings of awsPathSetting
+		`internal/tx.told: by`,                      // a variable, or one of the settings of awsPathSetting
+		`internal/tx.commandOutsideOfCheckout: by`,  // one of the settings of awsPathSetting
+		`internal/tx.commandOutsideOfCheckout: why`, // a Text: fixed words, and the word of the command as an errtext.Name
 		`internal/isolate: strings.Join(missing, ", ")`,
 		`cmd/tfbraid.withoutLog: check`,
 		`cmd/tfbraid: config.Path`,

@@ -172,12 +172,8 @@ func programsOfTheBase(ctx context.Context, repo, base string, names []string, b
 	if len(tracked) == 0 {
 		return nil
 	}
-	is, err := config.ResolveCommit(ctx, repo, base)
-	if err != nil {
+	if another, err := anotherCommit(ctx, repo, base); err != nil || !another {
 		return err
-	}
-	if head, err := config.ResolveCommit(ctx, repo, "HEAD"); err == nil && head == is {
-		return nil
 	}
 	return startNothing(tracked, by, false, top)
 }

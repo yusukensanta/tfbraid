@@ -28,6 +28,30 @@ type settingsOfRepository struct {
 	error
 	file    string
 	program bool // the file is as the base has it, and names a program
+	// command says that the command of a credential_process was refused where
+	// another commit than the base is checked out (commandOutsideOfCheckout):
+	// it names something of the checkout, which file is, or it cannot be read
+	// for the files that it runs. The file with the setting can be anywhere.
+	command commandRefused
+}
+
+type commandRefused int
+
+const (
+	commandNamesCheckout commandRefused = iota + 1
+	commandNotRead
+)
+
+// ofCommand makes the settingsOfRepository of a command that was refused.
+// path is what a word of it stands for in the checkout top, or "" for a
+// command that cannot be read.
+func ofCommand(err error, top, path string, names bool) error {
+	out := settingsOfRepository{error: err, command: commandNotRead}
+	if names {
+		_ = errors.As(ofRepository(err, top, path, "", false), &out)
+		out.command = commandNamesCheckout
+	}
+	return out
 }
 
 func (e settingsOfRepository) Unwrap() error { return e.error }
@@ -54,6 +78,24 @@ func ofRepository(err error, top, name, real string, program bool) error {
 // What helps is a change of the job, so a person decides.
 func (e settingsOfRepository) finding() report.Finding {
 	f := report.Finding{Code: "SETTINGS_IN_REPOSITORY", Blocking: true, NextActions: askHuman()}
+	if e.command != 0 {
+		f.Message = "A file with settings of AWS names a command that gives the credentials (credential_process), and another commit than the base is checked out. "
+		if e.command == commandNamesCheckout {
+			f.Message += "A word of the command stands for a file or a directory of the repository, or for something else in the checkout: " +
+				"what the command runs or reads there can be of the change, and it is not compared with the base."
+		} else {
+			f.Message += "tfbraid cannot read the command for the files that it runs: it has a sign that a shell reads in its own way, " +
+				"or a word of it is a shell, an interpreter, a tool that builds or runs a project, or a program that runs another command. A file of the change can be among those files."
+		}
+		f.Message += " The command says with which account tfbraid and the engine work, so a change may not say what it runs. " +
+			"Nothing was planned or applied. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, get the credentials in a step before this one, " +
+			"or write the command as a program outside of the checkout with plain arguments that name nothing in the checkout. The log of the run names the setting and says what was found."
+		if e.file != "" {
+			f.Keys = []report.Key{{Key: string(footprint.File(e.file)), Mode: string(footprint.Read)}}
+			f.Message += " The key names the file or the directory."
+		}
+		return f
+	}
 	f.Message = "A file with settings of AWS or of the backend, or a file that such settings name, is of the repository, " +
 		"and the base does not have it as it is here: a change, a filter of git, or a newer base made the difference."
 	if e.program {
