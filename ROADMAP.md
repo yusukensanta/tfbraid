@@ -21,8 +21,9 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 | [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
 | [v0.5.0](#v050-workflow-and-configuration) | configure by file, approve in the pull request, merge and land in the same run; start faster | the config file is in v0.1.0, the faster start of the action in v0.2.0, the approval and the merge in v0.5.0 |
 | [v0.6.0](#v060-one-answer-everywhere-and-more-of-the-action) | keep the coordinator in GCS or Azure Blob; recover, roll back, and land a rollback from the action; get the same answer from every command, with a next action for every finding that blocks | the coordinators in GCS and Azure Blob are in v0.5.0; the rest is in v0.6.0, with the merge after an approval by a comment, which ran on GitHub in a trial |
-| [v0.7.0](#v070-more-clouds-and-a-coordinator-in-postgres) | use rules for GCP and Azure and a coordinator in Postgres; get a finding for two refusals that were plain errors, a time in a next action, and the resource types without a rule in the report | built for v0.7.0; the rules for GCP and Azure were tried on no real account, and the coordinator in Postgres on no managed service. What is open is in v0.7.1 |
-| [v0.7.1](#v071-observation-and-what-v070-left) | observe what plans read and refuse writes to what others hold; get a report from the action when it refuses; let `coordinator: auto` follow the backends `gcs` and `azurerm` | planned |
+| [v0.7.0](#v070-more-clouds-and-a-coordinator-in-postgres) | use rules for GCP and Azure and a coordinator in Postgres; get a finding for two refusals that were plain errors, a time in a next action, and the resource types without a rule in the report | built for v0.7.0; the rules for GCP and Azure were tried on no real account, and the coordinator in Postgres on no managed service. What is open is in v0.7.1 and v0.8.0 |
+| [v0.7.1](#v071-what-v070-left) | get a report from the action when it refuses; an apply without an approval that answers with a digest; approvals and merges after a comment that hold in more cases | planned |
+| [v0.8.0](#v080-observation) | observe what plans read and refuse writes to what others hold; traces; let `coordinator: auto` follow the backends `gcs` and `azurerm` | planned |
 | [v1.0.0](#v100-stable) | upgrade without changes to workflows, reports, or the coordinator | planned |
 
 ## v0.1.0: First release
@@ -266,7 +267,7 @@ Rules and a coordinator for what is not AWS, findings where a command ended
 with a plain error, and a build whose downloads are all pinned. The rules for
 GCP and Azure are checked against the schemas and the plans of the providers,
 and on no real project or subscription. What was open when it was released is
-in [v0.7.1](#v071-observation-and-what-v070-left).
+in [v0.7.1](#v071-what-v070-left) and [v0.8.0](#v080-observation).
 
 - [x] Postgres coordinator, tried on one machine and with no managed service ([#39](https://github.com/yusukensanta/tfbraid/issues/39))
 - [x] Policy for GCP core types ([#41](https://github.com/yusukensanta/tfbraid/issues/41))
@@ -288,13 +289,11 @@ in [v0.7.1](#v071-observation-and-what-v070-left).
       checkout while another commit than the base is checked out
 - [x] The jobs of the release that build only read, and a job of its own publishes
 
-## v0.7.1: Observation, and what v0.7.0 left
+## v0.7.1: What v0.7.0 left
 
-What v0.7.0 did not get to, and, optional, for those who want a second net
-below prediction: a proxy in the job that sees the provider's calls. The
-issues are in the milestone of v0.7.0 still.
+What v0.7.0 did not get to in what is there already: the action, approvals,
+and landings.
 
-- [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
 - [ ] A report and outputs from the scripts of the action when they refuse ([#256](https://github.com/yusukensanta/tfbraid/issues/256))
 - [ ] An apply without an approval plans and answers `blocked` with the digest ([#257](https://github.com/yusukensanta/tfbraid/issues/257))
 - [ ] `land -checked` tells whether a change that was rolled back was merged since, also after a squash with the branch deleted ([#261](https://github.com/yusukensanta/tfbraid/issues/261))
@@ -305,9 +304,16 @@ issues are in the milestone of v0.7.0 still.
       what the scripts of the action share, the approval that is stopped while
       the log is closed, the scripts under bash 3.2, and the time of the tests
       of `internal/tx`
+
+## v0.8.0: Observation
+
+Optional, for those who want a second net below prediction: a proxy in the
+job that sees the provider's calls. And what needs a trial on real accounts.
+
 - [ ] Proxy: record what a plan reads ([#47](https://github.com/yusukensanta/tfbraid/issues/47))
 - [ ] Proxy: refuse writes to what others hold ([#48](https://github.com/yusukensanta/tfbraid/issues/48))
 - [ ] OpenTelemetry traces ([#49](https://github.com/yusukensanta/tfbraid/issues/49))
+- [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
 
 ## v1.0.0: Stable
 
