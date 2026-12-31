@@ -53,6 +53,9 @@ type Backend struct {
 	block string
 	// behind has what the arguments are made of beside, by name.
 	behind map[string]source
+	// names are the paths of files that the arguments name, as they are
+	// written, wherever they lead (NamesOf).
+	names []string
 }
 
 // source is a definition, a value, or a file: where it stands, relative to

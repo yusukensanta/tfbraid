@@ -1964,6 +1964,102 @@ Not checked: what the lines above leave out, and what "The checks before v0.6.0"
 names as not checked. Whether the tag `0.5.0` of the image names the image that it
 named before was not compared: the digest of that day was not kept.
 
+## The checks before v0.7.0
+
+31 December 2026, on `main` at commit c06bac8, and for the code on the difference between
+commit 8c36165 (v0.6.0) and that commit. Three readers, each alone and none of whom wrote
+the code: one for the code, one for the design and for the repository as a whole, as
+before every minor release, and one for vulnerabilities. Before that, the coordinator in
+Postgres had a reader of its own, on its branch: the swap was found sound, and seven other
+points were closed before its merge, among them files that a service names, who owns the
+tables that a plan makes, and the proof of the server on a loopback address.
+
+**Verification.** `verify.yml` with all engines ran on the last commit of every pull
+request that changed code (each names its run), and runs again on the commit that is
+tagged: that run is named in the section of the release. No release is tagged without it.
+
+**The code.** No finding touches the order reserve, verify, apply, reconcile. Corrected
+before the tag:
+
+- Settings of AWS were read in another way than the SDK reads them, in quotes, in lines
+  that continue a value, and in comments. tfbraid reads them as the SDK does now, and a
+  test compares the two readings on 21,840 files.
+- The tests of `internal/tx` did not compile for Windows, so the tests of paths with a
+  drive were built nowhere. They compile, and `ci.yml` type-checks code and tests for
+  Windows and macOS. No test runs there.
+- Three lines that no test noticed have one: the time of a wait in a report of reconcile,
+  `types_without_rule` in the reports of reconcile and rollback, and no time for a
+  transaction that moved on since the finding.
+- The read of the lease at the end of an apply had no bound. It has 30 seconds.
+- The reader changed or took out conditions in the new code, one at a time: the tests
+  failed for the two refusals as findings, for no wait behind a QUARANTINED transaction,
+  for the conditions of `not_before` but the one above, and for the comparison of the
+  files of Postgres with the repository.
+- Not run by this reader: any test with an engine, and the coordinator in Postgres
+  against a server.
+
+**Design against code, and the repository as a whole.** The order verify, then
+reconcile, is as it was, and nothing weakens either. Eight places where a document or a
+help text differed from the code were corrected in pull request 297: two pages that
+still said there are no built-in rules for Google Cloud and Azure, three entries of the
+page on upgrading, a sentence of README.ja.md, what `SETTINGS_IN_REPOSITORY` says about
+the coordinator, and the help of `-isolate-credentials`. Left as it is: the message for
+a time that cannot be read names other examples than the help of `-wait`.
+
+What is not alike in every command, and stays so in v0.7.0:
+
+- A file with credentials that is of the repository is a finding for AWS and a plain
+  error for GCS, Azure, and Postgres.
+- A `-head` whose name is not clear is a plain error, where a `-base` is a finding.
+- `land` and `recover` end with a plain error for the two refusals that are findings in
+  plan, apply, rollback, and reconcile.
+- `apply`, `rollback`, and `reconcile -apply` answer a missing approval in three ways
+  ([#257](https://github.com/yusukensanta/tfbraid/issues/257)).
+- `-lease` is an option of `apply` alone.
+- The forms of a coordinator are listed in five places, and a wait gets its time at
+  five.
+
+Ten questions of design went to the owner in one list, with the options and a
+recommendation. Among them: whether the rules for Google Cloud and Azure are on from the
+start, with no block rate measured; and whether a plan step of the action fails for the
+two refusals whatever `fail-on-blocked` says.
+
+**Vulnerabilities.** None that is critical or high.
+
+- Corrected before the tag: a command of `credential_process` is refused, while another
+  commit than the base is checked out, where it names something of the checkout or
+  cannot be read; and the reading of settings named above under the code.
+- That correction had a reader of its own, who tried to get past it with an engine,
+  300,000 files of settings made at random, and 4,000 commands. Found and corrected
+  before the tag: settings that the backend block names outside of the repository were
+  not read; `NAME+=value` was not taken for an assignment; only the program was looked
+  for in `PATH`; and a profile or a role with the name of a tool, such as `terraform`,
+  was refused. Found sound: the reading as the SDK has it, the split into words against
+  `sh` and `bash`, and links, `/proc`, and `PATH` on the way into the checkout. What the
+  check does not follow is in docs/usage/settings.md: the names of programs are lists,
+  and a program outside of the checkout does with its arguments what it will. Not run
+  by this reader: Windows, macOS, and a whole command of tfbraid.
+- Corrected before the tag, low: a time of a store in the last second of the year 9999
+  left a command without its JSON report; the released binaries were built from a cache;
+  and the read without a bound named above.
+- Looked at and found sound: the address and the files of Postgres, TLS, and what an
+  isolated engine is given; the jobs of the release, their permissions, and how the
+  archives and the image are handed from the jobs that build to the job that publishes;
+  the new jobs of `verify.yml`; `types_without_rule` in a comment; and that no answer of
+  a store makes a command wait without end.
+- On c06bac8 the job `vulnerabilities` of CI, which runs govulncheck, succeeded, and so
+  did both analyses of CodeQL. Dependabot has no open alert. The Go release of `go.mod`
+  is the newest of its line, and pgx is at the version that has the corrections of its
+  advisories.
+- Not readable from where the check ran: the databases of advisories, so the actions that
+  the workflows pin, the packages of the image, and the images of the tests were compared
+  with no list; the alerts of code scanning; and a scan for secrets on the merge commit
+  itself, which ran on the last commit of the pull request with the same tree.
+
+**Not looked at:** what the lines above leave out; the rules for Google Cloud and Azure
+one by one, beyond a sample; the coordinator in Postgres on a managed service, behind a
+pooler, or through a failover; Windows other than by the compiler; and a real cloud.
+
 ## The commit with the state in a gcs or an azurerm backend
 
 ```bash

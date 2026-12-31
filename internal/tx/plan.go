@@ -680,13 +680,20 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// finds from the root module. It is compared with the base branch as
 		// the checkout is above. In a root module that the change adds, these
 		// files are new as the others are.
-		inRoot := func(name string) []string {
-			if path, ok := from(filepath.Join(repo, rootDir), name); ok && name != "" {
-				return []string{path}
-			}
-			return nil
+		// So are the files that the backend names outside of the repository,
+		// as the base has the block, as the work tree has it, and as init
+		// recorded it: their settings can name a file of the repository.
+		work, err := discover.WorkTreeOf(repo, rootDir)
+		if err != nil {
+			return p, err
 		}
-		if refused, err := refuse(rep, filesOfSettings(ctx, repo, branch.sha, filesBy(named, "the backend"), inRoot), logf); refused || err != nil {
+		all := append(filesBy(named, "the backend"), namedByBackend(repo, rootDir, work, sides[0].backend, sides[1].backend)...)
+		for _, tofu := range []bool{false, true} {
+			if read, err := discover.BackendsIn(repo, rootDir, tofu, work); err == nil {
+				all = append(all, namedByBackend(repo, rootDir, work, read)...)
+			}
+		}
+		if refused, err := refuse(rep, filesOfSettings(ctx, repo, branch.sha, all, engineIn(repo, rootDir)), logf); refused || err != nil {
 			return p, err
 		}
 	}

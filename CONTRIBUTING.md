@@ -222,7 +222,7 @@ download without one. A pin is moved in a pull request of its own:
 
 | What | How it is named | How it is moved |
 |---|---|---|
-| A Go module of the code | `go.mod`, with its checksum in `go.sum` | Dependabot proposes it; by hand, `go get module@version` and `go mod tidy` |
+| A Go module of the code | `go.mod`, with its checksum in `go.sum` | Dependabot proposes it; by hand, `go get module@version` and `go mod tidy`. For `aws-sdk-go-v2/config`, read its `internal/ini` again: `internal/tx/awsini.go` reads a file with settings of AWS as that package does, names the version that it was read from in the constant `sdkOfSettings`, which a test compares with `go.mod`, and `TestSettingsAreReadAsTheSDKReadsThem` and `TestSettingsMadeAtRandomAreReadAsTheSDKReadsThem` compare the two readers |
 | An action | `owner/repository@<commit> # vX.Y.Z` | Dependabot proposes it; by hand, the commit is the one that `git ls-remote --tags https://github.com/owner/repository` prints for the tag, in the line that ends in `^{}` if there is one |
 | An image: the two of the Dockerfile, the servers that `verify.yml` tests against, and the emulator, the builder, and the registry of the job `image` of the release | `name:tag@sha256:<digest>`, the digest of the index, which has every platform | Dependabot proposes the two of the Dockerfile, and the others are moved by hand: `docker buildx imagetools inspect name:tag` prints the digest. For the image of Go, see [The version of Go](#the-version-of-go) |
 | A package of Alpine in the Dockerfile | `name=version-rN` | by hand: `docker run --rm alpine:3.25 sh -c 'apk update -q && apk policy git ca-certificates'` prints the versions that the branch has now |

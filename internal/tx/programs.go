@@ -145,12 +145,18 @@ func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
 	if err := programsOfTheBase(ctx, at.Repo, base, names, "a variable of the environment or the home directory"); err != nil {
 		return err
 	}
-	return filesOfSettings(ctx, at.Repo, base, files, func(name string) []string { return leadsTo(name, at, here, home) })
+	if err := filesOfSettings(ctx, at.Repo, base, files, func(name string) []string { return leadsTo(name, at, here, home) }); err != nil {
+		return err
+	}
+	// The files that the backend of the root module names, also those outside
+	// of the repository: the engine reads them when it reads the shared state.
+	return filesOfBackend(ctx, at.Repo, at.Dir, base)
 }
 
 // programsOfTheBase refuses each of the files that the repository of the work
 // tree tracks, or that lies in one in it, and that names a program, where
-// another commit than base is checked out: the file can be as the base has
+// another commit than base is checked out, or a tracked file of the work tree
+// is not as the commit has it (anotherCommit): the file can be as the base has
 // it, and the program, or what it reads, of the change. A file that git does
 // not track is of the job, and nothing is asked of it. Where the checkout is
 // the base, nothing is of a change. base is the commit of the base branch, also
@@ -172,12 +178,8 @@ func programsOfTheBase(ctx context.Context, repo, base string, names []string, b
 	if len(tracked) == 0 {
 		return nil
 	}
-	is, err := config.ResolveCommit(ctx, repo, base)
-	if err != nil {
+	if another, err := anotherCommit(ctx, repo, base); err != nil || !another {
 		return err
-	}
-	if head, err := config.ResolveCommit(ctx, repo, "HEAD"); err == nil && head == is {
-		return nil
 	}
 	return startNothing(tracked, by, false, top)
 }

@@ -160,19 +160,126 @@ is older; a root module that a change adds brings its own.)
 
 **So do the files that these settings name in turn.** They are the token that
 `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, or a setting
-`web_identity_token_file` names, the certificates of `AWS_CA_BUNDLE` or `ca_bundle`, and
-the files that the command of a `credential_process` names by a path: the program, where
-it is not one that is looked for in `PATH`, and the arguments that have the form of a
-path. tfbraid reads the files with settings for these wherever they are, also one that a
-step of the job wrote and one of the home directory. A path that is not whole is taken as
+`web_identity_token_file` names, the certificates of `AWS_CA_BUNDLE` or `ca_bundle`, and,
+in a checkout of the base, the files that the command of a `credential_process` names by
+a path: the program, where it is not one that is looked for in `PATH`, and the arguments
+that have the form of a path (for a checkout of another commit, see below). tfbraid
+reads the files with settings for these wherever they are, also one that a
+step of the job wrote and one of the home directory. A value is taken as the AWS SDK
+reads it that tfbraid is built with: without a pair of quotes around it, without a
+comment that begins with ` #` or ` ;`, and with the lines that go on below it, which
+begin with a blank. It is taken as a reader of single lines has it as well, since an
+engine has an SDK of its own. A path that is not whole is taken as
 its readers take it: from the root module, where the engine runs, and from the directory
 that tfbraid runs in. Each of these files that the repository has, has to be the same in
 the base, and a link on the way to it as well; the log names the file and the variable
 or the setting that leads to it, and the answer is the same finding or error. A file that git does not track and a file outside of
-the checkout are taken as they are, by a whole path or by another one. In plan, apply
-and rollback this goes for what a file names that the backend names, too, in a root
-module that the base has. An `endpoint_url` names a server and no file, and is part of
+the checkout are taken as they are, by a whole path or by another one. This goes for
+what a file names that the backend names, too (`shared_config_files`,
+`shared_credentials_files`, and any other argument that names a file), wherever that
+file is: in the repository, or outside of it where a step of the job wrote it. Every
+command reads the block of the root module as the checkout has it, and what `init`
+recorded in `.terraform`, which has the arguments that `-backend-config` gave; plan,
+apply and rollback read the block as the base has it as well, in a root module that
+the base has. A file that is named and is not there names nothing. A block that cannot
+be read names nothing in the commands that do not plan; those that plan refuse it. An `endpoint_url` names a server and no file, and is part of
 the file that it is written in.
+
+**The command of a `credential_process` is not compared while the files of the checkout
+can be of a change.** That is while another commit than the base is checked out, and
+also while the base is checked out and a file that git tracks is not as the commit has
+it: changed in the work tree, staged, or brought by a merge that is not committed. A
+file that git does not track, as one that a step of the job wrote, does not count for
+this. A program of the repository can read other files of it, so that the program is
+as the base has it says little. Such a command passes only if it is a program outside
+of the checkout with plain arguments that name nothing in the checkout:
+
+```ini
+credential_process = aws-vault exec prod --json
+credential_process = /usr/local/bin/creds --profile x
+credential_process = "/opt/tools/credentials.sh" name "a value with blanks"
+```
+
+It is refused, with the same finding or error, in these cases. They are asked in this
+order, and the log says which one it was:
+
+- **It has a sign that a shell reads in its own way**, or that makes a word stand for
+  other words: any of `` $ ` ; | & < > * ? [ ] { } # ! ``, a line break, and on Linux
+  and macOS `( ) ~ \`, on Windows `% ^` and, outside of double quotes, `( )`. This
+  holds between quotes, too. So `$GITHUB_WORKSPACE/ci/creds.sh`, `creds 2>/dev/null`,
+  `creds | jq .`, and a comment behind the command are refused. A quote that is not
+  closed is refused as well.
+- **A word of it names something in the checkout**: a file or a directory of the
+  repository, or anything else that lies in the checkout, also a file that git does not
+  track, and also by a link. A word is looked at as it is written, as what follows a `=`
+  in it (`--config=ci/helper.json`, `NAME=value`), and, for a variable in front of the
+  program (`NAME=value`, `NAME+=value`), as each part of a list (`PATH=/usr/bin:ci`). A
+  word without a directory is looked for in the root module and in the directory that
+  tfbraid runs in, so `sh creds.sh` and `go run ./ci/creds` are refused where these are
+  in the checkout. Every such word is looked for in the directories of `PATH` as well,
+  and on Windows with the endings of `PATHEXT`: with a directory of the checkout in
+  `PATH`, a name that is a file there is refused wherever it stands in the command. The
+  finding has the file or the directory as its key.
+
+  One kind of word is refused for less: an argument that is a name alone, with no `/`
+  and no `=` in it, and that is not the program. It is refused where it is the name of
+  a file there, or of a link to one, and not where it is the name of a directory. So
+  `aws-vault exec prod --json` passes beside a directory `prod`, and is refused beside
+  a file `prod`. Written as a path or behind a `=`, the directory is refused:
+  `tool ./prod`, `tool prod/`, `tool --env=prod`, and `.` and `..`.
+- **A word of it is the name of a program that takes what it runs from elsewhere.** The
+  name counts without its directory, without an ending such as `.exe`, `-dbg`, or
+  `.distrib`, and without a version (`python3.12`, `bash-5.2`, `node-18`). There are
+  three kinds, each a list in `internal/tx/awscommand.go`, and the log says which kind
+  a word was taken for:
+  - *a shell or an interpreter* (`sh`, `bash`, `zsh`, `python`, `node`, `perl`, `ruby`,
+    `pwsh`, `osascript`, `busybox`, and others): refused wherever it is a word of the
+    command, also behind a `=` (`--shell=/bin/bash`). `python3 -m pkg` and
+    `sh -c '...'` name no file, and run files of the directory that they run in;
+  - *a tool that builds or runs a project* (`make`, `go`, `npm`, `git`, `docker`,
+    `terraform`, `tofu`, `kubectl`, `nix-shell`, `pytest`, and others): refused as the
+    program of the command, and as the word behind a word `--`;
+  - *a program that runs the command behind it* (`env`, `exec`, `timeout`, `sudo`,
+    `xargs`, `chronic`, `nice`, and others): refused in the same two places.
+
+  A tool or a wrapper passes as any other argument, because profiles, roles, and
+  sessions have such names: `aws-vault exec terraform --json`,
+  `granted credential-process --profile go`, and `--session-name make` pass, and
+  `aws-vault exec prod -- terraform output` is refused. A word with a colon that is not
+  the one of a drive, as an ARN, a URL, or `op://vault/item`, is the name of no program.
+  If a program of yours has a name of these lists, name it by its whole path under
+  another name, or call it from a script outside of the checkout.
+
+**What tfbraid does not follow, and what it does not check.** Read this before you rely
+on the check:
+
+- It does not follow what a program outside of the checkout does. A program on `PATH`
+  or under a whole path can read files of the directory that it runs in, take a file
+  from an argument that is written in a way of its own (`-fci/Makefile`, a list with
+  commas), or start another program. tfbraid reads the command, and not the program.
+- The lists of names are lists. A program that is on none passes, and so does a tool
+  or a wrapper behind a program that is on none: `some-wrapper terraform output`
+  passes. A bare argument that is the name of a directory passes whatever the program
+  does with it: `-C prod`, `--dir prod`, and a tool that is not on the lists and runs
+  a directory by its name.
+- The words of a command are tried in two directories: the root module of the checkout,
+  where the engine runs that reads the shared state, and the directory that tfbraid
+  runs in. The engines that plan and apply a change run
+  in a private workspace, which is a copy of a commit in another directory. A word that
+  is not a whole path names a file of that copy there, which is of the commit that is
+  planned or applied.
+- Without a git repository nothing of this section is checked, since there is no base
+  and no change. Without git on the machine, `status`, `show`, `export`, and `mode`
+  check nothing of it either; the other commands end with an error.
+- A file with settings is read for three settings: `web_identity_token_file`,
+  `ca_bundle`, and `credential_process`, in every profile, whichever profile is used.
+  A setting that names a server (`endpoint_url`, the sections `services`,
+  `ec2_metadata_service_endpoint`, `sso_start_url`) and the caches below `~/.aws`
+  (`sso`, `login`) are covered only where the file is one that git tracks: then it is
+  compared with the base as a whole. In a file that the job wrote they are the job's.
+
+Where that is not enough, get the credentials in a step before tfbraid, or run tfbraid
+in a checkout of the base.
 
 What to do:
 
@@ -181,6 +288,14 @@ What to do:
   Change the file in a pull request of its own and merge that without tfbraid. Or run
   tfbraid in a checkout of the base branch and give plan and apply the change with
   `-head`: then the file of the base branch is the one that is used.
+- **A job whose `credential_process` names a program of the checkout, or is written for
+  a shell**, is refused while a change is checked out. Put what the command does into a
+  program outside of the checkout, such as a script that a step of the job writes to
+  `$RUNNER_TEMP` or one that the image of the runner has, and name it by its whole path
+  with plain arguments. Or get the credentials in a step before tfbraid
+  (`aws-actions/configure-aws-credentials`), which needs no `credential_process`. Or
+  run tfbraid in a checkout of the base branch and give plan and apply the change with
+  `-head`.
 - **A branch from before the base branch changed the file** is refused where the job
   checks out the branch itself, as the examples do for an apply. Bring the branch up to
   date.
