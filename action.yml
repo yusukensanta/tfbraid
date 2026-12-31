@@ -269,10 +269,14 @@ inputs:
 
 outputs:
   result:
-    description: ok, blocked, needs_attention, unsupported, or error
+    description: >-
+      ok, blocked, needs_attention, unsupported, or error. error as well where the action refuses
+      before it runs tfbraid.
     value: ${{ steps.run.outputs.result || steps.comment.outputs.result }}
   exit-code:
-    description: Exit code of tfbraid. 0 ok, 1 error, 3 blocked, 4 needs attention, 5 unsupported.
+    description: >-
+      Exit code of tfbraid. 0 ok, 1 error, 3 blocked, 4 needs attention, 5 unsupported. 1 as well
+      where the action refuses before it runs tfbraid.
     value: ${{ steps.run.outputs.exit-code || steps.comment.outputs.exit-code }}
   digest:
     description: >-

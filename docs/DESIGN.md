@@ -7367,7 +7367,9 @@ read, the coordinator is opened, or anything is planned: the result is
 `blocked`, exit code 3, and the report has no transaction and no `head_sha`.
 It is a finding and no error of usage, so that an agent gets a code and a
 next action, `reapprove`: take commit and digest from the plan that was
-approved. `-keep-state directory` names where the state of the transaction is
+approved. The GitHub Action has no check of its own for this: with `digest` it
+passes its input `head` on as it is, also where that is empty, and never puts
+the head of the event or what is checked out in its place. `-keep-state directory` names where the state of the transaction is
 kept if the backend refuses it (13.7); without it and without `keep_state` in
 the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. It records the commit that is
@@ -7453,6 +7455,22 @@ nothing, and together with `-format prometheus` it is an error.
 - The sizes of footprints are in the attempts and not in the export. For
   Prometheus the share that holds the whole state is
   `tfbraid_whole_state_ratio`, and its numerator `tfbraid_attempts_whole_state`.
+
+**Where the script of the action refuses** (`action/run.sh`), before the command
+of tfbraid ran, the step fails with exit code 1 and leaves what a command that
+failed leaves, for a job or an agent that reads them: the outputs `result`
+(`error`) and `exit-code`, the step summary, and for every command with a report
+of [spec/report.schema.json](spec/report.schema.json) that report and its
+Markdown, as the outputs `report` and `comment-file`. The report has
+`schema_version`, `command`, `result`, `generated_at`, and `error`, the text of
+the script, and nothing that a change, a remote, or an engine chose. It has no
+finding: a finding has a code of the schema, and no code stands for a mistake of
+the workflow or of the machine, so an agent that has to tell one from another
+has only the text. For `export`, whose report has another schema, and for a
+`command` that is none, there is no file and the two outputs of files are empty.
+The script writes no comment on the pull request for it. The refusals of the
+inputs before anything is installed (`action/inputs.sh`) leave the line of the
+log only.
 
 The action has `command: export`: the output `report` is the JSON of the last
 28 days, and the step summary has the three rates. It writes no comment, since

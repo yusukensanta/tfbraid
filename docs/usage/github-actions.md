@@ -207,6 +207,19 @@ of an approval, `refusal`: why, in one word. The words of a merge are under
 [merge and land in the same run](#merge-and-land-in-the-same-run), and those of an
 approval are with `command: approval` below.
 
+**Where the action refuses before it runs the command**, as for a shallow clone,
+a `base` of another form, or a `tfbraid` that an earlier step installed and that
+is too old, the step fails with exit code 1. The outputs `result` is `error` and
+`exit-code` is `1`, and for plan, apply, land, status, reconcile, recover, and
+rollback the outputs `report` and `comment-file` are files as after any error,
+with what was wrong in the field `error` of the report. The log of the step has
+the same and, where there is more, the rest. For export, and for a `command`
+that is none, there are no files. An input that no step takes, such as `isolate`
+with `apply`, is refused earlier and gives no outputs. A head of an apply with
+`digest` is not refused by the action but by `tfbraid`: the report is `blocked`
+with `PLAN_CHANGED` and the next action `reapprove`, and the step ends with exit
+code 3.
+
 **What a job is given.** Code of the pull request runs in every job that
 plans or applies it: its providers, its `external` programs, its modules, and
 with OpenTofu the program of an `encryption` block with an `external` key
