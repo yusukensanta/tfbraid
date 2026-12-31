@@ -73,6 +73,10 @@ type PlanOptions struct {
 	// Strict says that the configuration of the base branch asks for strict
 	// mode, whatever mode the coordinator has stored (DESIGN.md 13.9).
 	Strict bool
+	// Observe says that the configuration of the base branch asks for
+	// "proxy: observe": the plan that reads the real objects goes through a
+	// proxy, and what it reads is added to the read set (DESIGN.md 13.5).
+	Observe bool
 	// AcceptLoss are addresses at which the plan is refused because the object
 	// that it does not find may be where its provider looked before
 	// (lookedBefore), and at which it goes on all the same.
@@ -814,7 +818,19 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		logf("%s: the state names the provider %s, and the configuration %s: reading it through that", r.address, r.from, r.to)
 	}
 	under := origins(in.Head) // on the state as it is: a later round can have lost it
-	found, learned, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head, rebound: reboundAddresses(others)}.rounds(ctx, &in)
+	rounds := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head, rebound: reboundAddresses(others)}
+	var watch *observation
+	if opt.Observe {
+		// Only the plan with refresh goes through the proxy: it reads what the
+		// change depends on. The plans of base and head read every data source
+		// of the state, and init fetches what no plan depends on.
+		if watch, err = opt.observe(tmp); err != nil {
+			return p, err
+		}
+		defer watch.proxy.Close()
+		rounds.observed = watch.engine(head)
+	}
+	found, learned, err := rounds.rounds(ctx, &in)
 	if err != nil {
 		return p, explain(strangeInHead, err)
 	}
@@ -911,8 +927,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			p.shown.Secret = secret
 		}
 	}
+	// Without a plan with refresh, nothing was to be seen.
+	if watch != nil && in.Final != nil {
+		watch.add(&found, p.policy, logf)
+	}
 	for _, c := range found.Claims {
-		rep.Footprint = append(rep.Footprint, report.Key{Key: p.shown.Key(c.Key), Mode: string(c.Mode), Reason: c.Reason})
+		rep.Footprint = append(rep.Footprint, report.Key{Key: p.shown.Claim(c.Key, c.Reason), Mode: string(c.Mode), Reason: c.Reason})
 	}
 	// No finding: it is true of the change whatever becomes of it, it asks
 	// for nothing, and the answer of the command does not depend on it.
@@ -1420,7 +1440,7 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown, ow
 				}
 				byCode[k], codes = f, append(codes, k)
 			}
-			if key := (report.Key{Key: shown.Key(c.Mine.Key), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
+			if key := (report.Key{Key: shown.Claim(c.Mine.Key, c.Mine.Reason), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
 				f.Keys = append(f.Keys, key)
 			}
 			// The writes of this change behind the key: of an address, the

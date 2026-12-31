@@ -192,6 +192,10 @@ func (d *Dir) showing(file string, write bool) *Dir {
 	return &c
 }
 
+// Seeing returns a copy of d whose commands get more environment variables,
+// and whose engine also sees a file that one of them names, if it is run apart.
+func (d *Dir) Seeing(file string, env ...string) *Dir { return d.With(env...).showing(file, false) }
+
 // Workspace returns the name of the selected workspace.
 func (d *Dir) Workspace(ctx context.Context) (string, error) {
 	out, err := d.run(ctx, "workspace", "show")

@@ -3131,8 +3131,32 @@ keep apart the creations of two such objects and no later change of them. Taking
 the region into the `id` too would lose what belongs to the object, whose own
 plan names it by the name alone.
 
-**Layer 2, observe reads (optional).** An HTTPS proxy with a per-run CA records
-calls during plan. It widens R with objects read by data sources and refresh.
+**Layer 2, observe reads (optional).** With `proxy: observe`, an HTTPS proxy
+with a per-run CA (`internal/proxy`) records calls during plan. It widens R with
+objects read by data sources and refresh.
+- **Which plan.** Only the plan with refresh (13.1 step 3), in `plan` and in the
+  planning of `apply`, `rollback`, and the repair of `reconcile`, so that the
+  reservation has what the forecast had. It reads what the change depends on.
+  The plans of base and head read every data source of the state, and through
+  the proxy a change would conflict with whoever writes any of them.
+- **Which hosts.** Those whose calls are decoded: S3, IAM, EC2, and STS of AWS.
+  Every other connection is passed on as a tunnel that the proxy cannot read.
+- **Which keys.** Those of layer 1, made by the same code, in mode `r`: the ID,
+  the name that an ARN holds (`arn_name`), the natural key where it is the name,
+  the type under `same_as`, and bucket and key of an object. A key that the
+  change claims already is not added again.
+- **What is not decoded adds nothing.** A call that names no object by its ID
+  or name, such as a search by tags, a call of another service, and every
+  tunnel are counted in the log. The read set is then what it is without the
+  proxy; claiming the whole state for each would block nearly every change.
+- **The ID in reports** of an object that was seen being read is always the
+  digest of "Keys that people see", also for a type that a rule names: a request
+  does not say that the configuration marks the value as sensitive. A
+  reservation stores the key as it is, so that it meets that of a write. So the
+  coordinator can hold such a value, which layer 1 never puts into a key.
+- **Nothing more is stored.** The reads are claims of the footprint, which the
+  report has and a reservation stores. A plan writes nothing to the coordinator,
+  and `tx_api_calls` is not written. The claims are not in the plan digest.
 
 **Layer 3, guard writes (optional).** During apply the same proxy maps each
 write call to a real ID and compares it with the reservation:
@@ -7046,7 +7070,7 @@ Limits of the rates:
 | A pull request keeps strict mode from coming, or takes it away | The stored mode is in no file: nothing that is merged lifts it. `mode` and the rules of `.tfbraid/` count from the base branch (13.11), so a change to them counts after its merge: one that is merged can take `mode: strict` out of the file, or give a type a rule and so end that its changes run one at a time. Review `.tfbraid/` like the workflows. Left: many small changes that land make the rate smaller; a pull request whose applied commit is gone from the clone is not at fault for what it left (13.9); drift that shows as `outside`, as through a second address of one object, is in no rate (13.9); and the code of an approved commit runs with the credentials of the apply, which may write the registry |
 | A scheduled run of reconcile, or a plan, an apply, or a recover, runs the code of a commit that nobody approved | Each reads an object that it does not find with the configuration that it was made with (13.9; 13.1, "An object that is not found"; 13.7). It takes commits from the history of the base branch, and what the journal says was applied to one of them. Who may write the coordinator can add an event that names another commit, such as one of a fork that the clone has: its providers and programs then run in that job, which may read every resource and write the state. That is no more than an apply gives who may write the coordinator and start one, but it needs no apply: give that right to the role of the applies alone |
 | Who switched strict mode off is not who the record says | The name and the kind of an actor are what the command was given. The record is evidence against mistakes. Who may switch is who may write the coordinator: give that right to the role of the applies and to people who may decide this, and to no job that plans |
-| Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
+| Proxy sees credentials in transit | Runs in the job. It listens on loopback only and takes calls only with a password of the run, which the engine has in `HTTPS_PROXY`. The key of its CA is in memory; the private workspace has the certificate alone. It intercepts only the services whose calls it decodes, and stores, logs, and reports nothing of a header or a body but the type and the ID of an object. Whether it runs is read from the base commit. Left: code of the change that runs during the plan has the password, and can add reads; with `https_proxy` or `no_proxy` in a provider block, which holds the whole state like any change of those settings, it can lead around the proxy |
 | A name that is not who it says | The actor of a transaction, and of a recovery, is what `-actor` or the environment of the job said. It is a record for people, and nothing is allowed or refused by it. Who may do what is decided by the roles of the store and of the backend; what was approved is in `approval_checked`. Left: tfbraid authenticates nobody |
 | Forged reservations | Coordinator prefix writable only by the apply role |
 
@@ -7900,8 +7924,10 @@ lfs:
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
 that tfbraid does not know is an error with its line, and the log names it (13.10), and so is a `version`
 other than 1: whoever wrote the field expects something of it. `apply_on:
-merge` and `proxy: observe` or `enforce` are refused as not
-built yet, for the same reason. `mode: strict` turns strict mode on for every
+merge` and `proxy: enforce` are refused as not
+built yet, for the same reason. `proxy: observe` is layer 2 of 13.5; there is
+no option and no variable for it, and tfbraid up to this one refuses the value.
+`mode: strict` turns strict mode on for every
 command that plans or reserves on this base commit, whatever the coordinator has stored
 (13.9); there is no option and no variable for it. tfbraid up to v0.2.8
 refuses the value. A link in place of the file is refused.
@@ -8441,6 +8467,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord/resend` | sends a request of such a client again where that can help: the waits, and when it gives up | nothing |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/isolate` | runs an engine in namespaces of its own, and with credentials of its own (13.10); Linux, and refuses elsewhere | errtext |
+| `internal/proxy` | the HTTPS proxy of a plan, its CA, and the decoding of calls to the objects read (13.5, layer 2) | nothing |
 | `internal/regular` | reads files where code of a change may have put a link or a pipe in their place (13.10) | nothing |
 | `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |

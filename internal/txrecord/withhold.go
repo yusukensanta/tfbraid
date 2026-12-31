@@ -43,7 +43,7 @@ func (r *Record) withhold(shown verify.Shown) {
 func withholdKeys(claims []Claim, shown verify.Shown) {
 	for i := range claims {
 		c := &claims[i]
-		if written := shown.Key(footprint.Key(c.Key)); written != c.Key {
+		if written := shown.Claim(footprint.Key(c.Key), c.Reason); written != c.Key {
 			c.Key, c.IDWithheld = written, true
 		}
 	}

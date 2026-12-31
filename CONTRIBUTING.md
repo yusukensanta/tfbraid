@@ -98,6 +98,13 @@ needs an object, `TFBRAID_S3_TEST_OBJECT=bucket/key`, and two profiles of the AW
 configuration: `TFBRAID_S3_TEST_MAY`, which may read it, and
 `TFBRAID_S3_TEST_MAY_NOT`.
 
+The proxy of `proxy: observe` with the AWS provider against moto; the test
+sends every call of AWS to the emulator:
+
+```bash
+TFBRAID_TEST_ENGINE=tofu TFBRAID_TEST_MOTO=http://127.0.0.1:5000 go test -run TestObserve ./internal/tx
+```
+
 The end-to-end test also needs the AWS CLI. As it is, it covers two pull
 requests at once, a change that is blocked, landing, a job that is killed and
 recovered, reconcile, and, against an emulator, two changes to one security

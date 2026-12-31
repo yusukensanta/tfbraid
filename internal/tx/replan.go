@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,9 @@ type planner struct {
 	workspace string
 	// base is nil if the base has no such root module.
 	base, head *engine.Dir
+	// observed is head with its calls sent through the proxy, for the plan that
+	// reads the real objects; nil without the proxy.
+	observed *engine.Dir
 	// rebound are the instances that the change gives another provider
 	// configuration (rebound). They are targets in every round.
 	rebound []string
@@ -63,6 +67,7 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 	final := filepath.Join(pl.tmp, "final.plan")
 	targets, own := pl.rebound, pl.rebound // of the rounds so far
 	in.Rebound = pl.rebound
+	reading := cmp.Or(pl.observed, pl.head)
 	for round := 1; ; round++ {
 		if in.Delta, err = discover.Diff(*in); err != nil {
 			return found, readings{}, err
@@ -83,10 +88,10 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 		switch {
 		case in.Delta.Exclusive != "":
 			logf("planning everything with refresh: %s", in.Delta.Exclusive)
-			in.Final, err = pl.plan(ctx, pl.head, final, engine.PlanOptions{Refresh: true})
+			in.Final, err = pl.plan(ctx, reading, final, engine.PlanOptions{Refresh: true})
 		case len(in.Delta.Targets) > 0:
 			logf("planning %d resources with refresh", len(in.Delta.Targets))
-			in.Final, err = pl.plan(ctx, pl.head, final, engine.PlanOptions{Refresh: true, Targets: in.Delta.Targets})
+			in.Final, err = pl.plan(ctx, reading, final, engine.PlanOptions{Refresh: true, Targets: in.Delta.Targets})
 		}
 		if err != nil {
 			return found, readings{}, err
