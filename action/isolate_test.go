@@ -43,6 +43,7 @@ func newInputs(t *testing.T, command string) *action {
 // An input that is given with a command that it is not for is refused, for
 // every command, and never ignored.
 func TestInputsAreRefusedWithAnotherCommand(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"plan", "apply", "land", "status", "reconcile", "export", "recover", "rollback", "comment", "approval", "", "Plan", "plan "} {
 		if out, code := newInputs(t, command).run(); code != 0 || out != "" {
 			t.Errorf("%q without such an input: exit %d\n%s", command, code, out)
@@ -71,6 +72,7 @@ func TestInputsAreRefusedWithAnotherCommand(t *testing.T) {
 // Whoever writes something else than "true" may have meant it: a plan without
 // isolation is not the answer.
 func TestInputsTakeTrueAndFalseOnly(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"INPUT_ISOLATE", "INPUT_ISOLATE_CREDENTIALS"} {
 		for _, value := range []string{"", "True", "TRUE", "yes", "1", " true", "true\n", "true\nfalse"} {
 			a := newInputs(t, "plan")
@@ -85,6 +87,7 @@ func TestInputsTakeTrueAndFalseOnly(t *testing.T) {
 // isolate-env takes names. A value there is likely to be a secret, and is not
 // printed; nor is a line that the runner would take for a command.
 func TestInputsTakeNoValueOfAVariable(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"API=of-the-job", "GOOD\nAPI=of-the-job", "of-the-job", "::warning::of-the-job", "$(echo of-the-job)", "A B", "9A", "A*", "-isolate"} {
 		a := newInputs(t, "plan")
 		a.env["INPUT_ISOLATE"], a.env["INPUT_ISOLATE_ENV"] = "true", value
@@ -114,6 +117,7 @@ func (a *action) stub(code int) {
 // What the inputs have reaches tfbraid as one argument for each line, whatever
 // is in it, and none of it is run or printed.
 func TestRunPassesTheInputsOfIsolate(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "plan")
 	a.stub(0)
 	made := filepath.Join(a.fake, "made")
@@ -147,6 +151,7 @@ func TestRunPassesTheInputsOfIsolate(t *testing.T) {
 // A loss is accepted only where a person named it in the input: not because
 // the report of tfbraid, or a comment, has the option.
 func TestRunAcceptsNoLossByItself(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"plan", "apply"} {
 		for _, given := range []string{"", "terraform_data.a"} {
 			a := newAction(t, command)
@@ -178,6 +183,7 @@ func TestRunAcceptsNoLossByItself(t *testing.T) {
 // Where the machine does not allow it, the step fails, tfbraid was started
 // once and with -isolate, and the message says what is missing.
 func TestRunSaysWhatIsolationNeeds(t *testing.T) {
+	t.Parallel()
 	const setting = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
 	for name, tt := range map[string]struct {
 		isolate, err string
@@ -210,6 +216,7 @@ func TestRunSaysWhatIsolationNeeds(t *testing.T) {
 // The line for a blocked result names what blocks. A code that is none, as
 // code of the change could write one, is not printed.
 func TestRunNamesWhatBlocks(t *testing.T) {
+	t.Parallel()
 	const general = "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report\n"
 	for findings, want := range map[string]string{
 		`[{"code": "STATE_DRIFT", "blocking": true}]`: "tfbraid: blocked by STATE_DRIFT; see the report",
@@ -236,6 +243,7 @@ func TestRunNamesWhatBlocks(t *testing.T) {
 // has each of them; the step that runs tfbraid has them as well. Credentials
 // have no input: they are variables of the job.
 func TestActionLooksAtTheInputsFirst(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -312,6 +320,7 @@ func TestActionLooksAtTheInputsFirst(t *testing.T) {
 // With isolate, nothing that the action starts before tfbraid can look has its
 // settings in the checkout, also by way of a link.
 func TestInputsKeepSettingsOutOfTheCheckout(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir()
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GH_CONFIG_DIR", "CURL_HOME", "GOENV"} {
 		for _, tt := range []struct {
@@ -371,6 +380,7 @@ func TestInputsKeepSettingsOutOfTheCheckout(t *testing.T) {
 // tfbraid looks at the settings before run.sh runs git, and what it refuses
 // ends the step.
 func TestRunChecksTheSettingsBeforeGit(t *testing.T) {
+	t.Parallel()
 	for _, isolate := range []string{"true", "false"} {
 		a := newAction(t, "plan")
 		a.env["INPUT_ISOLATE"], a.env["INPUT_BASE"] = isolate, "origin/main"
@@ -399,6 +409,7 @@ func TestRunChecksTheSettingsBeforeGit(t *testing.T) {
 
 // Before tfbraid is there, git runs without the settings of the user.
 func TestInstallTakesNoSettingsWithIsolate(t *testing.T) {
+	t.Parallel()
 	for isolate, want := range map[string]string{"true": "/dev/null /dev/null", "false": "mine mine", "": "mine mine"} {
 		r := newRunner(t)
 		r.env["INPUT_ISOLATE"], r.env["GIT_CONFIG_GLOBAL"], r.env["GIT_CONFIG_SYSTEM"] = isolate, "mine", "mine"
@@ -414,6 +425,7 @@ func TestInstallTakesNoSettingsWithIsolate(t *testing.T) {
 // that is by hand only. The refusal says so, and where it is done. It is
 // said before anything is installed or run, and without what the input has.
 func TestInputsSayWhereReconcileAcceptsALoss(t *testing.T) {
+	t.Parallel()
 	const byHand = "::error title=tfbraid::accept-loss is for the commands plan and apply only, and nothing was run: take it out of the step. " +
 		"For reconcile it is by hand only: a person at a machine, who has looked where the resource is, runs tfbraid reconcile -accept-loss " +
 		"with the address in a checkout of the base branch. docs/usage/rollback-and-reconcile.md says what to look for\n"

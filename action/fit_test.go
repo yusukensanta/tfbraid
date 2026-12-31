@@ -104,6 +104,7 @@ func mustFit(t *testing.T, body, whole string, closers ...string) {
 // its beginning, a line for what is left out, and its end, which has the
 // digest and the command of the apply. The summary has all of it.
 func TestRunCutsACommentThatGitHubWouldRefuse(t *testing.T) {
+	t.Parallel()
 	whole := longPlan(4000, "aws_s3_bucket.logs[\"tenant-%04d\"]")
 	if len(whole) < 2*mostOfGitHub || !strings.HasSuffix(whole, endOfPlan) {
 		t.Fatalf("a report of %d bytes that ends in %q: the test needs a long one, with the end that tfbraid writes", len(whole), whole[max(0, len(whole)-700):])
@@ -140,6 +141,7 @@ func TestRunCutsACommentThatGitHubWouldRefuse(t *testing.T) {
 // cut, with the marker and the line that an approver copies, and the report
 // below it is cut as that of a job that ran tfbraid.
 func TestCommentCutsBelowItsOwnWords(t *testing.T) {
+	t.Parallel()
 	whole := longPlan(4000, "aws_s3_bucket.logs[\"tenant-%04d\"]")
 	a := newComment(t, planReport(approvedCommit), whole)
 	a.env["INPUT_APPROVAL_COMMENT"] = "true"
@@ -175,6 +177,7 @@ func TestCommentCutsBelowItsOwnWords(t *testing.T) {
 // for bytes. An awk that counts characters, as gawk in a UTF-8 locale, would
 // fail it without. What does not depend on awk is the next test.
 func TestCommentIsCountedInBytes(t *testing.T) {
+	t.Parallel()
 	whole := longPlan(3000, "aws_s3_bucket.ログ[\"テナント-%04d\"]")
 	if utf8.RuneCountInString(whole) < mostOfGitHub {
 		t.Fatalf("a report of %d characters: the test needs a longer one", utf8.RuneCountInString(whole))
@@ -199,11 +202,13 @@ func TestCommentIsCountedInBytes(t *testing.T) {
 // cannot have the script send more than a comment holds: the marker and the
 // note are sent then. This holds whatever awk the machine has.
 func TestCommentIsCountedWithoutAwkAsWell(t *testing.T) {
+	t.Parallel()
 	for name, whole := range map[string]string{
 		"lines":                    "### tfbraid plan: ok\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 1000) + endOfPlan,
 		"letters of several bytes": longPlan(3000, "aws_s3_bucket.ログ[\"テナント-%04d\"]"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "plan")
 			a.env["INPUT_WORKING_DIRECTORY"] = "."
 			a.writes(whole)
@@ -228,6 +233,7 @@ func TestCommentIsCountedWithoutAwkAsWell(t *testing.T) {
 // the test gives awk another bound for the end than the script has, with an
 // end that is long, and a wc that finds everything short.
 func TestCommentIsCountedByAwkAsWell(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"awk", "wc"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
@@ -277,6 +283,7 @@ exec "` + wc + `" "$@"`,
 // has why). The words of the workflow, with the line that an approver copies,
 // are whole in every case, which cutBelowTheLine says.
 func TestCommentClosesWhatTheCutLeavesOpen(t *testing.T) {
+	t.Parallel()
 	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	for name, c := range map[string]struct {
 		opens, closes string
@@ -360,6 +367,7 @@ func TestCommentClosesWhatTheCutLeavesOpen(t *testing.T) {
 // the comment is its beginning and the note. A report of one endless line is
 // the note alone, under the marker.
 func TestCommentWithoutAnEndToKeep(t *testing.T) {
+	t.Parallel()
 	line := strings.Repeat("x", 99) + "\n"
 	for name, c := range map[string]struct{ whole, before string }{
 		"no end":           {"### tfbraid plan: ok\n" + strings.Repeat(line, 1000), line},
@@ -367,6 +375,7 @@ func TestCommentWithoutAnEndToKeep(t *testing.T) {
 		"one endless line": {strings.Repeat("x", 100000) + "\n", markerOfPlan},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "plan")
 			a.env["INPUT_WORKING_DIRECTORY"] = "."
 			a.writes(c.whole)
@@ -384,6 +393,7 @@ func TestCommentWithoutAnEndToKeep(t *testing.T) {
 
 // What fits is sent as it is, to the byte.
 func TestCommentThatFitsIsNotChanged(t *testing.T) {
+	t.Parallel()
 	// With the marker, the largest text that fits: each line counts for two more.
 	line := strings.Repeat("x", 98) + "\n"
 	fits := strings.Repeat(line, (mostSent-len(markerOfPlan)-1)/(len(line)+1))
@@ -395,6 +405,7 @@ func TestCommentThatFitsIsNotChanged(t *testing.T) {
 		"with a carriage return, a tab, and no line": {"a\r\n\tb\n\n\n```\nopen\n" + endOfPlan, false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "plan")
 			a.env["INPUT_WORKING_DIRECTORY"] = "."
 			a.writes(c.whole)
@@ -442,6 +453,7 @@ var (
 // What closes a block counts as the lines do: a block of code that begins
 // with a very long mark ends with one as long, and the comment still fits.
 func TestCommentFitsWithALongMarkToClose(t *testing.T) {
+	t.Parallel()
 	mark := strings.Repeat("`", 9000) + "\n"
 	long := strings.Repeat(strings.Repeat("x", 1999)+"\n", 60)
 	// The end follows where the block ends before it: a block that is open at
@@ -452,6 +464,7 @@ func TestCommentFitsWithALongMarkToClose(t *testing.T) {
 		"with an end inside the block": {endOfPlan, endLeftOut},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+mark+long+c.end, mark)
 			if !strings.HasSuffix(body, "x\n"+mark+c.note) || strings.Count(body, mark) != 2 {
 				t.Errorf("the comment ends in %q", body[max(0, len(body)-700):])
@@ -477,6 +490,7 @@ func TestCommentFitsWithALongMarkToClose(t *testing.T) {
 // as the script can tell, and the end is kept only below lines that it
 // follows wholly (the tests below).
 func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
+	t.Parallel()
 	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	for name, c := range map[string]struct{ opens, want string }{
 		"a comment of HTML":                    {"<!--\n", "-->\n" + endLeftOut},
@@ -521,6 +535,7 @@ func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
 		"a comment below details and a line": {"<details>\n\n<!--\n" + lines + "-->\n</details>\n", "-->\n</details>\n" + endLeftOut},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			body := cutBelowTheLine(t, "### tfbraid plan: ok\n"+c.opens+lines+endOfPlan, "-->\n")
 			if !strings.HasSuffix(body, "x\n"+c.want) {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], c.want[:min(len(c.want), 300)])
@@ -535,6 +550,7 @@ func TestCommentCutsWhereItCannotTellWhatIsOpen(t *testing.T) {
 // the rest of the comment in it. One inside a block that is never closed is
 // inside of it, and is not the end of the report.
 func TestCommentKeepsAnEndThatStandsByItself(t *testing.T) {
+	t.Parallel()
 	lines := "### tfbraid plan: ok\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	names := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `" + approvedDigest + "`\n"
 	earlier := "\nTransaction `01KD4M2Y1F5G8H0J3K6M9P2R4T` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("0", 64) + "`\n"
@@ -547,6 +563,7 @@ func TestCommentKeepsAnEndThatStandsByItself(t *testing.T) {
 		"a block that the line is in has no close": {"```\n" + names + "below\n", endLeftOut},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			body := cutBelowTheLine(t, lines+c.end)
 			if !strings.HasSuffix(body, "x\n"+c.want) || strings.Contains(body, "01KD4M2Y1F5G8H0J3K6M9P2R4T") {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], c.want[:min(len(c.want), 300)])
@@ -563,6 +580,7 @@ func TestCommentKeepsAnEndThatStandsByItself(t *testing.T) {
 // show it as the end of the report: what was inside a block in the whole text
 // is left out, whatever follows it.
 func TestCommentKeepsNoEndThatWasInsideABlock(t *testing.T) {
+	t.Parallel()
 	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	forged := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("f", 64) + "`\n" +
 		"\nAn approval is of this plan and this commit together:\n\n"
@@ -585,6 +603,7 @@ func TestCommentKeepsNoEndThatWasInsideABlock(t *testing.T) {
 		"a block in details":            {"<details>\n\n```\n", forged + "~~~\n" + command + "~~~\n```\n</details>\n", "```\n</details>\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			body := cutBelowTheLine(t, "### tfbraid plan: error\n\n"+c.opens+lines+c.end, "-->\n", "~~~~~\n", "````\n")
 			if want := "x\n" + c.closes + endLeftOut; !strings.HasSuffix(body, want) || strings.Contains(body, forged) || strings.Contains(body, command) || strings.Contains(body, "ffff") {
 				t.Errorf("the comment ends in %q, want %q", body[max(0, len(body)-900):], want[:min(len(want), 300)])
@@ -593,6 +612,7 @@ func TestCommentKeepsNoEndThatWasInsideABlock(t *testing.T) {
 		// The same end outside of a block, below an empty line, is an end
 		// as tfbraid writes it.
 		t.Run(name+", closed before the end", func(t *testing.T) {
+			t.Parallel()
 			end := forged + "```\n" + command + "```\n"
 			body := cutBelowTheLine(t, "### tfbraid plan: error\n\n"+c.opens+lines+c.closes+"\n"+end, "-->\n", "~~~~~\n", "````\n")
 			want := "x\n" + c.closes + endFollows + "\n" + end
@@ -614,6 +634,7 @@ func TestCommentKeepsNoEndThatWasInsideABlock(t *testing.T) {
 // once the middle is cut. So has a </details> that is no tag and closes
 // nothing, where the script would count it.
 func TestCommentKeepsNoEndBelowWhatItDoesNotFollow(t *testing.T) {
+	t.Parallel()
 	lines := strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	forged := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("f", 64) + "`\n"
 	for name, c := range map[string]struct{ opens, closes string }{
@@ -705,6 +726,7 @@ func TestCommentKeepsNoEndBelowWhatItDoesNotFollow(t *testing.T) {
 // empty line, where a line that is not indented begins anew, and only where
 // none of its own lines is indented by four outside of a block of code.
 func TestCommentKeepsNoEndRightBelowALine(t *testing.T) {
+	t.Parallel()
 	lines := "### tfbraid plan: ok\n\n" + strings.Repeat(strings.Repeat("x", 99)+"\n", 1000)
 	forged := "Transaction `" + planTx + "` is `PLANNED`. Plan digest: `sha256:" + strings.Repeat("f", 64) + "`\n"
 	command := "Apply with `tfbraid apply -digest sha256:" + strings.Repeat("f", 64) + "`\n"
@@ -765,6 +787,7 @@ func TestCommentKeepsNoEndRightBelowALine(t *testing.T) {
 // is worded by tfbraid, and a message with a mark that the script does not
 // follow outside of backticks would lose the end, which is the safe side.
 func TestCommentOfTfbraidIsFollowedToItsEnd(t *testing.T) {
+	t.Parallel()
 	examples, err := filepath.Glob(filepath.Join("..", "docs", "spec", "examples", "*.json"))
 	if err != nil || len(examples) < 5 {
 		t.Fatalf("the examples: %v, %v", examples, err)

@@ -207,6 +207,7 @@ func checkText(t *testing.T, name, text string) {
 }
 
 func TestExampleHoldsNoMoreThanItNeeds(t *testing.T) {
+	t.Parallel()
 	plan, planText := readExample(t, "tfbraid plan")
 	run, runText := readExample(t, "tfbraid comment and apply")
 
@@ -279,6 +280,7 @@ func TestExampleHoldsNoMoreThanItNeeds(t *testing.T) {
 // The approval is the first step of the job that waits, nothing goes on after
 // a refusal, and what is applied is what was approved.
 func TestExampleAppliesWhatWasApproved(t *testing.T) {
+	t.Parallel()
 	w, _ := readExample(t, "tfbraid comment and apply")
 	apply := w.Jobs["apply"]
 	if apply.Environment != "tfbraid-apply" || apply.Needs != "comment" || apply.If != "needs.comment.outputs.approvable == 'true'" {
@@ -425,6 +427,7 @@ func runStep(t *testing.T, script, answer string, env map[string]string) (a *act
 }
 
 func TestExampleOffersOnlyTheLastCommit(t *testing.T) {
+	t.Parallel()
 	w, _ := readExample(t, "tfbraid comment and apply")
 	i, pr := w.step(t, "comment", "pr")
 	if want := map[string]string{
@@ -455,6 +458,7 @@ func TestExampleOffersOnlyTheLastCommit(t *testing.T) {
 		"a pattern in place of a repository": {"*", "7", answer(approvedCommit, "false"), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a, out, code := runStep(t, pr.Run, c.answer, map[string]string{"NUMBER": c.number, "HEAD": approvedCommit, "HEAD_REPOSITORY": c.repository})
 			if code != 0 || a.read("output") != c.output {
 				t.Errorf("exit %d, outputs %q\n%s", code, a.read("output"), out)
@@ -473,6 +477,7 @@ func TestExampleOffersOnlyTheLastCommit(t *testing.T) {
 // that somebody adds to the page fails here until the file has it too, and
 // whoever changes the file sees in the review what the example now does.
 func TestExamplesAreTheRecordedOnes(t *testing.T) {
+	t.Parallel()
 	_, merge := mergeExample(t)
 	texts := map[string]string{"merge-and-land": mergeText(t, merge)}
 	for file, name := range map[string]string{

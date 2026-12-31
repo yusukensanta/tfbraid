@@ -10,6 +10,7 @@ import (
 // The coordinator goes to tfbraid as it is given. One in a file is no use on a
 // runner that is thrown away, and the warning names what is.
 func TestCoordinatorOfTheAction(t *testing.T) {
+	t.Parallel()
 	for where, warns := range map[string]bool{"s3://bucket/prefix": false, "gcs://bucket/prefix": false, "azblob://account/container/prefix": false, "postgres://db.example.com/infra/tfbraid_prod": false, "sqlite:/tmp/log.db": true} {
 		a := newAction(t, "plan")
 		a.env["RUNNER_ENVIRONMENT"], a.env["INPUT_COORDINATOR"] = "github-hosted", where

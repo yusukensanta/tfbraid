@@ -11,6 +11,7 @@ import (
 // in for it: not what is checked out, and not the head of the pull request as
 // the event has it.
 func TestRunApplyWithDigestNeedsTheCommit(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string]map[string]string{
 		"no head":                          {},
 		"the head of the event":            {"PR_HEAD_SHA": approvedCommit, "PR_NUMBER": "7"},
@@ -24,6 +25,7 @@ func TestRunApplyWithDigestNeedsTheCommit(t *testing.T) {
 		"an ID with a line break and more": {"INPUT_HEAD": approvedCommit + "\nmain"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "apply")
 			a.env["INPUT_DIGEST"] = approvedDigest
 			for k, v := range set {
@@ -77,6 +79,7 @@ func TestRunApplyWithDigestNeedsTheCommit(t *testing.T) {
 // The plan gives the commit that it was made of as an output, beside the
 // digest: the two that an approval passes on to the apply.
 func TestRunGivesTheCommitOfThePlan(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "plan")
 	if out, code := a.run(); code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
