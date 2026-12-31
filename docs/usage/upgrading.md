@@ -6,6 +6,21 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.6.0 or older, if the settings of AWS of a job name a file of the
+repository: the token of `AWS_WEB_IDENTITY_TOKEN_FILE`,
+`AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, or `web_identity_token_file`, the certificates
+of `AWS_CA_BUNDLE` or `ca_bundle`, or a file that the command of a `credential_process`
+names by a path. Such a file now counts as the base has it, as the files with the
+settings themselves do since v0.6.0, whether the path is whole or not and wherever the
+file with the settings is. A job that checks out a pull request which changes or adds
+such a file, or a branch from before the base branch changed it, ends with an error
+that names the file and what leads to it. Run tfbraid in a checkout of the base branch
+and give plan and apply the change with `-head`, change the file in a pull request of
+its own, or have a step of the job write the file where git does not track it. See
+[Settings in the repository](settings.md#settings-in-the-repository). A job whose files
+are the same on the base branch, are not tracked, or lie outside of the checkout goes
+on as before.
+
 Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
 next action `recover` with its command. Before, each ended with an error and exit code

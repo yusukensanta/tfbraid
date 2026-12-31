@@ -156,6 +156,22 @@ base has. In plan, apply and rollback this goes for a file that the backend name
 (That such a file is as the base has it is part of the comparison of the backend, which
 is older; a root module that a change adds brings its own.)
 
+**So do the files that these settings name in turn.** They are the token that
+`AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, or a setting
+`web_identity_token_file` names, the certificates of `AWS_CA_BUNDLE` or `ca_bundle`, and
+the files that the command of a `credential_process` names by a path: the program, where
+it is not one that is looked for in `PATH`, and the arguments that have the form of a
+path. tfbraid reads the files with settings for these wherever they are, also one that a
+step of the job wrote and one of the home directory. A path that is not whole is taken as
+its readers take it: from the root module, where the engine runs, and from the directory
+that tfbraid runs in. Each of these files that the repository has, has to be the same in
+the base, and a link on the way to it as well; the error names the file and the variable
+or the setting that leads to it. A file that git does not track and a file outside of
+the checkout are taken as they are, by a whole path or by another one. In plan, apply
+and rollback this goes for what a file names that the backend names, too, in a root
+module that the base has. An `endpoint_url` names a server and no file, and is part of
+the file that it is written in.
+
 What to do:
 
 - **A pull request that changes such a file** is not planned or applied from a checkout of

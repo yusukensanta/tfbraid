@@ -662,6 +662,21 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// change does.
 		return p, err
 	}
+	if !sides[0].missing {
+		// What such a file names in turn, as a token or certificates, the engine
+		// finds from the root module. It is compared with the base branch as
+		// the checkout is above. In a root module that the change adds, these
+		// files are new as the others are.
+		inRoot := func(name string) []string {
+			if path, ok := from(filepath.Join(repo, rootDir), name); ok && name != "" {
+				return []string{path}
+			}
+			return nil
+		}
+		if err := filesOfSettings(ctx, repo, branch.sha, filesBy(named, "the backend"), inRoot); err != nil {
+			return p, err
+		}
+	}
 	was, noState, err := readShared(ctx, shared, reg)
 	if err != nil {
 		return p, err
