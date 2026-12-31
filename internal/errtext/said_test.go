@@ -254,6 +254,14 @@ var said = []group{
 		`internal/coord/sqlite.RecordWrites: txID`,
 		`internal/coord/sqlite.Transaction: txID`,
 		`internal/coord/sqlite.Swap: v`,
+		`internal/coord/postgres.idText: id`,
+		`internal/coord/postgres: a.ID`,
+		`internal/coord/postgres: t.ID`,
+		`internal/coord/postgres.AppendEvent: txID`,
+		`internal/coord/postgres.Journal: txID`,
+		`internal/coord/postgres.RecordWrites: txID`,
+		`internal/coord/postgres.Transaction: txID`,
+		`internal/coord/postgres.Swap: v`,
 		`internal/coord: a.ID`,
 		`internal/coord.Transaction: id`,
 		`internal/registry.Advance: id`,
@@ -435,6 +443,8 @@ var said = []group{
 		`internal/coord/object: KeyText(key)`,
 		`internal/coord/sqlite: idText(a.ID)`,
 		`internal/coord/sqlite: idText(t.ID)`,
+		`internal/coord/postgres: idText(a.ID)`,
+		`internal/coord/postgres: idText(t.ID)`,
 		`cmd/tfbraid: errtext.Public(err)`,
 		`internal/errtext: Public(a)`,
 		`internal/errtext.Errorf: args`,
@@ -447,6 +457,13 @@ var said = []group{
 	{"a report gets what briefOf makes of its methods: the operation, the status, and the reason", []string{
 		`internal/coord/azblob: the type failure without a method Brief`,
 		`internal/coord/gcs: the type failure without a method Brief`,
+	}},
+	{"what tfbraid was doing, in its own words, and of the error only the SQLSTATE of the server, five digits and capital letters, or that it took too long", []string{
+		`internal/coord/postgres: Brief of *failure with what`,
+		`internal/coord/postgres: Brief of *failure with err`,
+	}},
+	{"the form of an address, a constant", []string{
+		`internal/coord/postgres.: Form`,
 	}},
 	{"its text is fixed, and the error that it wraps is found by Public", []string{
 		`internal/tx: the type strangeProvider without a method Brief`,

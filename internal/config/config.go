@@ -16,6 +16,7 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -244,7 +245,11 @@ func built(name, v string, values ...string) error {
 }
 
 // Coordinators are the forms that -coordinator takes.
-const Coordinators = "s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:path"
+const Coordinators = "s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, postgres://host:port/database/schema, or sqlite:path"
+
+// inPostgres is the form of what follows postgres:// in an address. Package
+// postgres reads it, and is stricter with each part.
+var inPostgres = regexp.MustCompile(`^[a-z0-9.:\[\]-]+/[A-Za-z0-9_.-]+/[a-z0-9_]+$`)
 
 // CoordinatorBy names the setting that the coordinator of Resolve comes from,
 // for an error that does not repeat its value.
@@ -271,6 +276,14 @@ func CheckCoordinator(where string) error {
 	switch strings.ToLower(scheme) {
 	case "azurerm", "az", "azure", "abfs", "abfss", "wasb", "wasbs", "http", "https":
 		return errors.New("a coordinator in Azure Blob Storage is written azblob://account/container/prefix, with the name of the storage account and no host. " +
+			"Other addresses are " + Coordinators)
+	case "postgres", "postgresql", "pg", "pgx":
+		// Before anything else looks at it: a connection string has a password.
+		if scheme == "postgres" && strings.HasPrefix(rest, "//") && inPostgres.MatchString(rest[2:]) {
+			return nil
+		}
+		return errors.New("a coordinator in Postgres is written postgres://host:port/database/schema, with or without the port, and with nothing else: " +
+			"no user, no password, and no option. The role comes from PGUSER, and its password from PGPASSFILE, ~/.pgpass, a service file, or PGPASSWORD. " +
 			"Other addresses are " + Coordinators)
 	case "gs":
 		// As gcloud and gsutil write it. Not taken for the same: one place would
@@ -403,5 +416,5 @@ func CheckRunner(where string, getenv func(string) string) error {
 	}
 	return errors.New("a SQLite coordinator is a file on this runner, and a GitHub-hosted runner is a new machine " +
 		"for every job: other jobs would not see what this one reserves. Use object storage, such as " +
-		"s3://bucket/prefix, gcs://bucket/prefix, or azblob://account/container/prefix, or set TFBRAID_ALLOW_LOCAL_COORDINATOR=1 if one job runs every tfbraid command")
+		"s3://bucket/prefix, gcs://bucket/prefix, or azblob://account/container/prefix, or a database, postgres://host:port/database/schema, or set TFBRAID_ALLOW_LOCAL_COORDINATOR=1 if one job runs every tfbraid command")
 }

@@ -258,7 +258,7 @@ each other's way: see [Measuring](usage/measuring.md#measuring).
 
 | Page | What is found there |
 |---|---|
-| [The coordinator](usage/coordinator.md) | where processes find each other: S3, Google Cloud Storage, Azure Blob Storage, or SQLite; workspaces; changing the backend; commands that only read; what can be deleted |
+| [The coordinator](usage/coordinator.md) | where processes find each other: S3, Google Cloud Storage, Azure Blob Storage, Postgres, or SQLite; workspaces; changing the backend; commands that only read; what can be deleted |
 | [Settings in the repository](usage/settings.md) | `.tfbraid/config.yaml`, and what wins over it |
 | [Rules for resource types](usage/resource-types.md) | `.tfbraid/policy.yaml`: which real object a resource type stands for |
 | [Rules to keep](usage/rules-to-keep.md) | what every job and every person has to keep to |
@@ -279,6 +279,7 @@ this table, and from it to the section:
 | <a id="the-coordinator"></a>[The coordinator](usage/coordinator.md#the-coordinator) | The coordinator |
 | <a id="a-coordinator-in-google-cloud-storage"></a>[A coordinator in Google Cloud Storage](usage/coordinator.md#a-coordinator-in-google-cloud-storage) | The coordinator |
 | <a id="a-coordinator-in-azure-blob-storage"></a>[A coordinator in Azure Blob Storage](usage/coordinator.md#a-coordinator-in-azure-blob-storage) | The coordinator |
+| <a id="a-coordinator-in-postgres"></a>[A coordinator in Postgres](usage/coordinator.md#a-coordinator-in-postgres) | The coordinator |
 | <a id="workspaces-and-one-coordinator-for-each-state"></a>[Workspaces, and one coordinator for each state](usage/coordinator.md#workspaces-and-one-coordinator-for-each-state) | The coordinator |
 | <a id="changing-the-backend"></a>[Changing the backend](usage/coordinator.md#changing-the-backend) | The coordinator |
 | <a id="commands-that-only-read"></a>[Commands that only read](usage/coordinator.md#commands-that-only-read) | The coordinator |

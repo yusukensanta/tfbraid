@@ -66,6 +66,30 @@ SSL_CERT_FILE="$T/cert.pem" TFBRAID_AZBLOB_EMULATOR=https://127.0.0.1:10000 TFBR
 Without `TFBRAID_AZBLOB_EMULATOR`, that test writes to a real container, with the
 credentials of the environment.
 
+The coordinator in Postgres against a server, in a database where the role of
+`PGUSER` may create schemas and roles. Each test makes a schema `t_...` and
+roles `tfbraid_..._...` and drops them when it ends; the test in `cmd/tfbraid`
+leaves its schema behind. The password comes as for any use of tfbraid: from
+`PGPASSFILE`, `~/.pgpass`, or `PGPASSWORD`.
+
+```bash
+T=$(mktemp -d)
+docker run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD="$(openssl rand -hex 16 | tee "$T/password")" postgres:16.16
+printf '127.0.0.1:*:*:postgres:%s\n' "$(cat "$T/password")" > "$T/pgpass" && chmod 600 "$T/pgpass"
+export PGUSER=postgres PGPASSFILE="$T/pgpass" TFBRAID_POSTGRES_TEST=127.0.0.1:5432/postgres
+go test ./internal/coord/postgres
+TFBRAID_TEST_ENGINE=tofu go test -run Postgres ./cmd/tfbraid
+```
+
+A server at a loopback address is reached without TLS. `TestTLS` needs one
+that is reached by a name, with a certificate for that name:
+`TFBRAID_POSTGRES_TEST_TLS=name:port/database`, and `PGSSLROOTCERT` if the
+roots of the system do not vouch for the certificate.
+`TFBRAID_POSTGRES_TEST_TLS_OTHER_NAME` is the same server under a name that the
+certificate does not have, and `TFBRAID_POSTGRES_TEST_NO_TLS`, for
+`TestNoTLSNoConnection`, a server by its name that has `ssl = off`. These two
+tests are not part of `verify.yml`.
+
 `TestRefusedRealStore` checks how a store says that somebody may not read. It
 needs an object, `TFBRAID_S3_TEST_OBJECT=bucket/key`, and two profiles of the AWS
 configuration: `TFBRAID_S3_TEST_MAY`, which may read it, and
@@ -163,6 +187,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `s3` | the S3 coordinator against RustFS |
 | `gcs` | the GCS coordinator against fake-gcs-server |
 | `azblob` | the coordinator in Azure Blob Storage against Azurite |
+| `postgres` | the coordinator in Postgres against PostgreSQL 16 and 18, with a password in a passfile and without TLS; and a change from plan to land with Terraform 1.17 |
 | `e2e` | `e2e/aws.sh` against moto, with `E2E_FULL=1` |
 | `predicted` | `e2e/predicted` against moto, with OpenTofu 1.13: the calls of the AWS provider against the built-in policy |
 | `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS; a plan with `isolate` on Linux, where a program of the change looks for a variable of the job, and its refusal on macOS |

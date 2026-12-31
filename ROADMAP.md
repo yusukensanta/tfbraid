@@ -264,7 +264,7 @@ Rules and coordinators for what is not AWS, findings where a command ends with
 a plain error today, and, optional, for those who want a second net below
 prediction: a proxy in the job that sees the provider's calls.
 
-- [ ] Postgres coordinator ([#39](https://github.com/yusukensanta/tfbraid/issues/39))
+- [x] Postgres coordinator, tried on one machine and with no managed service ([#39](https://github.com/yusukensanta/tfbraid/issues/39))
 - [x] Policy for GCP core types ([#41](https://github.com/yusukensanta/tfbraid/issues/41))
 - [x] Policy for Azure core types ([#43](https://github.com/yusukensanta/tfbraid/issues/43))
 - [ ] The commit against GCS and azurerm state backends ([#46](https://github.com/yusukensanta/tfbraid/issues/46))

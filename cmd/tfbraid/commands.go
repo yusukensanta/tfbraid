@@ -23,6 +23,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/azblob"
 	gcscoord "github.com/yusukensanta/tfbraid/internal/coord/gcs"
+	"github.com/yusukensanta/tfbraid/internal/coord/postgres"
 	s3coord "github.com/yusukensanta/tfbraid/internal/coord/s3"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -86,7 +87,7 @@ func bareCommand(name, usage string, stdout, stderr io.Writer) *command {
 		c.flags.PrintDefaults()
 	}
 	c.where = c.flags.String("coordinator", "",
-		"where transactions are registered: s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:`path` (default: $TFBRAID_COORDINATOR, else "+config.Path+" of the base branch, else beside the state)")
+		"where transactions are registered: s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, postgres://host:port/database/schema, or sqlite:`path` (default: $TFBRAID_COORDINATOR, else "+config.Path+" of the base branch, else beside the state)")
 	return c
 }
 
@@ -594,8 +595,38 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		}
 		store, err := azblob.OpenReadOnly(ctx, client, azblob.Log(c.logf))
 		return c.withoutLog(store, false, err)
+	case scheme == "postgres" && strings.HasPrefix(rest, "//"):
+		at, err := postgresAddress(ctx, strings.TrimPrefix(rest, "//"))
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !c.onlyReads():
+			return postgres.Open(ctx, at)
+		case c.makesKey():
+			store, made, err := postgres.OpenForPlan(ctx, at)
+			return c.withoutLog(store, made, err)
+		}
+		store, err := postgres.OpenReadOnly(ctx, at)
+		return c.withoutLog(store, false, err)
 	}
 	return nil, fmt.Errorf("the value of %s is no address of a coordinator: want %s", c.whereBy, config.Coordinators)
+}
+
+// postgresAddress reads the address behind postgres://. The files by which
+// the role and its password are found must not be of the repository: a change
+// could have made them.
+func postgresAddress(ctx context.Context, where string) (postgres.Address, error) {
+	at, err := postgres.Parse(where)
+	if err != nil {
+		return postgres.Address{}, err
+	}
+	for _, file := range postgres.Files() {
+		if err := config.NotInRepository(ctx, file); err != nil {
+			return postgres.Address{}, fmt.Errorf("the settings for Postgres in the environment (PGPASSFILE, PGSERVICEFILE, PGSSLROOTCERT, PGSSLCERT, PGSSLKEY) and in the home directory: %w", err)
+		}
+	}
+	return at, nil
 }
 
 // azureApart refuses what -isolate cannot do with a coordinator in Azure.
