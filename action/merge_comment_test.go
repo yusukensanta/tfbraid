@@ -665,18 +665,19 @@ func TestMergeAfterACommentFailsClosed(t *testing.T) {
 	// The check is a script of the action. One that says yes without the
 	// outputs of an approval, or with others, is no approval of a merge.
 	for name, outputs := range map[string]string{
-		"nothing":                   "",
-		"only the method":           "merge-method=squash\n",
-		"no approver":               "commit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\n",
-		"another order":             "approver=reviewer\ndigest=" + approvedDigest + "\ncommit=" + approvedCommit + "\nmerge-method=squash\n",
-		"a refusal beside them":     "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\nrefusal=error\n",
-		"another method":            "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=rebase\n",
-		"a method that is none":     "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=octopus\n",
-		"the method twice":          "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=rebase\nmerge-method=squash\n",
-		"a line that has no end":    "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash",
-		"an approver with a break":  "approver=reviewer\n\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\n",
-		"the method with a space":   "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash \n",
-		"the method under a prefix": "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nx-merge-method=squash\n",
+		"nothing":                      "",
+		"only the method":              "merge-method=squash\n",
+		"no approver":                  "commit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\n",
+		"an approver that is no login": "approver=a reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\n",
+		"another order":                "approver=reviewer\ndigest=" + approvedDigest + "\ncommit=" + approvedCommit + "\nmerge-method=squash\n",
+		"a refusal beside them":        "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\nrefusal=error\n",
+		"another method":               "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=rebase\n",
+		"a method that is none":        "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=octopus\n",
+		"the method twice":             "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=rebase\nmerge-method=squash\n",
+		"a line that has no end":       "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash",
+		"an approver with a break":     "approver=reviewer\n\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash\n",
+		"the method with a space":      "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nmerge-method=squash \n",
+		"the method under a prefix":    "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nx-merge-method=squash\n",
 	} {
 		t.Run("a check that leaves "+name, func(t *testing.T) {
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
