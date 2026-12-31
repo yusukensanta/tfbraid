@@ -7682,6 +7682,10 @@ once, which costs a run and tells nothing new.
   transaction is QUARANTINED, and only recover ends that; a retry falls back
   to PARTIAL and keeps what it holds; the others wait for a landing. A time
   there would be the time of something that does not let the command go on.
+  With a QUARANTINED one the `wait` still follows `recover`, for the landing
+  after it, and a run with `-wait` ends at once and keeps no place in the
+  queue (13.2, "Leases"). So a place in the queue that has a time is never
+  one that waits for recover.
 - *On `recover`, in `STATE_NOT_COMMITTED`*: the end of the lease of the
   transaction (13.7). The apply has ended and nobody renews the lease, so
   from that time on recover takes the transaction, and before it recover

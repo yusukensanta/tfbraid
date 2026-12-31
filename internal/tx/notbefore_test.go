@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,52 @@ func leaseEnd(t *testing.T, c coord.Coordinator, id string) time.Time {
 		t.Fatalf("transaction %s has no lease: %+v", id, tx)
 	}
 	return report.Until(tx.LeaseUntil)
+}
+
+// renewedAt returns the registry with the lease of the transaction id
+// renewed at the given time, as the heartbeat of its holder leaves it.
+func renewedAt(reg registry.Registry, id string, at time.Time) registry.Registry {
+	reg.Txs = slices.Clone(reg.Txs)
+	for i := range reg.Txs {
+		if reg.Txs[i].ID == id {
+			reg.Txs[i].LeaseUntil = at.Add(registry.DefaultOptions().Lease)
+		}
+	}
+	return reg
+}
+
+// A reservation that queues behind a QUARANTINED transaction keeps no place,
+// and loses the one that it has: so no place in the queue stands in the way
+// with a time while only recover can end what it waits for.
+func TestNoPlaceBehindAQuarantinedHolder(t *testing.T) {
+	reg, _ := reserveAt(t, registry.New(), asking("HOLDER", "o/r#1", "t.a"), false, began)
+	reg = advanceAt(t, reg, "HOLDER", began, registry.Applying)
+	queued := asking("QUEUED", "o/r#2", "t.a", "t.b")
+	reg, d := reserveAt(t, reg, queued, true, began)
+	if d.Outcome != registry.Blocked || d.NeedsRecover() || len(reg.Tickets) != 1 {
+		t.Fatalf("%+v, %+v", d, reg.Tickets)
+	}
+	// The holder falls silent, and its lease ends.
+	late := began.Add(registry.DefaultOptions().Lease + time.Minute)
+	reg, d = reserveAt(t, reg, queued, true, late)
+	if d.Outcome != registry.Blocked || !d.NeedsRecover() || len(reg.Tickets) != 0 {
+		t.Fatalf("%+v, %+v", d, reg.Tickets)
+	}
+	findings := PlanOptions{}.refusedIn(reg, d, writing("t.a", "t.b"), verify.Shown{})
+	if len(findings) != 1 {
+		t.Fatalf("%+v", findings)
+	}
+	// Recover first, at once, and then the wait for the landing: neither
+	// has a time.
+	next := findings[0].NextActions
+	want := []report.Action{{Action: "recover", Command: recoverCommand("HOLDER")}, {Action: "wait", AfterTx: []string{"HOLDER"}}}
+	if at := len(next) - 2; at < 0 || !reflect.DeepEqual(next[at:], want) {
+		t.Errorf("%+v", next)
+	}
+	// And whoever wants only what QUEUED wanted is not held up by it.
+	if _, d := reserveAt(t, reg, asking("ASKS", "o/r#3", "t.b"), false, late.Add(time.Hour)); d.Outcome != registry.Granted {
+		t.Errorf("%+v", d)
+	}
 }
 
 // theWait returns the wait among the next actions of the only finding.
@@ -227,10 +274,13 @@ func TestWaitNamesTheEndOfATicket(t *testing.T) {
 	reg, _ := reserveAt(t, registry.New(), asking("HOLDER", "o/r#1", "t.a"), false, began)
 	reg = advanceAt(t, reg, "HOLDER", began, registry.Applying)
 	// QUEUED waits for t.a and wants t.b as well, and keeps its place until
-	// nothing may overtake it any more.
+	// nothing may overtake it any more. HOLDER goes on applying all the
+	// while and renews its lease: behind one that fell silent, which is
+	// QUARANTINED then, nothing keeps a place (TestNoPlaceBehindAQuarantinedHolder).
 	queued := asking("QUEUED", "o/r#2", "t.a", "t.b")
 	var last time.Time
 	for at := began; !at.After(began.Add(opts.OvertakeTime + time.Minute)); at = at.Add(time.Minute) {
+		reg = renewedAt(reg, "HOLDER", at)
 		var d registry.Decision
 		if reg, d = reserveAt(t, reg, queued, true, at); d.Outcome != registry.Blocked {
 			t.Fatalf("%+v", d)
@@ -250,6 +300,9 @@ func TestWaitNamesTheEndOfATicket(t *testing.T) {
 	// At that time the place is gone, and the reservation is granted.
 	if _, d := reserveAt(t, reg, asking("ASKS", "o/r#3", "t.b"), false, got.NotBefore); d.Outcome != registry.Granted {
 		t.Errorf("at the time of the report: %+v", d)
+	}
+	if tx, _ := registry.Expire(reg, got.NotBefore).Find("HOLDER"); tx.Status != registry.Applying {
+		t.Fatalf("the holder is %s at that time: the place is not lost for its ticket alone", tx.Status)
 	}
 	// A finding of a place that the registry no longer has gets no time.
 	if got := theWait(t, PlanOptions{}.refusedIn(registry.Leave(reg, "QUEUED"), d, writing("t.b"), verify.Shown{})); !got.NotBefore.IsZero() {

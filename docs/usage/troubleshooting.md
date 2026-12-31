@@ -80,7 +80,9 @@ then tfbraid knows no time: it does not guess how long an apply or a review take
 
 A `wait` for a transaction that is APPLYING, APPLIED, COMMITTED, PARTIAL, or
 QUARANTINED has no time: it ends with a landing, or after `recover`, and no lease
-that runs out brings either. The time is one that the machine of the holder stored,
+that runs out brings either. For a QUARANTINED one, `recover` stands before the
+`wait` and can be run at once; `-wait` does not wait there either ("An apply
+that did not wait", below). The time is one that the machine of the holder stored,
 by its own clock. Clocks of machines differ by seconds or more, so wait a little
 longer than the time says; a run that is early gets the same answer again. A
 program that does not know `not_before` can ignore it.
