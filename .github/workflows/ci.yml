@@ -28,6 +28,14 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
+      # The release has binaries for these systems, and this job runs on
+      # Linux only. The code and the tests are type-checked for them here, so
+      # that a test file of every system cannot call what a file of Unix alone
+      # declares. The tests are not run there.
+      - name: The code and the tests compile for Windows and macOS
+        run: |
+          GOOS=windows go vet ./...
+          GOOS=darwin go vet ./...
       - name: Formatting and module files are up to date
         run: |
           test -z "$(gofmt -l . | tee /dev/stderr)"

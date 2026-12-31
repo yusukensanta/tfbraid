@@ -3,41 +3,15 @@
 package tx
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
-
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
-
-// validReport requires that a report follows the published schema.
-func validReport(t *testing.T, rep report.Report) {
-	t.Helper()
-	compiler := jsonschema.NewCompiler()
-	compiler.AssertFormat()
-	schema, err := compiler.Compile("../../docs/spec/report.schema.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, err := json.Marshal(rep)
-	if err != nil {
-		t.Fatal(err)
-	}
-	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(doc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := schema.Validate(value); err != nil {
-		t.Errorf("the report does not follow the schema: %v\n%s", err, doc)
-	}
-}
 
 // How a landing by pull request comes to stand beside a QUARANTINED
 // transaction of its pull request, with an engine. Two transactions of one

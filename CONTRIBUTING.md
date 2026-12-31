@@ -178,7 +178,7 @@ is merged. The workflows are kept small so that merging stays fast:
 
 | Workflow | Runs | What it checks |
 |---|---|---|
-| `ci.yml` | on every pull request and push to `main` | `go build`, `go vet`, formatting, `go mod tidy`, and `go test -race ./...` without an engine; and `govulncheck`, which compares the Go version and the modules that the code calls with the list of known vulnerabilities. About a minute |
+| `ci.yml` | on every pull request and push to `main` | `go build`, `go vet`, formatting, `go mod tidy`, and `go test -race ./...` without an engine, on Linux; `go vet` for Windows and macOS as well, which type-checks the code and the tests for them and runs no test there; and `govulncheck`, which compares the Go version and the modules that the code calls with the list of known vulnerabilities. About a minute |
 | `codeql.yml` | on the same, and weekly | the Go code and the workflows; the ruleset of `main` requires its results |
 | `verify.yml` | for every release, and when started by hand | everything else, below |
 
