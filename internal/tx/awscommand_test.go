@@ -24,7 +24,7 @@ func TestACommandOfSettingsWhileAnotherCommitIsCheckedOut(t *testing.T) {
 	// The change alters ci/lib.sh alone: every file that a command names
 	// plainly is as the base has it.
 	repo := gitRepo(t, `
-mkdir -p root ci/creds bin; touch root/main.tf; echo '. ci/lib.sh' > ci/creds.sh; echo true > ci/lib.sh; echo true > creds.sh; echo true > root/local.sh
+mkdir -p root ci/creds bin prod/x root/staging; touch prod/x/main.tf root/staging/main.tf; echo true > live; ln -s live current; ln -s prod stage; touch root/main.tf; echo '. ci/lib.sh' > ci/creds.sh; echo true > ci/lib.sh; echo true > creds.sh; echo true > root/local.sh
 echo 'package main' > ci/creds/main.go; echo '{}' > ci/helper.json; echo true > bin/intool; chmod +x bin/intool ci/*.sh; ln -s creds.sh ci/link
 printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q -b change
 echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
@@ -67,11 +67,12 @@ echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
 		"/usr/bin/helper --dir .":                        names,
 		"/usr/bin/helper --dir=" + repo:                  names,
 		// A word without a directory, in the directories that the command runs in.
-		"sh creds.sh":              names,
-		"sh local.sh":              names,
-		"creds.sh":                 names,
-		"/usr/bin/helper ci":       names,
-		"/usr/bin/helper 'run ci'": names,
+		"sh creds.sh":                names,
+		"sh local.sh":                names,
+		"creds.sh":                   names,
+		"/usr/bin/helper ci":         passes,
+		"/usr/bin/helper 'run ci'":   passes,
+		"/usr/bin/helper 'run live'": names,
 		// The program, in the directories of PATH.
 		"intool --json": names,
 		"lib.sh":        names,
@@ -108,7 +109,7 @@ echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
 		`/usr/bin/helper 'a;b'`:                        unread,
 		"/usr/bin/helper " + strings.Repeat("x ", 300): unread,
 		// A program that takes what it runs from elsewhere.
-		"sh -c 'cd ci && ./lib.sh'":              names,
+		"sh -c 'cd ci && ./lib.sh'":              unread,
 		`sh -c "exec /usr/bin/helper"`:           unread,
 		"bash -c true":                           unread,
 		"/bin/sh /opt/creds.sh":                  unread,
@@ -127,7 +128,18 @@ echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
 		"eval /usr/local/bin/creds":              unread,
 		"/usr/bin/helper x eval /usr/bin/helper": unread,
 		// What passes.
-		"aws-vault exec prod --json":                                       passes,
+		"aws-vault exec prod --json":                                       passes, // beside a directory prod
+		"aws-vault exec staging --json":                                    passes, // beside one in the root module
+		"aws-vault exec stage --json":                                      passes, // a link to a directory
+		"aws-vault exec live --json":                                       names,  // beside a file
+		"aws-vault exec current --json":                                    names,  // a link to a file
+		"/usr/local/bin/tool ./prod":                                       names,
+		"/usr/local/bin/tool prod/":                                        names,
+		"/usr/local/bin/tool prod/x":                                       names,
+		"/usr/local/bin/tool --env=prod":                                   names,
+		"/usr/local/bin/tool ..":                                           names,
+		"ENV=prod /usr/local/bin/tool":                                     names,
+		"prod --json":                                                      names, // as the program
 		"/usr/local/bin/creds --profile x":                                 passes,
 		filepath.Join(out, "run.sh") + " x":                                passes,
 		`"` + filepath.Join(out, "a b", "helper") + `" --name "a b" 'c d'`: passes,

@@ -22,7 +22,8 @@ path, or one that `PATH` has, with plain arguments, and put the rest into that p
 or get the credentials in a step before tfbraid; or run tfbraid in a checkout of the
 base branch and give plan and apply the change with `-head`. A command such as
 `aws-vault exec prod --json` or `/usr/local/bin/creds --profile x` goes on as before,
-unless an argument of it is the name of something in the checkout. In a checkout of the
+also beside a directory `prod`: an argument that is a name alone is refused only where
+a file of that name is in the root module or in the directory that tfbraid runs in. In a checkout of the
 base nothing changes. tfbraid also reads a value of these files as the AWS SDK does now:
 a path between quotes, a comment behind ` #` or ` ;`, and a value that goes on in
 indented lines count as the SDK takes them. See

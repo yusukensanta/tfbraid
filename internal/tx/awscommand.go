@@ -138,7 +138,12 @@ func inCheckout(top, path string) (in, found bool) {
 //
 // A word names something of the checkout if it is there as it is written, as
 // what follows a "=" in it, or as a part of a list that a variable in front of
-// the program is set to. A word without a directory is looked for in the
+// the program is set to. A word that is a name alone, with no separator
+// of paths and no "=", and that is not the program, names something only if
+// that is no directory: a name alone of a directory is what a profile or an
+// environment is called, the tools that run a directory by such a name are
+// in runsOtherCode, and what a program does with its arguments is not
+// followed in any case. A word without a directory is looked for in the
 // directories that the command runs in, and the program in those of PATH as
 // well, with the endings of PATHEXT where paths have drives.
 //
@@ -166,6 +171,10 @@ func commandOutsideOfCheckout(top, command, by string, lead func(name string) []
 	}
 	// The words with blanks are read once more as commands of their own: a
 	// program can take one for a command.
+	separators := "/"
+	if withDrives {
+		separators += `\`
+	}
 	all, program := []string{}, -1
 	for i, word := range list {
 		if program < 0 && !(assignment.MatchString(word) && !withDrives) {
@@ -188,10 +197,18 @@ func commandOutsideOfCheckout(top, command, by string, lead func(name string) []
 			if i == program && part == word && filepath.Base(word) == word && filepath.VolumeName(word) == "" {
 				places = append(places, inPath(word, lead)...)
 			}
+			// A name alone that is not the program is refused for a file, and
+			// not for a directory: profiles and environments are called as
+			// directories are.
+			nameAlone := i != program && part == word && !strings.ContainsAny(word, separators+"=") && word != "." && word != ".." && filepath.VolumeName(word) == ""
 			for _, path := range places {
-				if in, _ := inCheckout(top, path); in {
-					return names(word, path)
+				if in, _ := inCheckout(top, path); !in {
+					continue
 				}
+				if info, err := os.Stat(path); nameAlone && err == nil && info.IsDir() {
+					continue
+				}
+				return names(word, path)
 			}
 		}
 	}

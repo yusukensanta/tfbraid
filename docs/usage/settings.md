@@ -199,9 +199,14 @@ It is refused, with the same finding or error, in these cases:
   looked for in the root module and in the directory that tfbraid runs in, so
   `sh creds.sh` and `go run ./ci/creds` are refused where these are in the checkout. The program
   is looked for in the directories of `PATH` as well, and on Windows with the endings of
-  `PATHEXT`. The finding has the file or the directory as its key. This also refuses an
-  argument that only happens to be the name of a directory there, such as a profile
-  `prod` beside a directory `prod`: tfbraid cannot tell what the program takes it for.
+  `PATHEXT`. The finding has the file or the directory as its key.
+
+  One kind of word is refused for less: an argument that is a name alone, with no `/`
+  and no `=` in it, and that is not the program. It is refused where it is the name of
+  a file there, or of a link to one, and not where it is the name of a directory. So
+  `aws-vault exec prod --json` passes beside a directory `prod`, and is refused beside
+  a file `prod`. Written as a path or behind a `=`, the directory is refused:
+  `tool ./prod`, `tool prod/`, `tool --env=prod`, and `.` and `..`.
 - **tfbraid cannot read it for the files that it runs**:
   - it has a sign that a shell reads in its own way, or that makes a word stand for
     other words: any of `` $ ` ; | & < > * ? [ ] { } # ! ``, a line break, and on Linux

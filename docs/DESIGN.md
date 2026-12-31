@@ -7155,9 +7155,13 @@ while the backend block stays the same. So:
   list of these names is in the code, and is a list: a program that is not on it passes.
   What a program outside of the checkout does is not followed. It can read its working
   directory, which for the engine is the root module, and a bare argument can be a name
-  that only the program understands; an argument that happens to be the name of a
-  directory in the checkout is refused for that reason, which costs a job with a
-  profile `prod` beside a directory `prod` a wrapper. The refusal is the finding
+  that only the program understands. An argument that is a name alone, with no
+  separator of paths and no `=`, and that is not the program, is refused where it names
+  a file and not where it names a directory: a bare name of a directory is what
+  profiles and environments are called (`aws-vault exec prod --json` beside a directory
+  `prod`), the tools that run a directory by a bare name are on the list of names that
+  are refused anyway, and what a program outside of the checkout does with its
+  arguments is not followed in any case. The refusal is the finding
   `SETTINGS_IN_REPOSITORY`, as for the other files of this check, with the file or the
   directory as its key where a word names one; the words of the command are not in the
   log but for the one that is refused, since an argument can be a secret (decided on 31
