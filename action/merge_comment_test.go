@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The command merge in a run on issue_comment, with a stand-in for gh: after
@@ -946,6 +947,75 @@ func TestMergeThatIsStoppedWhileItChecksTheApprovalEndsTheCheck(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A step whose log is closed has nobody who reads what it says: a write to it
+// fails, or ends the process that writes. Stopped there while the check of
+// the approval runs, the job has the outputs of a refusal all the same, since
+// it writes them before it says anything, and it asks for no merge and leaves
+// no file and no call behind.
+func TestMergeThatIsStoppedWithoutALogHasTheOutputs(t *testing.T) {
+	for name, sig := range map[string]syscall.Signal{"TERM": syscall.SIGTERM, "INT": syscall.SIGINT} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newCommentMerge(t, mergeLine("squash"), "squash")
+			// The sleep of the machine: the call that hangs is one.
+			if err := os.Remove(filepath.Join(c.fake, "bin", "sleep")); err != nil {
+				t.Fatal(err)
+			}
+			c.hangsAt(asksList)
+			c.writeAnswers()
+			cmd := c.asTheRunner("merge")
+			log, into, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			cmd.Stdout, cmd.Stderr = into, into
+			err = cmd.Start()
+			into.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for start := time.Now(); c.read("hung-pids") == ""; time.Sleep(50 * time.Millisecond) {
+				if time.Since(start) > 30*time.Second {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					t.Fatal("no call hung")
+				}
+			}
+			// Nobody reads the log from here on.
+			log.Close()
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan error, 1)
+			go func() { ended <- cmd.Wait() }()
+			select {
+			case err = <-ended:
+			case <-time.After(30 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("the job did not end: %v", <-ended)
+			}
+			// By its own code or by the write that failed: it is not a success.
+			if err == nil {
+				t.Error("the step ended as a success")
+			}
+			if output := c.read("output"); output != "merged=false\nrefusal=error\n" {
+				t.Errorf("the job ended with %v, outputs: %q", err, output)
+			}
+			if c.m.requests() != 0 || c.read("request") != "" || c.read("body") != "" {
+				t.Errorf("%d requests to merge, and the comment %q", c.m.requests(), c.read("body"))
+			}
+			c.mustLeaveNothing()
+			for _, hung := range strings.Fields(c.read("hung-pids")) {
+				if n, err := strconv.Atoi(hung); err == nil && syscall.Kill(n, 0) == nil {
+					t.Errorf("a call of the check still runs, as process %d", n)
+					_ = syscall.Kill(n, syscall.SIGKILL)
+				}
+			}
+		})
 	}
 }
 

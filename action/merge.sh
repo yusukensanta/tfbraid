@@ -252,8 +252,11 @@ stopped() {
     wait "$job" 2>/dev/null || true
   done
   [ -z "$found" ] || rm -f "$found" 2>/dev/null || true
-  echo "::error title=tfbraid::$lead (error): this job was told to end while it asked GitHub whether the comment approves the merge, and it asked for no merge. $holds Look at the pull request: if it is to be merged, a person merges it."
+  # The outputs first: where the log of the step is closed, the line for it
+  # cannot be written, and the write can end the script. It is a refusal all
+  # the same, and what the shell says about the log is not shown.
   { printf 'merged=false\nrefusal=error\n' >>"${GITHUB_OUTPUT:-/nonexistent/output}"; } 2>/dev/null || true
+  { echo "::error title=tfbraid::$lead (error): this job was told to end while it asked GitHub whether the comment approves the merge, and it asked for no merge. $holds Look at the pull request: if it is to be merged, a person merges it."; } 2>/dev/null || true
   exit "$1"
 }
 
