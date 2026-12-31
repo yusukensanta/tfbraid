@@ -470,7 +470,48 @@ that changes the configuration is not built: 13.9.
 | Observation | HTTPS proxy (optional) | Provider-agnostic; checked with the AWS provider |
 | CI integration | GitHub Actions first | Matches the first users |
 | Testing | `terraform_data` for protocol tests, moto for AWS | Protocol tests need no network or credentials |
-| Tracing | OpenTelemetry, one trace per transaction (not built) | Off by default; no phone-home |
+| Tracing | OpenTelemetry, one trace per transaction (built; below) | Off by default; no phone-home |
+
+**Tracing** (`internal/trace`).
+
+- *Switched on by the environment of the job alone*, with
+  `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. There
+  is no field in `.tfbraid/config.yaml`: a file of the repository must not name a
+  server that a job with credentials sends to. Without an endpoint, or with
+  `OTEL_SDK_DISABLED=true` or an `OTEL_TRACES_EXPORTER` without `otlp`, no SDK
+  is set up and nothing is sent. So it is with a value that is no http or https
+  URL, for which the SDK would send to `localhost`, and with the protocol gRPC:
+  the export is OTLP over HTTP only, to keep the binary small.
+- *One trace across processes, with nothing new stored.* The trace ID is the
+  first 16 bytes of a SHA-256 of the transaction ID, and the span ID of a parent
+  that nobody sends is the next 8. Each command (`plan`, `apply`, `land`,
+  `rollback`, `recover`, `reconcile`) makes its spans as children of it. A
+  backend shows the commands side by side under a parent that it never got, and
+  some say that the root span is missing.
+- *A plan has no transaction that another command knows* (it reserves nothing,
+  and its ID is new in every run), so its trace is derived from the plan digest
+  in the same way, and an apply that is given a digest links its command span to
+  it. So the trace of a transaction has a `plan` span, the one that the apply
+  itself makes, and links to the `tfbraid plan` that was approved. Every run
+  that ends with its transaction still `PLANNED`, such as an apply that is
+  refused for its digest, goes by the plan digest too.
+- *Spans.* `tfbraid <command>`, and below it `plan`, `reserve` (with the time in
+  the queue), `apply`, with a `resource` for each resource from the events of
+  the engine, and `commit`. Landing, recover, and the runs of reconcile have
+  what of these they do, and `tfbraid land` is the span of the landing.
+  Attributes are the transaction ID, the command, the engine and its version,
+  numbers of writes and findings, the result and the exit code, and of a resource
+  its address, type, and action. No attribute value or ID of a resource, no name
+  of a credential, and no text that an engine printed (13.10).
+- *The export is bounded and never a result.* The spans are kept in memory and
+  sent once, after the report, within 5 seconds, without a retry. A failure is
+  one line of the log in the words of tfbraid: neither the error of the SDK,
+  which can have the address and the answer of the server, nor anything that the
+  SDK logs by itself is written. It is never an error of the command and changes
+  no exit code and no report. A process that is killed sends nothing.
+- *The engine* gets the `OTEL_*` variables of the job as before, as every other
+  variable; an engine that is run apart (13.10) gets none of them, since the
+  headers can hold a token.
 
 ## 10. Prior Art: Stategraph
 
@@ -8515,6 +8556,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/report` | JSON report, PR comment | — |
 | `internal/errtext` | errors with one text for the log and one for a report (13.10); pure; every package can use it, also those of which this table says "nothing" | nothing |
 | `internal/logline` | the lines of the log on standard error: one line for a message, a mark before what is passed on, escapes for what a name could break a line with (13.10); pure | nothing |
+| `internal/trace` | the spans of a command and their export, where the environment asks for it (9, "Tracing") | report |
 | `internal/metrics` | the rates of 13.9 from the log, as JSON and for Prometheus; pure | coord, registry |
 | `internal/txrecord` | everything that a coordinator has about one transaction, as JSON and as text, for `tfbraid show` (13.11); reads only | coord, registry, footprint, logline |
 | `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); the import ID of a type (13.4); pure | footprint |

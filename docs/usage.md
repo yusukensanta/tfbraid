@@ -274,7 +274,7 @@ each other's way: see [Measuring](usage/measuring.md#measuring).
 | [Rules to keep](usage/rules-to-keep.md) | what every job and every person has to keep to |
 | [GitHub Actions](usage/github-actions.md) | the action and its inputs, whom a workflow can trust, and the workflows to copy: plan, comment and apply, merge, approve with a comment, apply by hand, land, reconcile, recover by hand, roll back by hand |
 | [Running the engine apart](usage/isolation.md) | `-isolate`: what it keeps from the code of a pull request, what it needs, and other credentials for the engine |
-| [Measuring, and finding out what happened](usage/measuring.md) | the rates of `tfbraid export`; the log, the report, the comment, and the records of the coordinator |
+| [Measuring, and finding out what happened](usage/measuring.md) | the rates of `tfbraid export`; the log, the report, the comment, and the records of the coordinator; OpenTelemetry traces |
 | [Rolling back, reconcile, and strict mode](usage/rollback-and-reconcile.md) | `tfbraid rollback`, `tfbraid reconcile` and its `-apply`, `tfbraid mode` |
 | [Upgrading](usage/upgrading.md) | what to do before an upgrade, version by version |
 | [When something goes wrong](usage/troubleshooting.md) | every exit code and finding with what to do, the next actions, and the cases one by one: a base branch that is behind, a failed apply, a job that died, a backend that refuses the state |

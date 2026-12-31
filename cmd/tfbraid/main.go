@@ -13,6 +13,8 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/isolate"
+	"github.com/yusukensanta/tfbraid/internal/logline"
+	"github.com/yusukensanta/tfbraid/internal/trace"
 	"github.com/yusukensanta/tfbraid/internal/tx"
 )
 
@@ -66,10 +68,21 @@ func main() {
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int) {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return exitError
+	}
+	// One trace for each command of a transaction, if the environment of the
+	// job asks for one (package trace). It is sent after the report, and
+	// changes nothing about how the command ends.
+	switch args[0] {
+	case "plan", "apply", "land", "rollback", "recover", "reconcile":
+		traced := trace.New(ctx, args[0], buildVersion(), func(format string, a ...any) {
+			logline.Printf(stderr, "tfbraid "+args[0]+": ", format, a...)
+		})
+		ctx = trace.With(ctx, traced)
+		defer func() { traced.Finish(code) }()
 	}
 	switch args[0] {
 	case "plan":

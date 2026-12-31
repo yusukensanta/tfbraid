@@ -1,6 +1,6 @@
 # Measuring, and finding out what happened
 
-Part of [Using tfbraid](../usage.md). The rates that `tfbraid export` prints, and where the evidence of a change is.
+Part of [Using tfbraid](../usage.md). The rates that `tfbraid export` prints, where the evidence of a change is, and traces that show where its time went.
 
 ## Measuring
 
@@ -469,3 +469,58 @@ are deleted when the command ends, unless you named a place to keep a state.
 The source of a module in the log of an apply is printed without its user
 and without its query but for `ref`, and the journal has only a digest of
 it.
+
+## Tracing
+
+`plan`, `apply`, `land`, `rollback`, `recover`, and `reconcile` can send an
+OpenTelemetry trace. It is off until the environment of the job names an
+endpoint with one of the standard variables, and nothing in the repository can
+name one:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com:4318
+export OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20$TOKEN"   # if the collector wants one
+tfbraid apply -base origin/main -head "$COMMIT" -digest "$DIGEST"
+```
+
+tfbraid sends OTLP over HTTP, not gRPC, so the port of a collector is mostly
+4318. Also read are the variables of the same name with `_TRACES_` in them,
+`OTEL_EXPORTER_OTLP_CERTIFICATE`, `..._CLIENT_CERTIFICATE`, `..._CLIENT_KEY`,
+`..._INSECURE`, `..._COMPRESSION`, `OTEL_SERVICE_NAME`,
+`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`, and `HTTPS_PROXY` and
+`NO_PROXY`. `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` switch it
+off.
+
+**One trace for a transaction.** The apply, the landing, and a recover of one
+transaction are in one trace, though they run in different jobs. Its ID is a
+hash of the transaction ID. Each command is a span of it (`tfbraid apply`,
+`tfbraid land`), and they are children of a span that nobody sends: a backend
+shows them side by side, and may say that the root span is missing.
+
+A `tfbraid plan` is not of a transaction yet: the ID in its report is never
+registered. Its trace goes by the plan digest, and the apply that is given this
+digest has a link to it. A rollback is a transaction of its own, with a link to
+the trace of the one that it undoes.
+
+| Span | What it covers |
+|---|---|
+| `tfbraid <command>` | the command: result, exit code, numbers of writes and findings, engine |
+| `plan` | the plan, which an apply and a rollback make again |
+| `reserve` | the reservation, with the time in the queue |
+| `apply` | the engine applying the plan |
+| `resource` | one resource of it: address, type, action |
+| `commit` | writing the state to the backend |
+
+A span holds no attribute value and no ID of a resource, no credential, and no
+text that the engine printed. It does hold resource addresses, with their
+instance keys, as a report does.
+
+**When the endpoint does not answer.** The spans are sent once, after the
+report, within 5 seconds, and nothing is tried again. A failure is one line of
+the log; the exit code and the report are as without tracing. A process that is
+killed sends nothing.
+
+A token of the collector in `OTEL_EXPORTER_OTLP_HEADERS` is a variable of the
+job like any other: the engine and the code of the change can read it. With
+[`plan -isolate`](isolation.md#running-the-engine-apart) they get no `OTEL_`
+variable.

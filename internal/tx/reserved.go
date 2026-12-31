@@ -12,6 +12,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
+	"github.com/yusukensanta/tfbraid/internal/trace"
 )
 
 // reservedApply is what an apply and a rollback do alike once the footprint is
@@ -125,15 +126,21 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 			opt.logf("%d resources can get another provider configuration: the state takes the name of it from the engine", n)
 		}
 		applied := a.m.during(&a.m.a.Applying)
+		spans := trace.Start(ctx, "apply").Resources()
 		applyErr = p.engineApply(ctx, opt.logf, func(e engine.ApplyEvent) {
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
 			}
 			seen[e.Address] = seen[e.Address].with(e.Type)
 			created.note(e)
+			spans.Event(e.Type, e.Address, typeOf(e.Address), e.Action)
 			log.record(context.WithoutCancel(ctx), e)
 			crash("apply:" + e.Type + ":" + e.Action)
 		})
+		if applyErr != nil {
+			spans.Fail()
+		}
+		spans.End()
 		applied()
 	}
 	log.complete(context.WithoutCancel(ctx), applyErr)
@@ -163,7 +170,11 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 	commitErr := readErr
 	if readErr == nil {
 		if open, written, commitErr = p.toCommit(created, ours, private, applyErr, opt.logf); commitErr == nil && len(written) > 0 {
-			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
+			span := trace.Start(ctx, "commit")
+			if commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written); commitErr != nil {
+				span.Fail()
+			}
+			span.End()
 		}
 	}
 	crash("apply:pushed")
@@ -242,6 +253,7 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 // registry with the reservation as it was granted.
 func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, m *measured, p *prepared, last bool, id func() string,
 	reserve func(registry.Registry) (registry.Registry, registry.Decision, error), refuse func() bool) (reserved registry.Registry, ended, again bool, err error) {
+	defer trace.Start(ctx, "reserve").End() // with the time in the queue
 	deadline := opt.now().Add(opt.Wait)
 	var decision registry.Decision
 	for {

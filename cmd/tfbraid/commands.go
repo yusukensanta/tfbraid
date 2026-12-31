@@ -33,6 +33,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/trace"
 	"github.com/yusukensanta/tfbraid/internal/tx"
 )
 
@@ -519,6 +520,8 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 			rep.Error = public.Error()
 		}
 	}
+	// Sent when the command has ended (run). Nothing of it is in the report.
+	trace.From(ctx).Report(rep)
 	// The JSON is made before anything is shown: a report that cannot be
 	// written as JSON is answered as any internal error is, with an error
 	// report and exit code 1, and the comment then says the same. Nothing on
@@ -939,6 +942,7 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 		if rep, refused := opt.RefuseHead(ctx); refused {
 			return rep, nil
 		}
+		trace.From(ctx).Approved(opt.Digest)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return c.refused(err)
 		}
@@ -1186,6 +1190,7 @@ in the repository.`, stdout, stderr)
 		if opt.Actor, err = parseActor(*actor); err != nil {
 			return report.Report{}, err
 		}
+		trace.From(ctx).Approved(opt.Digest)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return c.refused(err)
 		}
@@ -1268,6 +1273,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		if opt.Actor, err = parseActor(*actor); err != nil {
 			return report.Report{}, err
 		}
+		trace.From(ctx).Approved(opt.Digest)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return c.refused(err)
 		}

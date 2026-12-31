@@ -32,6 +32,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/trace"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
@@ -402,6 +403,7 @@ func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused b
 func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepared, error) {
 	p := &prepared{rep: report.New(command, opt.now())}
 	rep, logf := &p.rep, opt.logf
+	defer trace.Start(ctx, "plan").End()
 	var apart *isolate.Settings
 	if opt.Isolate != nil {
 		var err error
