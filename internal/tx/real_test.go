@@ -533,6 +533,10 @@ func TestPlanRollbackClassFromThePolicy(t *testing.T) {
 	if md := rep.Markdown(); !strings.Contains(md, "| delete | `terraform_data.queue` |  | this change | irreversible |") {
 		t.Errorf("comment: %s", md)
 	}
+	// The repository has a rule for the type, so no type is without one.
+	if len(rep.TypesWithoutRule) != 0 || strings.Contains(rep.Markdown(), "No rule of the policy") {
+		t.Errorf("types without a rule: %q\n%s", rep.TypesWithoutRule, rep.Markdown())
+	}
 
 	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
 	if err != nil {

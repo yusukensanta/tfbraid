@@ -45,7 +45,15 @@
       "key": "real:opaque",
       "mode": "w",
       "reason": "terraform_data.migration has a provisioner"
+    },
+    {
+      "key": "real:terraform/terraform_data/*",
+      "mode": "c",
+      "reason": "the policy has no rule for the type terraform_data"
     }
+  ],
+  "types_without_rule": [
+    "terraform_data"
   ],
   "findings": [
     {

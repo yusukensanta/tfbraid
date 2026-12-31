@@ -415,7 +415,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 		if repair, err = opt.applyBase(ctx, rep.BaseSHA, ask, away); repair.Transaction != nil {
 			rep.Transaction = repair.Transaction
 		}
-		rep.Writes, rep.Footprint = repair.Writes, repair.Footprint
+		rep.Writes, rep.Footprint, rep.TypesWithoutRule = repair.Writes, repair.Footprint, repair.TypesWithoutRule
 		if err != nil {
 			rep.Findings = repair.Findings
 			return rep, err

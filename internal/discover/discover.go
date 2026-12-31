@@ -164,6 +164,11 @@ type Result struct {
 	// disagree, by resource type and attribute. Each is a reason why the
 	// change holds the whole state (13.5).
 	Unfit []Unfit
+	// WithoutRule are the resource types of the writes for which the policy
+	// has no rule (13.4), sorted, each once. Of such an object tfbraid knows
+	// the object itself and nothing that it touches. Empty for a change that
+	// holds the whole state: that one runs beside no other.
+	WithoutRule []string
 }
 
 // Unfit is an attribute that the rule of a resource type names and that the
@@ -572,6 +577,15 @@ func Footprint(in Input) (Result, error) {
 	}
 	if whole == "" {
 		whole, res.Unfit = realKeys(in, &w, res.Writes, claims)
+	}
+	if whole == "" {
+		for _, write := range res.Writes {
+			if kind, without := in.Policy.WithoutRule(write.Type); without {
+				res.WithoutRule = append(res.WithoutRule, kind)
+			}
+		}
+		slices.Sort(res.WithoutRule)
+		res.WithoutRule = slices.Compact(res.WithoutRule)
 	}
 	if whole != "" {
 		// The whole state covers every conflict. The addresses are kept beside

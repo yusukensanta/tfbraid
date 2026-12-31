@@ -53,6 +53,13 @@
       "description": "What the change writes and what its plan depended on, with the modes that the change needs. In strict mode (mode.effective) a key with mode c is reserved as w, unless the transaction held it as c before. Two changes can run together if no key of one conflicts with a key of the other.",
       "items": { "$ref": "#/$defs/key" }
     },
+    "types_without_rule": {
+      "type": "array",
+      "items": { "type": "string" },
+      "uniqueItems": true,
+      "minItems": 1,
+      "description": "From plan, apply, rollback, and reconcile with -apply: the resource types of the writes for which the policy has no rule, neither a built-in one nor one of .tfbraid/policy.yaml of the base branch. Sorted, each once, all of them; the comment shows the first 20. A type whose rule says same_as is listed as the type that it names, if that one has no rule: it is the type that a rule has to be written for. Of an object of such a type tfbraid knows the object itself, by id and arn, and nothing that it touches: no parent, no name that is unique, no other type for the same object. So a conflict with another change on a real object can go unfound before the apply: two creates of one object, or a change of an object beside a change of what it belongs to. Reconciliation is then what finds the result. Each type is also in the footprint, as the key real:<scope>/<type>/* in mode c. It is no finding: the result and the exit code do not depend on it, and nothing has to be done. A rule for the type ends it, also one that has only the type, which says that its objects touch nothing else. Absent if every type that is written has a rule, if nothing is written, and for a change that holds the whole state (the key *), which runs beside no other. Data sources are not listed: a read claims no real object, with a rule or without. Absent in reports of versions before 0.7.0."
+    },
     "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
     "reconciliation": {
       "type": "object",

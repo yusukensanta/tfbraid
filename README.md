@@ -153,6 +153,14 @@ one security group, are a conflict too. tfbraid finds it before either
 applies, by [rules for AWS types](docs/policy-aws.md). Rules for other clouds
 are not built yet.
 
+Where a change writes resources of a type that has no rule, the plan says so
+and names the types, in its comment and in the JSON report
+(`types_without_rule`). Of such an object tfbraid knows the object itself and
+not what it belongs to, so a conflict of that kind can go unfound before the
+apply, and `reconcile` is what finds the result. Nothing is blocked for it.
+[Rules for resource types](docs/usage/resource-types.md) says how to write a
+rule.
+
 tfbraid is young. Try it first on a state that you can afford to repair.
 
 ## Read more

@@ -133,6 +133,19 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 	return k.claims, ""
 }
 
+// WithoutRule reports whether the policy has no rule for the objects of a
+// resource type, and returns the type that a rule would have to name: the
+// type itself, or the one that its rule says it is the same as (DESIGN.md
+// 13.4). It is false for a type without a single name, whose every change
+// holds the whole state.
+func (p *Policy) WithoutRule(typ string) (kind string, without bool) {
+	kind, single := p.Kind(typ)
+	if _, listed := p.Rule(kind); listed || !single {
+		return "", false
+	}
+	return kind, true
+}
+
 // TypeKey returns the claims that every write of a type without a rule makes on
 // the type as a whole (DESIGN.md 13.4): nobody has said which other objects
 // such a write touches. It is a shared change, in every mode, so that a
@@ -141,9 +154,9 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 // says that a type is the same as one without a rule, the write is one of
 // that type.
 func (p *Policy) TypeKey(c Change) []footprint.Claim {
-	kind, single := p.Kind(c.Type)
-	if _, listed := p.Rule(kind); listed || !single {
-		return nil // without a single name, the change holds the whole state
+	kind, without := p.WithoutRule(c.Type)
+	if !without {
+		return nil
 	}
 	var claims []footprint.Claim
 	for _, at := range p.namespaces(Scope(c.Provider), kind) {

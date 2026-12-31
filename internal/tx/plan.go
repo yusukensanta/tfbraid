@@ -890,6 +890,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	for _, c := range found.Claims {
 		rep.Footprint = append(rep.Footprint, report.Key{Key: p.shown.Key(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
+	// No finding: it is true of the change whatever becomes of it, it asks
+	// for nothing, and the answer of the command does not depend on it.
+	rep.TypesWithoutRule = found.WithoutRule
 	rep.Findings = append(rep.Findings, unfitRules(found.Unfit)...)
 	if command == "plan" && len(found.Opaque) > 0 {
 		// For whoever approves this plan. The report of an apply that was
