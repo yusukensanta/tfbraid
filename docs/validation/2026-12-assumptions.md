@@ -1884,6 +1884,66 @@ on the page and against its copy in `action/testdata/examples`. The branches
 `trial-comment-c2`, the two environments, and the open pull requests 275 and 279 are not
 in the repository, and the maintainer removes them.
 
+## The checks before v0.6.0
+
+31 December 2026, on `main` at commit 21cf550, and for the code on the difference between
+commit 6b1620b and that commit. A round before it read commit 6b1620b: it found 16 places where documents contradicted
+each other or the code, of which five were corrected before the release, in pull request
+268, and no vulnerability above low. This round had three readers, each alone: one for the
+code, one for the design, and one for vulnerabilities. What the merge after a comment does
+on GitHub is in the section above.
+
+**Verification: run TODO-ORCHESTRATOR.** `verify.yml` with all engines, on the commit that
+is tagged, is still to come when this is written. TODO-ORCHESTRATOR: put the ID of that
+run and its commit here, and take this sentence and the mark out. No release is tagged
+without it.
+
+**The code.** Nothing to correct before the tag.
+
+- The merge after a comment was stopped 400 times, at moments chosen at random. After a
+  stop that the script handled, nothing was merged, and no file and no process was left.
+- 34 conditions were changed or taken out, one at a time. The tests failed for 30. Three
+  that survived are held by tests now: every step of the action has to have the inputs
+  that the table of the inputs gives to its command, and an approver that no login can be
+  is not taken.
+- A merge that was stopped while the log of its step was closed wrote no outputs. It
+  writes the outputs first now.
+- Not run: the scripts on bash 3.2, other than by the job of CI on macOS. The tests of
+  `internal/tx` took 1666 seconds beside other suites on the same machine.
+
+**Design against code.** The reader found no place where the code of the merge after a
+comment differs from docs/DESIGN.md, ADR 0010 and 0011, `action.yml`, and the page on
+GitHub Actions. Six corrections of documents came from it:
+
+- In the notes of the release: the order of its points, two links, an input that "was
+  ignored", and the correction for a runner without `sha256sum`, which was not named.
+- The page on upgrading.
+- DESIGN 3.7, on `MERGED_NOT_APPLIED`.
+- The descriptions in `action.yml`.
+
+Two questions went to the owner, and both are left for v0.7.0: a wrong input of
+`command: merge` ends the step without a word for the refusal
+([#256](https://github.com/yusukensanta/tfbraid/issues/256)); and `command: merge` takes a
+run on `workflow_dispatch`, where `command: approval` refuses one (with
+[#271](https://github.com/yusukensanta/tfbraid/issues/271)).
+
+**Vulnerabilities.** None that is critical, high, or medium.
+
+- Low, and in code that no release had: where the pull request is merged already, the
+  merge after a comment asks nothing about the comment. The page and the notes say so, and
+  [#278](https://github.com/yusukensanta/tfbraid/issues/278) is to change it.
+- 30 comments were made to get past the reading of the line. Only the exact line passes.
+- No `run:` of the new example has `${{ }}` in it.
+- On 21cf550 the job `vulnerabilities` of CI, which runs govulncheck, succeeded (run
+  52876306958), and so did the workflow `codeql` (run 52876306975). Dependabot has no open
+  alert.
+- Not readable from where the check ran: the alerts of code scanning and of secret
+  scanning, and the settings of the environments. govulncheck could not reach its database
+  from there, so its answer is that of the job of CI alone.
+
+**Not looked at:** what the lines above leave out; all that "The merge after a comment on
+GitHub" names as not shown; and a real cloud.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
