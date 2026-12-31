@@ -147,7 +147,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    what it wrote into the shared state, with what its plan read again of data
    sources. `-wait` queues instead of giving up, for a time such as `15m`, `2h`,
    or `1d`; `rollback` takes it too, and
-   `reconcile -apply` does not, because its schedule runs it again. An apply that is still
+   `reconcile -apply` does not, because its schedule runs it again. Where a transaction
+   in the way is QUARANTINED, nothing is waited for: the answer comes at once, with
+   `recover` as the next action. An apply that is still
    blocked when its wait is over ends with 3 and the result `blocked`; its
    report gives the transaction the status `ABORTED`, because it reserved
    nothing and nothing waits any more, or `PARTIAL` if it was the retry of a
