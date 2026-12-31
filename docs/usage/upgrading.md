@@ -20,8 +20,10 @@ clone, the step now leaves the outputs `result` (`error`) and `exit-code`, and f
 every command but `export` a report and a comment file. A step with
 `command: apply` and `digest` whose `head` is missing or is not the whole ID of a
 commit is now answered by `tfbraid`: `blocked` with `PLAN_CHANGED` and exit code 3,
-where it ended with exit code 1. With `fail-on-blocked` set to `false` such a step
-succeeds, and nothing is planned or applied. See
+where it ended with exit code 1. The step still fails, whatever `fail-on-blocked`
+says, and nothing is planned or applied. In a job with `github-token` and a pull
+request, that refusal now also replaces the comment of the apply on the pull
+request with its own text, where the step wrote nothing there before. See
 [the GitHub Action](github-actions.md).
 
 Upgrading from v0.6.0 or older, if a file with settings of AWS that a job uses has a
@@ -82,7 +84,9 @@ log names the file, or what the name can be, as before; the words around it are 
 the same. A job that tells a failure by exit code 1 has to take 3 for
 one as well. A step of the action with `command: plan` does not fail for a result
 `blocked` unless `fail-on-blocked` is `true`, so it no longer fails here: it has no
-digest, and nothing can be approved or applied from it. The steps with `apply`,
+digest, and nothing can be approved or applied from it. That held up to v0.7.0:
+from the next version such a plan step fails again (see "Upgrading from v0.7.0 or
+older" above). The steps with `apply`,
 `rollback`, and `reconcile` fail as before. `status`, `show`, `export`, `mode`, `land`,
 and `recover` end with the error and exit code 1 as they did. The schema of the report
 has the two codes, and the report keeps `schema_version` 1: a program that refuses a

@@ -7433,7 +7433,9 @@ It is a finding and no error of usage, so that an agent gets a code and a
 next action, `reapprove`: take commit and digest from the plan that was
 approved. The GitHub Action has no check of its own for this: with `digest` it
 passes its input `head` on as it is, also where that is empty, and never puts
-the head of the event or what is checked out in its place. `-keep-state directory` names where the state of the transaction is
+the head of the event or what is checked out in its place. Every `tfbraid` that
+answers `check-directory`, which the script asks first, has this refusal, so no
+binary that the step can run lacks it. `-keep-state directory` names where the state of the transaction is
 kept if the backend refuses it (13.7); without it and without `keep_state` in
 the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. It records the commit that is
@@ -8053,8 +8055,8 @@ Action has the input `inputs`, one path on each line, which it passes on as
 `-input` options to `plan` and `apply`.
 
 **The GitHub Action and an approval.** For `apply` with `digest`, the action
-requires the input `head` as the full ID of a commit and passes it on; it
-puts nothing in its place, neither what is checked out nor the head of the
+passes the input `head` on as it is, and `tfbraid` takes only the full ID of a
+commit (13.2); the action puts nothing in its place, neither what is checked out nor the head of the
 pull request as the event has it, which are the commit of now. `plan` gives
 the commit that it planned as the output `commit`, beside `digest`. The
 action has no token unless the input `github-token` gives it one: `plan`,
@@ -8203,6 +8205,14 @@ has `SETTINGS_IN_REPOSITORY` or `BASE_NOT_CLEAR`, whatever `fail-on-blocked`
 says, because nothing was planned and a green step would say otherwise to whoever
 reads only the checks (decided on 31 December 2026). The outputs, the report, and
 the comment stay as tfbraid gave them.
+
+The criterion for a step that fails whatever `fail-on-blocked` says is a mistake
+of the job or of its settings that no waiting mends: the two findings of a plan,
+and the head of an apply with a digest that tfbraid does not take, which the
+report shows as `PLAN_CHANGED` with no `head_sha` and no transaction. A state
+that passes stays with the input: `STALE_BASE`, a conflict, an approval that is
+awaited. `MERGE_CONFLICT` stays with it too: it is of the change and the base,
+which a rebase mends, and not of the job or its settings.
 
 **The GitHub Action and recover.** `command: recover` runs `tfbraid recover <tx>`
 for the transaction that the input `tx` names (issue 221, decided on 27 December

@@ -43,11 +43,15 @@ refused() {
       ;;
   esac
   local text
-  printf -v text '<!-- tfbraid -->\n### %s: error\n\n```text\n%s\n```\n\nThe action refused, and the step ended before the command ran. The log of the step has the rest.' "$heading" "$1"
+  # Of shared.sh, which an action that is not complete lacks.
+  text=$(refusal_markdown "$heading" "$1") || text="" code=1
   if [ -n "$report" ]; then
-    if ! jq -n --arg command "$cmd" --arg error "$1" \
+    if [ -z "$text" ] || ! jq -n --arg command "$cmd" --arg error "$1" \
       '{schema_version: "1", command: $command, result: "error", generated_at: (now | todate), error: $error}' >"$report" ||
       ! printf '%s\n' "$text" >"$markdown"; then
+      # Nothing half written stays, and nothing of an earlier step: a later
+      # step could take either for this one's.
+      rm -f -- "$report" "$markdown"
       report="" markdown="" code=1
     fi
   fi
@@ -429,7 +433,8 @@ case $cmd in
       # are the commit of now, which can be another one than was approved.
       # What head has goes to tfbraid as it is. It refuses all but the whole
       # ID of a commit, with PLAN_CHANGED, before it reads anything of a
-      # commit or runs anything.
+      # commit or runs anything. Every tfbraid that answers check-directory,
+      # which this script asked above, refuses that: none is older.
       head=${INPUT_HEAD:-}
     else
       head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
@@ -815,18 +820,22 @@ fi
 if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ] || [ "$waits_for_approval" = true ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
-# A plan that was refused for settings of the repository, or for a base name
-# that can stand for more than one commit, was not made. A green step would
-# read as a plan that another transaction is in the way of, so the input does
-# not count here (DESIGN.md 13.11). Only the two words of this script are
-# printed.
-not_made=""
-if [ "$cmd" = plan ] && [ "$code" = 3 ]; then
-  not_made=$(jq -r '[.findings[]? | .code | select(. == "SETTINGS_IN_REPOSITORY" or . == "BASE_NOT_CLEAR")] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || not_made=""
+# Some blocked results are a mistake of the job or of its settings, which no
+# waiting mends, and the step fails for them whatever the input says
+# (DESIGN.md 13.11). A plan that was refused for settings of the repository, or
+# for a base name that can stand for more than one commit, was not made. An
+# apply with a digest whose head tfbraid does not take has neither a commit nor
+# a transaction in its report, which every PLAN_CHANGED after planning has.
+mistake=""
+if [ "$code" = 3 ] && [ "$cmd" = plan ]; then
+  codes=$(jq -rs '[.[] | .findings[]? | .code | select(. == "SETTINGS_IN_REPOSITORY" or . == "BASE_NOT_CLEAR")] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
+  [ -z "$codes" ] || mistake="nothing was planned, blocked by $codes"
+elif [ "$code" = 3 ] && [ "$cmd" = apply ]; then
+  unnamed=$(jq -r '.transaction == null and (.head_sha // "") == "" and any(.findings[]?; .code == "PLAN_CHANGED")' <<<"$report_json" 2>/dev/null) || unnamed=""
+  [ "$unnamed" != true ] || mistake="head is not the whole ID of the approved commit, so nothing was planned or applied (PLAN_CHANGED)"
 fi
-if [ -n "$not_made" ]; then
-  matches "$not_made" '^[A-Z_]+(, [A-Z_]+)*$' || not_made="a finding"
-  echo "::error title=tfbraid::nothing was planned, blocked by $not_made: the step fails whatever fail-on-blocked says. See the report, and docs/usage/troubleshooting.md"
+if [ -n "$mistake" ]; then
+  echo "::error title=tfbraid::$mistake: the step fails whatever fail-on-blocked says. See the report, and docs/usage/troubleshooting.md"
 elif [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
   if [ -n "$land_tx" ]; then
     echo "tfbraid: blocked: the base branch does not have the commit of the transaction, the clone of this job cannot tell whether it has, or its apply is not finished; see the report"

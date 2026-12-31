@@ -235,14 +235,26 @@ rm -f "$checked"
 # The first paragraph, which is this script's own. It has no square bracket,
 # which text further down could make a link of, and the rule below it is
 # written here, so nothing of the file belongs to it.
+# A refusal of run.sh, by the Markdown that it writes for one: the command of
+# tfbraid did not run. It is the word of the file, as all below the line is, so
+# the paragraph says who says it, and claims nothing for the rest.
+refused=false
+if [ -z "$reported" ] && [ "$result" = error ] &&
+  [ "$comment_text" = "$(refusal_markdown "tfbraid $about" "$(jq -r '.error // ""' <<<"$report_json")")" ]; then
+  refused=true
+fi
+ran="a job that ran the code of that commit, and is only as true as that code lets it be"
 if [ -n "$reported" ]; then
   banner="**tfbraid $about for commit \`$head\`.**"
+elif [ "$refused" = true ]; then
+  banner="**tfbraid $about, run for commit \`$head\`.** The report below says that the action refused before it ran the command, so it names no commit."
+  ran="a job for that commit, and is only as true as what ran in that job lets it be"
 else
   banner="**tfbraid $about, run for commit \`$head\`.** The report below names no commit: tfbraid ended before it had one."
 fi
-banner="$banner The workflow wrote this paragraph and took the commit from its own event or input. Everything below the line comes from a job that ran the code of that commit, and is only as true as that code lets it be."
+banner="$banner The workflow wrote this paragraph and took the commit from its own event or input. Everything below the line comes from $ran."
 # After an apply or a landing there is nothing left to approve.
-if [ "$about" = plan ]; then
+if [ "$about" = plan ] && [ "$refused" = false ]; then
   banner="$banner Before you approve, read the commit itself, above all anything that runs when planning: an \`external\` data source, a provider, a module."
 fi
 # The digest is the one that the apply of this run is given. A digest further

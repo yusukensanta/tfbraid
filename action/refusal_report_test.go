@@ -330,53 +330,193 @@ func TestARefusalThatCannotBeWrittenFailsTheStep(t *testing.T) {
 }
 
 // A job that posts the comment of a plan or an apply gets a refusal as it
-// gets a report of tfbraid, and nothing is approved or merged by it.
+// gets a report of tfbraid, nothing is approved or merged by it, and the
+// paragraph of the workflow does not say that tfbraid ran.
 func TestCommentTakesTheReportOfARefusal(t *testing.T) {
-	for _, command := range []string{"plan", "apply", "land"} {
-		a := newAction(t, command)
+	for _, tt := range []struct{ command, environment, byComment string }{
+		{"plan", "", "false"}, {"plan", "prod", "false"}, {"plan", "", "true"}, {"apply", "", "false"}, {"land", "", "false"},
+	} {
+		a := newAction(t, tt.command)
 		a.env["GITHUB_EVENT_NAME"] = "pull_request_target"
 		if out, code := a.run(); code != 1 {
 			t.Fatalf("exit %d\n%s", code, out)
 		}
 		left := outputsOf(a)
-		c := newAction(t, command)
-		c.script = "comment.sh"
-		c.env["INPUT_ABOUT"], c.env["INPUT_HEAD"], c.env["INPUT_ENVIRONMENT"] = command, approvedCommit, ""
-		c.env["INPUT_REPORT_FILE"], c.env["INPUT_COMMENT_FILE"] = left["report"], left["comment-file"]
-		out, code := c.run()
-		outputs := outputsOf(c)
+		outputs, body, out, code := commented(t, tt.command, left["report"], left["comment-file"], tt.environment, tt.byComment)
 		if code != 0 || outputs["result"] != "error" || outputs["approvable"] != "false" || outputs["committed"] != "false" ||
-			outputs["digest"] != "" || !strings.Contains(c.read("body"), "pull_request_target") {
-			t.Errorf("%s: exit %d, outputs %q\n%s", command, code, outputs, out)
+			outputs["digest"] != "" || !strings.Contains(body, "pull_request_target") {
+			t.Errorf("%v: exit %d, outputs %q\n%s", tt, code, outputs, out)
+		}
+		banner, _, _ := strings.Cut(body, "\n---\n")
+		if !strings.Contains(banner, "the action refused before it ran the command") || strings.Contains(banner, "tfbraid ended") ||
+			strings.Contains(banner, "ran the code") || strings.Contains(banner, "approve the") || strings.Contains(banner, "tfbraid apply ") {
+			t.Errorf("%v: the paragraph of the workflow:\n%s", tt, banner)
+		}
+	}
+
+	// A command that failed is not taken for one that did not run, also with
+	// the same report: the words are of the Markdown of the script alone.
+	dir := t.TempDir()
+	doc, md := filepath.Join(dir, "report.json"), filepath.Join(dir, "comment.md")
+	write(t, doc, `{"schema_version": "1", "command": "plan", "result": "error", "error": "no"}`)
+	write(t, md, "<!-- tfbraid -->\n### tfbraid plan: error\n\n```\nno\n```\n")
+	_, body, out, code := commented(t, "plan", doc, md, "", "false")
+	if code != 0 || !strings.Contains(body, "tfbraid ended before it had one") || !strings.Contains(body, "ran the code of that commit") {
+		t.Errorf("exit %d\n%s\n%s", code, body, out)
+	}
+}
+
+// commented runs command comment on the two files.
+func commented(t *testing.T, about, doc, md, environment, byComment string) (outputs map[string]string, body, out string, code int) {
+	t.Helper()
+	c := newAction(t, about)
+	c.script = "comment.sh"
+	c.env["INPUT_ABOUT"], c.env["INPUT_HEAD"] = about, approvedCommit
+	c.env["INPUT_ENVIRONMENT"], c.env["INPUT_APPROVAL_COMMENT"] = environment, byComment
+	c.env["GITHUB_SERVER_URL"], c.env["GITHUB_RUN_ID"] = "https://github.com", "1"
+	c.env["INPUT_REPORT_FILE"], c.env["INPUT_COMMENT_FILE"] = doc, md
+	out, code = c.run()
+	return outputsOf(c), c.read("body"), out, code
+}
+
+func write(t *testing.T, file, text string) {
+	t.Helper()
+	if err := os.WriteFile(file, []byte(text), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Where the report of a refusal cannot be written whole, neither it nor its
+// Markdown stays, also not what an earlier step left under these names.
+func TestARefusalLeavesNoHalfWrittenFile(t *testing.T) {
+	for name, tt := range map[string]struct{ blocked, other string }{
+		"no jq":                        {"", ""},
+		"a directory for the report":   {"report.json", "comment.md"},
+		"a directory for the markdown": {"comment.md", "report.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, "plan")
+			a.env["GITHUB_EVENT_NAME"] = "pull_request_target"
+			path := func(kind string) string { return filepath.Join(a.fake, "tfbraid-plan-"+kind) }
+			files := []string{"report.json", "comment.md"}
+			if tt.blocked == "" {
+				write(t, filepath.Join(a.fake, "bin", "jq"), "#!/bin/sh\nexit 1\n")
+				for _, kind := range files {
+					write(t, path(kind), "of an earlier step")
+				}
+			} else {
+				if err := os.Mkdir(path(tt.blocked), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				write(t, path(tt.other), "of an earlier step")
+				files = []string{tt.other}
+			}
+			out, code := a.run()
+			outputs := outputsOf(a)
+			if code != 1 || outputs["result"] != "error" || outputs["report"] != "" || outputs["comment-file"] != "" ||
+				!strings.Contains(out, "warning: not all of the report") {
+				t.Errorf("exit %d, outputs %q\n%s", code, outputs, out)
+			}
+			for _, kind := range files {
+				if _, err := os.Stat(path(kind)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s is left: %v", kind, err)
+				}
+			}
+		})
+	}
+}
+
+// Outputs that cannot be written do not turn a refusal into anything else.
+func TestARefusalWithoutOutputsFailsTheStep(t *testing.T) {
+	a := newAction(t, "plan")
+	a.env["INPUT_BASE"], a.env["GITHUB_OUTPUT"] = "", a.fake // a directory
+	out, code := a.run()
+	if code != 1 || !strings.Contains(out, "::error title=tfbraid::set base") || !strings.Contains(out, "warning: not all of the report") || a.read("args") != "" {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// The input command is in no file name, no output, and no line of the log,
+// whatever it has in it.
+func TestARefusalRepeatsNothingOfTheCommand(t *testing.T) {
+	for _, command := range []string{"plan\n::warning::worded", "plan::worded", "::error::worded", "plan\nresult=worded", "../worded"} {
+		a := newAction(t, "plan")
+		a.env["INPUT_COMMAND"] = command
+		out, code := a.run()
+		want := map[string]string{"result": "error", "exit-code": "1", "digest": "", "commit": "", "transaction": "", "report": "", "comment-file": ""}
+		if code != 1 || strings.Contains(out+a.read("output")+a.read("summary"), "worded") || !maps.Equal(outputsOf(a), want) || a.read("args") != "" {
+			t.Errorf("%q: exit %d, outputs %q\n%s", command, code, outputsOf(a), out)
+		}
+		if left, err := filepath.Glob(filepath.Join(a.fake, "tfbraid-*")); err != nil || len(left) != 0 {
+			t.Errorf("%q: files %q, %v", command, left, err)
 		}
 	}
 }
 
 // An apply with a digest and a head that is not the commit ends as tfbraid
-// answers it: with the finding, the outputs, and exit code 3, which the input
-// fail-on-blocked can turn into a step that goes on. The event has a head,
-// which is not used in place of the missing one.
+// answers it, with the finding, the outputs, and exit code 3, and it fails the
+// step whatever fail-on-blocked says. The event has a head, which is not used
+// in place of the missing one.
 func TestRunPassesOnTheAnswerToAHead(t *testing.T) {
-	for _, head := range []string{"", "change"} {
-		a := newAction(t, "apply")
-		c := newHeadCase(t, a)
-		sh(t, c.dir, "git checkout -q main && echo '{}' > .tfbraid/config.yaml && git commit -qam readable && git checkout -q change")
-		a.env["TFBRAID_BIN"], a.env["TFBRAID_ENGINE"] = a.real, filepath.Join(a.fake, "bin", "tofu")
-		a.env["INPUT_DIGEST"], a.env["INPUT_HEAD"], a.env["PR_HEAD_SHA"] = approvedDigest, head, c.head
-		a.env["INPUT_COORDINATOR"] = "sqlite:" + c.coordinator
-		out, code := a.run()
-		outputs := outputsOf(a)
-		if code != 3 || outputs["result"] != "blocked" || outputs["exit-code"] != "3" || outputs["digest"] != "" || outputs["commit"] != "" || outputs["transaction"] != "" {
-			t.Fatalf("head %q: exit %d, outputs %q\n%s", head, code, outputs, out)
-		}
-		doc, err := os.ReadFile(outputs["report"])
-		if err != nil {
-			t.Fatal(err)
-		}
-		refusedHead(t, doc)
-		c.nothingDone(t)
-		if body := a.read("body"); !strings.Contains(body, "PLAN_CHANGED") {
-			t.Errorf("comment: %q\n%s", body, out)
+	for name, tt := range map[string]struct {
+		head          func(id, tagID string) string
+		failOnBlocked string
+	}{
+		"empty":                      {func(string, string) string { return "" }, ""},
+		"empty, false":               {func(string, string) string { return "" }, "false"},
+		"empty, true":                {func(string, string) string { return "" }, "true"},
+		"a branch":                   {func(string, string) string { return "change" }, "false"},
+		"a short ID":                 {func(id, _ string) string { return id[:12] }, ""},
+		"an ID in capitals":          {func(id, _ string) string { return strings.ToUpper(id) }, ""},
+		"a tag":                      {func(string, string) string { return "v1" }, ""},
+		"the ID of an annotated tag": {func(_, tagID string) string { return tagID }, "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, "apply")
+			c := newHeadCase(t, a)
+			sh(t, c.dir, "git checkout -q main && echo '{}' > .tfbraid/config.yaml && git commit -qam readable && git checkout -q change && git tag -a -m t v1")
+			head := tt.head(c.head, sh(t, c.dir, "printf %s \"$(git rev-parse v1)\""))
+			a.env["TFBRAID_BIN"], a.env["TFBRAID_ENGINE"] = a.real, filepath.Join(a.fake, "bin", "tofu")
+			a.env["INPUT_DIGEST"], a.env["INPUT_HEAD"], a.env["PR_HEAD_SHA"] = approvedDigest, head, c.head
+			a.env["INPUT_COORDINATOR"], a.env["INPUT_FAIL_ON_BLOCKED"] = "sqlite:"+c.coordinator, tt.failOnBlocked
+			out, code := a.run()
+			outputs := outputsOf(a)
+			if code != 3 || outputs["result"] != "blocked" || outputs["exit-code"] != "3" || outputs["digest"] != "" || outputs["commit"] != "" || outputs["transaction"] != "" {
+				t.Fatalf("head %q: exit %d, outputs %q\n%s", head, code, outputs, out)
+			}
+			if !strings.Contains(out, "\n::error title=tfbraid::head is not the whole ID of the approved commit") {
+				t.Errorf("the log:\n%s", out)
+			}
+			doc, err := os.ReadFile(outputs["report"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			refusedHead(t, doc)
+			c.nothingDone(t)
+			if body := a.read("body"); !strings.Contains(body, "PLAN_CHANGED") {
+				t.Errorf("comment: %q\n%s", body, out)
+			}
+		})
+	}
+}
+
+// A PLAN_CHANGED of an apply that planned names the commit, or has a
+// transaction: it is a state to approve again, and follows the input.
+func TestRunFollowsTheInputForAPlanThatChanged(t *testing.T) {
+	const tx = `"transaction": {"id": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "kind": "change", "status": "PLANNED", "base_serial": 1, "plan_digest": "` + approvedDigest + `"}`
+	const head = `"head_sha": "` + approvedCommit + `"`
+	for name, fields := range map[string]string{"both": head + ", " + tx, "the commit": head, "the transaction": tx} {
+		for input, want := range map[string]int{"": 3, "false": 0, "true": 3} {
+			a := newAction(t, "apply")
+			a.env["INPUT_DIGEST"], a.env["INPUT_HEAD"], a.env["INPUT_FAIL_ON_BLOCKED"] = approvedDigest, approvedCommit, input
+			a.stub(3)
+			doc := `{"schema_version": "1", "command": "apply", "result": "blocked", "generated_at": "2026-12-31T00:00:00Z", ` + fields +
+				`, "findings": [{"code": "PLAN_CHANGED", "blocking": true, "message": "m", "next_actions": [{"action": "reapprove"}]}]}`
+			followsSchema(t, []byte(doc))
+			a.report(doc)
+			if out, code := a.run(); code != want || strings.Contains(out, "::error title=tfbraid::head is not") {
+				t.Errorf("%s, fail-on-blocked %q: exit %d, want %d\n%s", name, input, code, want, out)
+			}
 		}
 	}
 }
@@ -433,6 +573,22 @@ func TestRunFailsAPlanThatWasNotMade(t *testing.T) {
 					t.Errorf("the log says that nothing was planned: %t\n%s", said, out)
 				}
 			})
+		}
+	}
+}
+
+// The findings count with the result that they block, exit code 3, only.
+func TestRunTakesAMistakeFromABlockedResultOnly(t *testing.T) {
+	for command, code := range map[string]string{"plan": "SETTINGS_IN_REPOSITORY", "apply": "PLAN_CHANGED"} {
+		for _, exit := range []int{0, 1} {
+			a := newAction(t, command)
+			a.env["INPUT_AUTO_APPROVE"] = "true"
+			a.stub(exit)
+			a.report(`{"schema_version": "1", "command": "` + command + `", "result": "ok", "findings": [{"code": "` + code + `"}]}`)
+			out, got := a.run()
+			if got != exit || strings.Contains(out, "fails whatever fail-on-blocked says") {
+				t.Errorf("%s with exit code %d: %d\n%s", command, exit, got, out)
+			}
 		}
 	}
 }

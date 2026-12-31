@@ -223,10 +223,18 @@ rollback the outputs `report` and `comment-file` are files as after any error,
 with what was wrong in the field `error` of the report. The log of the step has
 the same and, where there is more, the rest. For export, and for a `command`
 that is none, there are no files. An input that no step takes, such as `isolate`
-with `apply`, is refused earlier and gives no outputs. A head of an apply with
-`digest` is not refused by the action but by `tfbraid`: the report is `blocked`
-with `PLAN_CHANGED` and the next action `reapprove`, and the step ends with exit
-code 3.
+with `apply`, is refused earlier and gives no outputs, and neither does a step
+that ends in another way: a failed install or build of `tfbraid`, a variable that
+is not set, a signal, or a timeout.
+
+**A head that is not the approved commit fails the step.** A head of an apply
+with `digest` that is empty or no whole ID of a commit is not refused by the
+action but by `tfbraid`: the report is `blocked` with `PLAN_CHANGED` and the next
+action `reapprove`, without `head_sha` and without a transaction, and the step
+fails with exit code 3, also with `fail-on-blocked` set to `false`. A
+`PLAN_CHANGED` for a plan that is not the approved one follows `fail-on-blocked`.
+In a job with `github-token` and a pull request, the refusal of a head replaces
+the comment of the apply on the pull request with its own text.
 
 **What a job is given.** Code of the pull request runs in every job that
 plans or applies it: its providers, its `external` programs, its modules, and
@@ -1941,9 +1949,9 @@ checkout stays in the clone, for the action to fetch the base branch with;
 it can read the repository, which is nothing beside what this job holds
 anyway.
 
-With `digest`, the action requires `head` in the form of a full ID of a commit
-and fails before it starts tfbraid otherwise; tfbraid refuses the same by
-itself, and asks git whether it is the ID of a commit. A
+With `digest`, `head` has to be the full ID of a commit. The action passes it
+on as it is, also where it is empty, and `tfbraid` refuses anything else before
+it reads or runs anything of a commit: `PLAN_CHANGED`, and the step fails. A
 pull request from a fork is refused by the job `check`: after reading its
 commit, someone who may write pushes that to a branch of the repository and
 opens a pull request of it.
