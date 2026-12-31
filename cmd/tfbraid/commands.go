@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -518,6 +519,25 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 			rep.Error = public.Error()
 		}
 	}
+	// The JSON is made before anything is shown: a report that cannot be
+	// written as JSON is answered as any internal error is, with an error
+	// report and exit code 1, and the comment then says the same. Nothing on
+	// standard output and the exit code of the result would tell whoever
+	// reads the report that there was none.
+	var doc []byte
+	if *c.asJSON {
+		var encErr error
+		if doc, encErr = encode(rep); encErr != nil {
+			c.logf("the report cannot be written as JSON: %v", encErr)
+			failed := report.Failed(c.name, time.Now(), errors.New("the report could not be written as JSON; the log of the command says why"))
+			failed.Transaction = rep.Transaction
+			rep = failed
+			if doc, encErr = encode(rep); encErr != nil {
+				c.logf("%v", encErr)
+				return exitError
+			}
+		}
+	}
 	if *c.markdown != "" {
 		if err := os.WriteFile(*c.markdown, []byte(rep.Markdown()), 0o644); err != nil {
 			c.logf("%v", err)
@@ -525,13 +545,23 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 		}
 	}
 	if *c.asJSON {
-		out := json.NewEncoder(c.stdout)
-		out.SetIndent("", "  ")
-		out.Encode(rep)
+		if _, err := c.stdout.Write(doc); err != nil {
+			c.logf("write the report: %v", err)
+			return exitError
+		}
 	} else if err == nil {
 		fmt.Fprint(c.stdout, strings.TrimPrefix(rep.Markdown(), report.Marker+"\n"))
 	}
 	return rep.ExitCode()
+}
+
+// encode returns the report as the JSON that a command prints.
+func encode(rep report.Report) ([]byte, error) {
+	var doc bytes.Buffer
+	out := json.NewEncoder(&doc)
+	out.SetIndent("", "  ")
+	err := out.Encode(rep)
+	return doc.Bytes(), err
 }
 
 // coordinator opens the coordinator: for writing, which creates it if there

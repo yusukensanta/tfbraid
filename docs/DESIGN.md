@@ -7656,6 +7656,10 @@ report say whether to run it again, to wait, or to do something else), 4 needs a
 repair, or a run of `reconcile` that switched strict mode on), 5 unsupported.
 `reconcile -apply` is blocked while its repair waits
 for an approval or for another transaction. 2 is unused because Terraform gives it another meaning.
+A report that cannot be written as JSON is an error: `-json` then prints an
+error report that says so, with the transaction and nothing else of the
+report, the log has the reason, and the exit code is 1, whatever the result
+was. The same exit code answers a report that standard output does not take.
 A rollback that is refused is blocked where something can be done first
 (DEPENDENT_TX, a lossy write that is not accepted, MERGE_CONFLICT, a plan that
 is not approved), and unsupported where nothing can (an irreversible write, a
@@ -7806,6 +7810,11 @@ once, which costs a run and tells nothing new.
   takes the time with a margin of its own, and a run a little early gets the
   same answer with the same time. The report rounds up to the next whole
   second, because the lease holds up to and including its end.
+- *A time that cannot be written.* `not_before` is absent wherever tfbraid
+  knows no such time, and also where the time cannot be written in a report:
+  the second after a lease or a ticket that a store has with an end in the
+  last second of the year 9999 has no form in RFC 3339, and the action then
+  has no time.
 - *What it is not.* It is no promise, and no deadline: nothing happens to a
   reader that comes later, and a reader that comes at the time can find a
   lease renewed and a new time. `retry`, `fetch`, `rebase` and the other

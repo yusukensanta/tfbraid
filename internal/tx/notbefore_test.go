@@ -491,3 +491,29 @@ func TestWaitIsTheExample(t *testing.T) {
 		t.Errorf("the time of the example is not after the report: %+v", example.Findings[0].NextActions[0])
 	}
 }
+
+// A lease that the store has with an end in the last second of the year 9999
+// gives the wait no time: the second after it cannot be written in a report,
+// and a time that cannot be written would leave the command without one.
+func TestWaitWithoutATimeThatCanBeWritten(t *testing.T) {
+	reg, d := reserveAt(t, registry.New(), asking("HOLDER", "o/r#1", "t.a"), false, began)
+	if d.Outcome != registry.Granted {
+		t.Fatalf("%+v", d)
+	}
+	for i := range reg.Txs {
+		reg.Txs[i].LeaseUntil = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	}
+	reg, d = reserveAt(t, reg, asking("ASKS", "o/r#2", "t.a"), false, began.Add(time.Minute))
+	if d.Outcome != registry.Blocked {
+		t.Fatalf("%+v", d)
+	}
+	findings := PlanOptions{PRRef: "o/r#2"}.refusedIn(reg, d, writing("t.a"), verify.Shown{})
+	if got := theWait(t, findings); !reflect.DeepEqual(got, report.Action{Action: "wait", AfterTx: []string{"HOLDER"}}) {
+		t.Errorf("%+v", got)
+	}
+	rep := report.New("apply", began)
+	rep.Result, rep.Findings = report.Blocked, findings
+	if doc, err := json.Marshal(rep); err != nil || strings.Contains(string(doc), "not_before") {
+		t.Errorf("%v\n%s", err, doc)
+	}
+}
