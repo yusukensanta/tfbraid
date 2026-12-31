@@ -80,7 +80,13 @@ echo 'resource "terraform_data" "a" { input = "1" }' > a.tf
 git commit -q -a -m change`)
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "the-value")
 	t.Setenv("GITHUB_SOMETHING", "the-value")
-	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", filepath.Join(repo, "a.tf"))
+	// A file of the job, outside of the repository: one that the change
+	// alters would not be taken (tx.CheckSettingsOfAWS).
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("the-value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", token)
 	var out bytes.Buffer
 	var errs lockedBuffer
 	args := []string{"plan", "-dir", repo, "-base", "main", "-engine", bin, "-coordinator", "sqlite:" + filepath.Join(t.TempDir(), "log.db"), "-isolate", "-isolate-env", "GITHUB_SOMETHING"}
