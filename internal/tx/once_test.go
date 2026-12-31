@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,39 +27,24 @@ func notSupported(rep report.Report, message string) report.Report {
 	return rep
 }
 
-// calledIn returns, for each of the names, the files of the package that call
-// a function or a method of that name, once for each call, sorted. A name
+// calledIn returns, for each of the names, the files of the package that use
+// a function or a method of that name, once for each use, sorted. A name
 // with "()" stands for the function alone, where methods have the name as
 // well. Test files do not count.
 func calledIn(t *testing.T, names ...string) map[string][]string {
 	t.Helper()
-	got := map[string][]string{}
 	pkgs, err := parser.ParseDir(token.NewFileSet(), ".", func(info fs.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := map[string][]string{}
 	for _, pkg := range pkgs {
 		for name, file := range pkg.Files {
-			ast.Inspect(file, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
+			for used, n := range usesIn(file, names...) {
+				for range n {
+					got[used] = append(got[used], name)
 				}
-				called := ""
-				switch f := call.Fun.(type) {
-				case *ast.Ident:
-					called = f.Name
-					if slices.Contains(names, called+"()") {
-						got[called+"()"] = append(got[called+"()"], name)
-					}
-				case *ast.SelectorExpr:
-					called = f.Sel.Name
-				}
-				if slices.Contains(names, called) {
-					got[called] = append(got[called], name)
-				}
-				return true
-			})
+			}
 		}
 	}
 	for _, in := range got {
@@ -67,7 +53,100 @@ func calledIn(t *testing.T, names ...string) map[string][]string {
 	return got
 }
 
-// wantCalls fails for each step that is not called in exactly the given files.
+// usesIn counts, for each of the names, how often a file uses a function or
+// a method of that name. A use is a call, and it is as well a place that
+// takes the function as a value, to call it later or to hand it on: f :=
+// step, run(step), defer and go of a value, a method value such as x.step. A
+// step that is called through such a value is used there, and a count of the
+// calls alone would not see it.
+//
+// It reads the syntax and no types. So what is not counted is what the syntax
+// tells to be something else: the declaration of the function, a variable, a
+// parameter or a label of the name, the name of a field where it is declared
+// and as the key of a literal, and what a file declares under the name
+// itself otherwise (a type, a constant). A field of the name that is read
+// (x.step) does count: the test that finds one names it in what it wants.
+func usesIn(file *ast.File, names ...string) map[string]int {
+	got := map[string]int{}
+	// The identifiers that are no use of a function, whatever their name.
+	other := map[*ast.Ident]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			other[n.Name] = true
+		case *ast.Field: // of a struct, an interface, and a list of parameters
+			for _, name := range n.Names {
+				other[name] = true
+			}
+		case *ast.KeyValueExpr:
+			if key, ok := n.Key.(*ast.Ident); ok && key.Obj == nil {
+				other[key] = true
+			}
+		case *ast.LabeledStmt:
+			other[n.Label] = true
+		case *ast.BranchStmt:
+			if n.Label != nil {
+				other[n.Label] = true
+			}
+		case *ast.SelectorExpr:
+			// Counted as a method. What stands before the point is looked at
+			// on its own.
+			other[n.Sel] = true
+			if slices.Contains(names, n.Sel.Name) {
+				got[n.Sel.Name]++
+			}
+		}
+		return true
+	})
+	ast.Inspect(file, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		// What the file declares itself under the name counts where it is a
+		// function. A name that it does not declare is one of the package.
+		if !ok || other[id] || id.Obj != nil && id.Obj.Kind != ast.Fun {
+			return true
+		}
+		for _, name := range []string{id.Name, id.Name + "()"} {
+			if slices.Contains(names, name) {
+				got[name]++
+			}
+		}
+		return true
+	})
+	return got
+}
+
+// What counts as a use of a step, and what does not: a call through a value
+// is found at the place that takes the value.
+func TestAStepThatIsTakenAsAValueIsCounted(t *testing.T) {
+	for _, tt := range []struct {
+		name, body string
+		want       map[string]int
+	}{
+		{name: "calls", body: `func f(x T) { step(); x.step(); go step(); defer x.step() }`, want: map[string]int{"step": 4, "step()": 2}},
+		{name: "a value that is called later", body: `func f() { later := step; later() }`, want: map[string]int{"step": 1, "step()": 1}},
+		{name: "a value that is handed on", body: `func f() { run(step); all := []func(){step}; _ = all }`, want: map[string]int{"step": 2, "step()": 2}},
+		{name: "a value in a field and a result", body: `func f() func() { _ = T{do: step}; return step }`, want: map[string]int{"step": 2, "step()": 2}},
+		{name: "a method value", body: `func f(x T) { later := x.step; later(); run(T.step) }`, want: map[string]int{"step": 2}},
+		{name: "the function of another package", body: `func f() { other.step(); run(other.step) }`, want: map[string]int{"step": 2}},
+		{name: "the declarations", body: "func step() {}\nfunc (T) step() {}\ntype I interface{ step() }", want: map[string]int{}},
+		{name: "a function of the same file", body: "func step() {}\nfunc f() { run(step) }", want: map[string]int{"step": 1, "step()": 1}},
+		{name: "a variable and a parameter", body: `func f(step int) { _ = step }; func g() { step := 1; step++; var other = step; _ = other }`, want: map[string]int{}},
+		{name: "a field where it is declared and set", body: "type T struct{ step int }\nvar x = T{step: 1}", want: map[string]int{}},
+		{name: "a field that is read", body: `func f(x T) { _ = x.step }`, want: map[string]int{"step": 1}},
+		{name: "a label, a type, and a constant of the file", body: "func f() {\nstep:\n\tfor {\n\t\tbreak step\n\t}\n}\nfunc g() { type step int; const other = step(1) }", want: map[string]int{}},
+		{name: "another name", body: `func f() { steps(); run(stepped) }`, want: map[string]int{}},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "x.go", "package p\n"+tt.body, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if got := usesIn(file, "step", "step()"); !maps.Equal(got, tt.want) {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// wantCalls fails for each step that is not used in exactly the given files.
 func wantCalls(t *testing.T, want map[string][]string) {
 	t.Helper()
 	names := make([]string, 0, len(want))
@@ -77,7 +156,7 @@ func wantCalls(t *testing.T, want map[string][]string) {
 	got := calledIn(t, names...)
 	for step, places := range want {
 		if !slices.Equal(got[step], places) {
-			t.Errorf("%s is called in %v, want %v", step, got[step], places)
+			t.Errorf("%s is used in %v, want %v", step, got[step], places)
 		}
 	}
 }
