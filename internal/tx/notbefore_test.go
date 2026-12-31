@@ -261,6 +261,17 @@ func TestWaitWithoutATime(t *testing.T) {
 	if got := theWait(t, PlanOptions{}.refusedIn(later, d, writing("t.a", "t.b"), verify.Shown{})); !got.NotBefore.IsZero() {
 		t.Errorf("%+v", got)
 	}
+	// The other way round: the finding has the holder as it applies, and
+	// the registry that is asked was read before that and has it RESERVED,
+	// with a lease. That lease is of a status that the holder has left.
+	_, d = reserveAt(t, later, ask, false, asked)
+	early := PlanOptions{}.refusedIn(reg, d, writing("t.a", "t.b"), verify.Shown{})
+	if tx, _ := reg.Find("HOLDER"); tx.Status != registry.Reserved || tx.Dirty || tx.LeaseUntil.IsZero() || early[0].ConflictsWith[0].Status != "APPLYING" {
+		t.Fatalf("%+v, %+v", tx, early[0].ConflictsWith)
+	}
+	if got := theWait(t, early); !got.NotBefore.IsZero() {
+		t.Errorf("%+v", got)
+	}
 	// And one that the registry does not have at all.
 	if got := theWait(t, PlanOptions{}.refusedIn(registry.New(), d, writing("t.a", "t.b"), verify.Shown{})); !got.NotBefore.IsZero() {
 		t.Errorf("%+v", got)
