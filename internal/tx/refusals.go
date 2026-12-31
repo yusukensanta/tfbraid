@@ -29,7 +29,7 @@ type settingsOfRepository struct {
 	file    string
 	program bool // the file is as the base has it, and names a program
 	// command says that the command of a credential_process was refused where
-	// another commit than the base is checked out (commandOutsideOfCheckout):
+	// the files of the checkout can be of a change (commandOutsideOfCheckout):
 	// it names something of the checkout, which file is, or it cannot be read
 	// for the files that it runs. The file with the setting can be anywhere.
 	command commandRefused
@@ -79,7 +79,8 @@ func ofRepository(err error, top, name, real string, program bool) error {
 func (e settingsOfRepository) finding() report.Finding {
 	f := report.Finding{Code: "SETTINGS_IN_REPOSITORY", Blocking: true, NextActions: askHuman()}
 	if e.command != 0 {
-		f.Message = "A file with settings of AWS names a command that gives the credentials (credential_process), and another commit than the base is checked out. "
+		f.Message = "A file with settings of AWS names a command that gives the credentials (credential_process), and the files of the checkout can be of a change: " +
+			"another commit than the base is checked out, or a file that git tracks is not as the commit has it. "
 		if e.command == commandNamesCheckout {
 			f.Message += "A word of the command stands for a file or a directory of the repository, or for something else in the checkout: " +
 				"what the command runs or reads there can be of the change, and it is not compared with the base."

@@ -7137,31 +7137,51 @@ while the backend block stays the same. So:
   that is not whole is an error, since it is in a directory that nobody here knows. A
   command is read for what is written plainly in it, and not for every way to write
   one. That is enough only in a checkout of the base, where nothing is of a change.
-  Where another commit is checked out, the command of a `credential_process` is not
-  compared at all (`tx.commandOutsideOfCheckout`), for two reasons. A program of the
-  repository that is as the base has it can read a file of the change, which is why a
-  tracked file with settings that names a program is refused outright. And a command
+  Where the files of the work tree can be of a change, the command of a
+  `credential_process` is not compared at all (`tx.commandOutsideOfCheckout`). That is
+  where another commit than the base is checked out, and where the base is checked out
+  and git says that a file which it tracks differs from the commit, in the work tree or
+  in the index, as while a merge is not committed (`tx.anotherCommit`; a file that git
+  does not track is of the job and does not count). There are two reasons. A program of
+  the repository that is as the base has it can read a file of the change, which is why
+  a tracked file with settings that names a program is refused outright. And a command
   that goes through a shell can name a file in ways that no reading of its words
   finds. So the command has to be a program outside of the checkout with plain
-  arguments. It is refused if a word of it stands for anything in the checkout, a file
-  or a directory, tracked or not, also by a link: as it is written, as what follows a
-  `=`, as a part of a list in a variable in front of the program, as a word without a
-  directory in the two directories that its readers run in, and for the program in the
-  directories of `PATH`. And it is refused as one that cannot be read if it has a sign
-  that a shell reads in its own way, also between quotes, or an open quote; if any word
-  of it is a shell, an interpreter, or a tool that builds or runs a project, which take
-  what they run from their arguments or their working directory (`python3 -m`, `make`,
-  `go run`, `sh -c`); or if its program is one that runs the command behind it. The
-  list of these names is in the code, and is a list: a program that is not on it passes.
-  What a program outside of the checkout does is not followed. It can read its working
-  directory, which for the engine is the root module, and a bare argument can be a name
-  that only the program understands. An argument that is a name alone, with no
-  separator of paths and no `=`, and that is not the program, is refused where it names
-  a file and not where it names a directory: a bare name of a directory is what
-  profiles and environments are called (`aws-vault exec prod --json` beside a directory
-  `prod`), the tools that run a directory by a bare name are on the list of names that
-  are refused anyway, and what a program outside of the checkout does with its
-  arguments is not followed in any case. The refusal is the finding
+  arguments. Three things are asked, in this order. It is refused as one that cannot be
+  read if it has a sign that a shell reads in its own way, also between quotes, or an
+  open quote; that is first, since a word beside such a sign is not what the shell
+  takes for a word, and one way to write a command gets one answer. It is refused if a
+  word of it stands for anything in the checkout, a file or a directory, tracked or
+  not, also by a link: as it is written, as what follows a `=`, as a part of a list in
+  a variable that is set or added to in front of the program, and as a word without a
+  directory in the two directories that its readers run in and in the directories of
+  `PATH`. And it is refused as one that cannot be read if a word of it is the name of a
+  program that takes what it runs from elsewhere, in three kinds with a rule each. A
+  shell or an interpreter counts wherever it is a word, also behind a `=`
+  (`python3 -m`, `sh -c`). A tool that builds or runs a project (`make`, `go`,
+  `terraform`), and a program that runs the command behind it (`env`, `timeout`), count
+  as the program and behind a word `--`, and pass as another argument: profiles, roles,
+  and sessions have such names, and one list for every word refused
+  `aws-vault exec terraform --json`. A word with a colon that is not the one of a
+  drive, as an ARN or a URL, is the name of no program. The lists are in the code, and
+  are lists: a program that is on none passes, and so does a tool behind a wrapper
+  that is on none. What a program outside of the checkout does is not followed. It can
+  read its working directory, which for the engine that reads the shared state is the
+  root module, and a bare argument can be a name that only the program understands. An
+  argument that is a name alone, with no separator of paths and no `=`, and that is not
+  the program, is refused where it names a file and not where it names a directory: a
+  bare name of a directory is what profiles and environments are called
+  (`aws-vault exec prod --json` beside a directory `prod`), and what a program outside
+  of the checkout does with its arguments is not followed in any case. That is a limit
+  and not a proof: a tool that is on no list, or one that passes as an argument, can
+  run a directory by such a name (`-C prod`, `--dir prod`). The words are tried in the
+  root module of the work tree and in the directory of tfbraid; the engines of the
+  private workspaces run in a copy of a commit elsewhere, where a word that is not a
+  whole path names a file of that commit. Nothing of this is asked without a
+  repository, where there is no base. And the files with settings are read for the
+  three settings alone: one that names a server (`endpoint_url`, a section `services`,
+  `ec2_metadata_service_endpoint`, `sso_start_url`), and the caches below `~/.aws`, are
+  covered only by the comparison of a tracked file with the base. The refusal is the finding
   `SETTINGS_IN_REPOSITORY`, as for the other files of this check, with the file or the
   directory as its key where a word names one; the words of the command are not in the
   log but for the one that is refused, since an argument can be a secret (decided on 31
