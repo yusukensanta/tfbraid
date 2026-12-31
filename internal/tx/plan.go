@@ -831,6 +831,13 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		rounds.observed = watch.engine(head)
 	}
 	found, learned, err := rounds.rounds(ctx, &in)
+	if watch != nil {
+		// The base branch asked for observation: a plan that the proxy did not
+		// last through is refused, and not used without it.
+		if died := watch.proxy.Err(); died != nil {
+			return p, errtext.Errorf("proxy: observe: the proxy stopped during the plan, which is therefore not used: %w", died)
+		}
+	}
 	if err != nil {
 		return p, explain(strangeInHead, err)
 	}
@@ -1225,10 +1232,15 @@ func privateApart(ctx context.Context, apart *engine.Isolated, binary, root, wor
 }
 
 func planAndShow(ctx context.Context, dir *engine.Dir, file string, opt engine.PlanOptions) (*tfjson.Plan, error) {
+	return planThenShow(ctx, dir, dir, file, opt)
+}
+
+// planThenShow is planAndShow with the plan made in dir and read in show.
+func planThenShow(ctx context.Context, dir, show *engine.Dir, file string, opt engine.PlanOptions) (*tfjson.Plan, error) {
 	if err := dir.Plan(ctx, file, opt); err != nil {
 		return nil, err
 	}
-	plan, err := dir.Show(ctx, file)
+	plan, err := show.Show(ctx, file)
 	if err == nil && (plan.Config == nil || plan.Config.RootModule == nil) {
 		return nil, errors.New("the engine printed a plan without its configuration")
 	}

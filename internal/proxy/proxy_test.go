@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -207,5 +208,59 @@ func TestLongBodyGoesOnWhole(t *testing.T) {
 	}
 	if got, err := io.ReadAll(r.Body); err != nil || string(got) != body {
 		t.Errorf("sent on %d of %d bytes, %v", len(got), len(body), err)
+	}
+}
+
+// The server is verified with the certificates of the job: its own bundle, and
+// then those alone, or else those of the system. A certificate that fails ends
+// the call.
+func TestServersAreVerified(t *testing.T) {
+	reached := 0
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached++ }))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
+	defer server.Close()
+	own := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	other := start(t, Options{}).Certificate() // any certificate that is not the server's
+	for _, c := range []struct {
+		name   string
+		bundle []byte
+		status int
+	}{{"those of the system", nil, http.StatusBadGateway}, {"a bundle without it", other, http.StatusBadGateway}, {"a bundle with it", own, http.StatusOK}} {
+		p := start(t, Options{Bundle: c.bundle})
+		transport := p.opt.Transport.(*http.Transport)
+		transport.Proxy = nil
+		transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, server.Listener.Addr().String())
+		}
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		}
+		config := transport.TLSClientConfig
+		if config.InsecureSkipVerify {
+			t.Fatal("a server is not verified")
+		}
+		config.ServerName = "example.com" // the name in the certificate of httptest
+		var want *x509.CertPool           // those of the system
+		if c.bundle != nil {
+			want = x509.NewCertPool()
+			want.AppendCertsFromPEM(c.bundle)
+		}
+		if (want == nil) != (config.RootCAs == nil) || want != nil && !config.RootCAs.Equal(want) {
+			t.Errorf("%s: the roots are not those of the job", c.name)
+		}
+		before := reached
+		answer, err := client(t, p.URL(), p.Certificate()).Get("https://iam.amazonaws.com/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer.Body.Close()
+		if answer.StatusCode != c.status || (reached > before) != (c.status == http.StatusOK) {
+			t.Errorf("%s: status %d, reached the server %t", c.name, answer.StatusCode, reached > before)
+		}
+	}
+	if _, err := Start(Options{Bundle: []byte("no certificate")}); err == nil {
+		t.Error("a bundle without a certificate was taken")
 	}
 }

@@ -260,7 +260,13 @@ func (pl planner) plan(ctx context.Context, dir *engine.Dir, file string, opt en
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	return planAndShow(ctx, dir, file, opt)
+	// Only the plan goes through the proxy: show needs none of it, and what an
+	// engine is given is given to what it starts.
+	show := dir
+	if dir == pl.observed {
+		show = pl.head
+	}
+	return planThenShow(ctx, dir, show, file, opt)
 }
 
 // union returns the strings of both lists, sorted and once each.

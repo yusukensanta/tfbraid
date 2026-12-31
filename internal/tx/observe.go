@@ -97,7 +97,9 @@ func (opt PlanOptions) observe(tmp string) (*observation, error) {
 // engine returns dir with its calls sent through the proxy.
 func (o *observation) engine(dir *engine.Dir) *engine.Dir {
 	url := o.proxy.URL()
-	return dir.Seeing(o.bundle, "HTTPS_PROXY="+url, "https_proxy="+url, "AWS_CA_BUNDLE="+o.bundle)
+	// A NO_PROXY of the job would lead the engine around the proxy, and the plan
+	// would go on unobserved. The proxy itself keeps to it on the way out.
+	return dir.Seeing(o.bundle, "HTTPS_PROXY="+url, "https_proxy="+url, "NO_PROXY=", "no_proxy=", "AWS_CA_BUNDLE="+o.bundle)
 }
 
 // add puts what was read into the footprint, as claims in mode r. A key that
@@ -130,7 +132,7 @@ func (o *observation) add(found *discover.Result, policy *verify.Policy, logf fu
 	}
 	if seen.Calls == 0 && seen.Tunnels == 0 {
 		logf("warning: proxy: observe: no call of the plan came through the proxy, so nothing was added to the read set. " +
-			"A NO_PROXY that covers the endpoints of AWS, endpoints over plain HTTP or on this machine, " +
+			"Endpoints over plain HTTP or on this machine, " +
 			"and https_proxy or no_proxy in a provider block all lead around it")
 		return
 	}

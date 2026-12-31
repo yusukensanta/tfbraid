@@ -111,7 +111,14 @@ Terraform sends no write calls while planning, so writes cannot be observed
 before apply. Verification has three layers (13.5):
 1. **Predict**, before reserving: derive the real resource IDs, parent objects,
    and natural names each planned change will touch. Required; blocks.
-2. **Observe reads**, during plan, through an optional proxy.
+2. **Observe reads**, during plan, through an optional proxy. Only the plan
+   with refresh of the head (13.1 step 3) goes through it, also where `apply`,
+   `rollback`, and the repair of `reconcile` plan. Not observed: the plans of
+   base and head without refresh, which read every data source of the state, so
+   that a change would wait for whoever writes any of them; `init`, which
+   fetches what no plan depends on; the engine on the shared state, which only
+   reads the state; the refresh that brings the private state up to date, which
+   reads what the plan with refresh has read; `show`; and the apply.
 3. **Guard writes**, during apply, through an optional proxy that sees each call
    before it is forwarded and can refuse one on an ID reserved by someone else.
 
@@ -3139,6 +3146,13 @@ objects read by data sources and refresh.
   reservation has what the forecast had. It reads what the change depends on.
   The plans of base and head read every data source of the state, and through
   the proxy a change would conflict with whoever writes any of them.
+- **The way there and on.** The engine of that plan gets `HTTPS_PROXY`,
+  `AWS_CA_BUNDLE`, and an empty `NO_PROXY`, so that a `NO_PROXY` of the job
+  cannot end the observation; the proxy itself keeps to it on the way out. The
+  proxy verifies a server with the certificates of the job's `AWS_CA_BUNDLE`, or
+  else with those of the system, and a server that fails ends the call.
+- **A proxy that fails.** If it cannot start, or stops while the plan is made,
+  the command ends with an error: the base branch asked for observation.
 - **Which hosts.** Those whose calls are decoded: S3, IAM, EC2, and STS of AWS.
   Every other connection is passed on as a tunnel that the proxy cannot read.
 - **Which keys.** Those of layer 1, made by the same code, in mode `r`: the ID,

@@ -40,13 +40,18 @@ import (
 // environment of this process.
 type Options struct {
 	// Bundle is the content of the job's own bundle of certificates
-	// (AWS_CA_BUNDLE), or nil. The servers are verified with it as well.
+	// (AWS_CA_BUNDLE), or nil. With it, the servers are verified with its
+	// certificates alone, as the AWS SDK verifies them; without it, with those
+	// of the system.
 	Bundle []byte
 	// Transport sends the intercepted calls on. Nil is a transport with the
 	// proxy of the environment. A test sends them to a stand-in.
 	Transport http.RoundTripper
 	// Dial opens the tunnels. Nil dials, through the proxy of the environment.
 	Dial func(ctx context.Context, address string) (net.Conn, error)
+	// Listen opens the listener. Nil listens on loopback. It is for a test of
+	// a proxy that cannot start or dies.
+	Listen func() (net.Listener, error)
 }
 
 // Seen is what a proxy saw while it ran.
@@ -79,6 +84,7 @@ type Proxy struct {
 	reads  map[Read]bool
 	seen   Seen
 	closed bool
+	died   error
 }
 
 // Start listens on a port of loopback that the system chooses.
@@ -94,18 +100,25 @@ func Start(opt Options) (*Proxy, error) {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.DisableCompression = true // the answer goes on as it came
 		t.ForceAttemptHTTP2 = false
-		if len(opt.Bundle) > 0 {
-			roots, err := x509.SystemCertPool()
-			if err != nil {
-				roots = x509.NewCertPool()
-			}
-			roots.AppendCertsFromPEM(opt.Bundle)
-			t.TLSClientConfig = &tls.Config{RootCAs: roots}
-		}
 		p.opt.Transport = t
 	}
+	var roots *x509.CertPool // nil: those of the system
+	if len(opt.Bundle) > 0 {
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(opt.Bundle) {
+			return nil, errors.New("the bundle of certificates of the job (AWS_CA_BUNDLE) has no certificate in it")
+		}
+		if t, ok := p.opt.Transport.(*http.Transport); ok {
+			t.TLSClientConfig = &tls.Config{RootCAs: roots}
+		}
+	}
 	if p.opt.Dial == nil {
-		p.opt.Dial = dialByEnvironment
+		p.opt.Dial = func(ctx context.Context, address string) (net.Conn, error) {
+			return dialByEnvironment(ctx, roots, address)
+		}
+	}
+	if p.opt.Listen == nil {
+		p.opt.Listen = func() (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
 	}
 	secret := make([]byte, 24)
 	if _, err := rand.Read(secret); err != nil {
@@ -115,7 +128,7 @@ func Start(opt Options) (*Proxy, error) {
 	// nobody else can send calls through this job's proxy.
 	password := hex.EncodeToString(secret)
 	p.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte("tfbraid:"+password))
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := p.opt.Listen()
 	if err != nil {
 		return nil, err
 	}
@@ -135,9 +148,27 @@ func Start(opt Options) (*Proxy, error) {
 			return ctx
 		},
 	}
-	go p.outer.Serve(listener)
-	go p.inner.Serve(&channelListener{p, listener.Addr()})
+	go p.serve(p.outer, listener)
+	go p.serve(p.inner, &channelListener{p, listener.Addr()})
 	return p, nil
+}
+
+// serve runs one of the servers, and keeps why it stopped if Close did not
+// stop it.
+func (p *Proxy) serve(s *http.Server, l net.Listener) {
+	err := s.Serve(l)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed && p.died == nil {
+		p.died = err
+	}
+}
+
+// Err returns why the proxy stopped serving although it was not closed, or nil.
+func (p *Proxy) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.died
 }
 
 // URL is what an engine is given as HTTPS_PROXY. It holds the password.
@@ -403,15 +434,15 @@ func (l *channelListener) Addr() net.Addr { return l.addr }
 
 // dialByEnvironment dials an address, through the proxy that the job has for
 // HTTPS if it has one.
-func dialByEnvironment(ctx context.Context, address string) (net.Conn, error) {
+func dialByEnvironment(ctx context.Context, roots *x509.CertPool, address string) (net.Conn, error) {
 	via, err := http.ProxyFromEnvironment(&http.Request{URL: &url.URL{Scheme: "https", Host: address}})
 	if err != nil {
 		return nil, err
 	}
-	return dialVia(ctx, via, address)
+	return dialVia(ctx, via, roots, address)
 }
 
-func dialVia(ctx context.Context, via *url.URL, address string) (net.Conn, error) {
+func dialVia(ctx context.Context, via *url.URL, roots *x509.CertPool, address string) (net.Conn, error) {
 	var d net.Dialer
 	if via == nil {
 		return d.DialContext(ctx, "tcp", address)
@@ -428,7 +459,7 @@ func dialVia(ctx context.Context, via *url.URL, address string) (net.Conn, error
 		return nil, err
 	}
 	if via.Scheme == "https" {
-		conn = tls.Client(conn, &tls.Config{ServerName: via.Hostname()})
+		conn = tls.Client(conn, &tls.Config{ServerName: via.Hostname(), RootCAs: roots})
 	}
 	request := "CONNECT " + address + " HTTP/1.1\r\nHost: " + address + "\r\n"
 	if via.User != nil {
