@@ -430,7 +430,7 @@ func TestThePinsAreRead(t *testing.T) {
 		t.Errorf("the Dockerfile without the versions of its packages has %d problems, and two packages are expected:\n%s", len(got), strings.Join(got, "\n"))
 	}
 	digest := regexp.MustCompile(`@sha256:[0-9a-f]{64}`)
-	for name, want := range map[string]int{"release.yml": 3, "verify.yml": 4} {
+	for name, want := range map[string]int{"release.yml": 3, "verify.yml": 6} {
 		workflow, err := os.ReadFile(filepath.Join("..", ".github", "workflows", name))
 		if err != nil {
 			t.Fatal(err)
