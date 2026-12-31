@@ -462,8 +462,10 @@ var said = []group{
 		`internal/coord/postgres: Brief of *failure with what`,
 		`internal/coord/postgres: Brief of *failure with err`,
 	}},
-	{"the form of an address, a constant", []string{
+	{"the form of an address, the name of a variable, and the names of settings of a service: constants", []string{
 		`internal/coord/postgres.: Form`,
+		`internal/coord/postgres.found: variable`,
+		`internal/coord/postgres: strings.Join(inService, ", ")`,
 	}},
 	{"its text is fixed, and the error that it wraps is found by Public", []string{
 		`internal/tx: the type strangeProvider without a method Brief`,

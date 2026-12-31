@@ -621,9 +621,13 @@ func postgresAddress(ctx context.Context, where string) (postgres.Address, error
 	if err != nil {
 		return postgres.Address{}, err
 	}
-	for _, file := range postgres.Files() {
+	files, err := postgres.Files()
+	if err != nil {
+		return postgres.Address{}, err
+	}
+	for _, file := range files {
 		if err := config.NotInRepository(ctx, file); err != nil {
-			return postgres.Address{}, fmt.Errorf("the settings for Postgres in the environment (PGPASSFILE, PGSERVICEFILE, PGSSLROOTCERT, PGSSLCERT, PGSSLKEY) and in the home directory: %w", err)
+			return postgres.Address{}, fmt.Errorf("the files for Postgres that the environment names (PGPASSFILE, PGSERVICEFILE, PGSSLROOTCERT, PGSSLCERT, PGSSLKEY) or that are at their usual places: %w", err)
 		}
 	}
 	return at, nil

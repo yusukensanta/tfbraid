@@ -2,13 +2,17 @@ package main
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 // An address of Postgres is a place and nothing else. One with a user, a
@@ -78,10 +82,56 @@ func TestAddressesOfPostgres(t *testing.T) {
 echo 'resource "terraform_data" "a" {}' > a.tf
 echo '*:*:*:*:HIDDEN' > pgpass
 git add -A && git commit -q -m base`)
-	t.Setenv("PGPASSFILE", filepath.Join(repo, "pgpass"))
 	t.Chdir(repo)
-	if code, stdout, stderr := runCommand(t, "status", "-coordinator", closed); code != exitError || !strings.Contains(stderr, "the settings for Postgres in the environment") || !strings.Contains(stderr, "is one of the repository") || strings.Contains(stdout+stderr, "HIDDEN") {
-		t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
+	os.Unsetenv("PGPASSWORD")
+	ofRepository := func(what string) {
+		t.Helper()
+		for _, args := range [][]string{{"status"}, {"plan", "-base", "main"}} {
+			if code, stdout, stderr := runCommand(t, append(args, "-coordinator", closed)...); code != exitError || !strings.Contains(stderr, "the files for Postgres that the environment names") || !strings.Contains(stderr, "is one of the repository") || strings.Contains(stdout+stderr, "HIDDEN") {
+				t.Errorf("%s, %v: exit code %d\n%s%s", what, args, code, stdout, stderr)
+			}
+		}
+	}
+	// Others can read a file that git wrote, and that is refused first.
+	t.Setenv("PGPASSFILE", filepath.Join(repo, "pgpass"))
+	if runtime.GOOS != "windows" {
+		if code, stdout, stderr := runCommand(t, "status", "-coordinator", closed); code != exitError || !strings.Contains(stderr, "give it the mode 600") || strings.Contains(stdout+stderr, "HIDDEN") {
+			t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
+		}
+	}
+	if err := os.Chmod("pgpass", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ofRepository("by its whole path")
+	// By a path that is not whole, which the driver takes from the directory
+	// of the command, and through a link.
+	t.Setenv("PGPASSFILE", "pgpass")
+	ofRepository("by a path that is not whole")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(repo, "pgpass"), link); err == nil {
+		t.Setenv("PGPASSFILE", link)
+		ofRepository("through a link")
+	}
+	for _, name := range []string{"PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGSERVICEFILE"} {
+		os.Unsetenv("PGPASSFILE")
+		t.Setenv(name, "pgpass")
+		ofRepository(name)
+		os.Unsetenv(name)
+	}
+	// A service cannot name it either: a file of services outside of the
+	// repository that names a file is refused, whichever file that is.
+	services := filepath.Join(t.TempDir(), "services")
+	t.Setenv("PGSERVICEFILE", services)
+	t.Setenv("PGSERVICE", "prod")
+	for _, line := range []string{"passfile=pgpass", "sslrootcert=pgpass", "sslcert=pgpass", "sslkey=pgpass"} {
+		if err := os.WriteFile(services, []byte("[prod]\nuser=role_of_the_job\n"+line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"status"}, {"plan", "-base", "main"}} {
+			if code, stdout, stderr := runCommand(t, append(args, "-coordinator", closed)...); code != exitError || !strings.Contains(stderr, "takes the role and its password from a service and no file") || strings.Contains(stdout+stderr, "HIDDEN") {
+				t.Errorf("%s, %v: exit code %d\n%s%s", line, args, code, stdout, stderr)
+			}
+		}
 	}
 }
 
@@ -122,7 +172,19 @@ git commit -q -a -m change`)
 	said := func(all string) bool {
 		return slices.ContainsFunc(secrets, func(s string) bool { return strings.Contains(all, s) })
 	}
-	where := "postgres://" + server + "/t_" + strings.ToLower(rand.Text())
+	schema := "t_" + strings.ToLower(rand.Text())
+	where := "postgres://" + server + "/" + schema
+	// The role of the test, past tfbraid: for the schema, which no plan makes.
+	db, err := sql.Open("pgx", "postgres://"+server+"?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec(`DROP SCHEMA IF EXISTS "` + schema + `" CASCADE`); err != nil {
+			t.Errorf("the schema of the test stays: %v", err)
+		}
+		db.Close()
+	})
 	comment := filepath.Join(t.TempDir(), "comment.md")
 	tfbraid := func(args ...string) (stdout, stderr string) {
 		t.Helper()
@@ -141,8 +203,21 @@ git commit -q -a -m change`)
 	if code, stdout, stderr := runCommand(t, "status", "-dir", repo, "-coordinator", where); code != exitError || !strings.Contains(stderr, "nothing was ever recorded at the coordinator "+where) || said(stdout+stderr) {
 		t.Errorf("status before anything: exit code %d\n%s%s", code, stdout, stderr)
 	}
-	// The first plan makes the tables, to hold the key for its digest.
-	planned, stderr := tfbraid("plan", "-dir", repo, "-base", "main", "-engine", bin, "-json", "-markdown", comment, "-pr", "o/r#1")
+	// A plan makes no schema: it goes on, and has no digest to approve.
+	planned, stderr := tfbraid("plan", "-dir", repo, "-base", "main", "-engine", bin, "-json", "-pr", "o/r#1")
+	if strings.Contains(stderr, "this plan made one") || !strings.Contains(stderr, "nothing was ever recorded at the coordinator "+where) || strings.Contains(planned, `"plan_digest": "sha256:`) {
+		t.Errorf("a plan without a schema:\n%s%s", planned, stderr)
+	}
+	var schemas int
+	if err := db.QueryRow("SELECT count(*) FROM pg_namespace WHERE nspname = $1", schema).Scan(&schemas); err != nil || schemas != 0 {
+		t.Fatalf("%d schemas after a plan, %v", schemas, err)
+	}
+	// In a schema that its role owns, the first plan makes the tables, to
+	// hold the key for its digest.
+	if _, err := db.Exec(`CREATE SCHEMA "` + schema + `"`); err != nil {
+		t.Fatal(err)
+	}
+	planned, stderr = tfbraid("plan", "-dir", repo, "-base", "main", "-engine", bin, "-json", "-markdown", comment, "-pr", "o/r#1")
 	if !strings.Contains(stderr, "there was no log at "+where+", and this plan made one") || !strings.Contains(planned, `"plan_digest": "sha256:`) {
 		t.Errorf("the first plan:\n%s%s", planned, stderr)
 	}

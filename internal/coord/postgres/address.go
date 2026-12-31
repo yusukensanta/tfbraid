@@ -6,14 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgservicefile"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // Address is where a coordinator in Postgres is: a server, a database, and a
@@ -108,32 +114,135 @@ var (
 	idleInTransaction = 30 * time.Second
 )
 
-// Files are the files by which libpq, and the driver as it, finds a role and
-// what the role and the server prove themselves with: those that the
-// variables name, and else those of the home directory. None of them may be
-// of the repository: a change could have made it. One that is not there is
-// in the list all the same.
-func Files() []string {
+// sources are the files by which libpq, and the driver as it, finds a role
+// and what the role and the server prove themselves with. Each is a whole
+// path, or empty where there is none. tfbraid finds them as the driver does,
+// and then tells the driver which they are: so the file that is compared with
+// the repository is the file that is read.
+type sources struct {
+	pass    string // host:port:database:role:password
+	service string // the file with services; read only where PGSERVICE names one
+	root    string // the authorities for the certificate of the server, or "system"
+	cert    string // the certificate of the client, with key
+	key     string
+
+	// others are places where a file with services can be instead.
+	others []string
+}
+
+// inService are the settings of a service that name a file, or another
+// service. A service gives the role and its password and nothing that is
+// read from a disk: whoever writes the service file would otherwise choose
+// files that nobody compared with the repository.
+var inService = []string{"passfile", "sslrootcert", "sslcert", "sslkey", "sslcrl", "sslcrldir", "servicefile", "service"}
+
+// found finds the files: what the variables name, and else what is at the
+// usual place, which on Windows is %APPDATA%\postgresql and elsewhere the
+// home directory. A path that is not whole is in the directory of this
+// process, as the driver takes it.
+func found() (sources, error) {
+	var dir string // where the usual places are
+	names := map[string]string{"pass": ".pgpass", "service": ".pg_service.conf", "root": filepath.Join(".postgresql", "root.crt"),
+		"cert": filepath.Join(".postgresql", "postgresql.crt"), "key": filepath.Join(".postgresql", "postgresql.key")}
 	home, _ := os.UserHomeDir()
-	inHome := func(name ...string) string {
-		if home == "" {
+	if runtime.GOOS == "windows" {
+		names = map[string]string{"pass": "pgpass.conf", "service": ".pg_service.conf", "root": "root.crt", "cert": "postgresql.crt", "key": "postgresql.key"}
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			dir = filepath.Join(appData, "postgresql")
+		}
+	} else {
+		dir = home
+	}
+	usual := func(what string) string {
+		if dir == "" {
 			return ""
 		}
-		return filepath.Join(append([]string{home}, name...)...)
+		return filepath.Join(dir, names[what])
+	}
+	exists := func(file string) bool {
+		_, err := os.Stat(file)
+		return file != "" && err == nil
+	}
+	var failed error
+	named := func(variable string) string {
+		value := os.Getenv(variable)
+		if value == "" {
+			return "" // as the driver: an empty variable is none
+		}
+		whole, err := filepath.Abs(value)
+		if err != nil && failed == nil {
+			failed = fmt.Errorf("the path in %s: %w", variable, err)
+		}
+		return whole
+	}
+
+	var f sources
+	f.pass = cmp.Or(named("PGPASSFILE"), usual("pass"))
+	f.service = cmp.Or(named("PGSERVICEFILE"), usual("service"))
+	if runtime.GOOS == "windows" && os.Getenv("PGSERVICEFILE") == "" && home != "" {
+		// The driver takes the file of the home directory where the usual
+		// place has none.
+		inHome := filepath.Join(home, ".pg_service.conf")
+		if f.service == "" || !exists(f.service) && exists(inHome) {
+			f.others, f.service = append(f.others, f.service), inHome
+		} else {
+			f.others = append(f.others, inHome)
+		}
+	}
+	// The files for TLS at the usual place count only where they are there,
+	// and the two of the client only together.
+	if os.Getenv("PGSSLROOTCERT") == "system" {
+		f.root = "system" // the roots of the system, and no file
+	} else if f.root = named("PGSSLROOTCERT"); f.root == "" && exists(usual("root")) {
+		f.root = usual("root")
+	}
+	f.cert, f.key = named("PGSSLCERT"), named("PGSSLKEY")
+	if exists(usual("cert")) && exists(usual("key")) {
+		f.cert, f.key = cmp.Or(f.cert, usual("cert")), cmp.Or(f.key, usual("key"))
+	}
+	if failed != nil {
+		return sources{}, failed
+	}
+
+	// libpq does not take a file with passwords that others can read. The
+	// driver would.
+	if info, err := os.Stat(f.pass); err == nil && runtime.GOOS != "windows" && info.Mode().IsRegular() && info.Mode().Perm()&0o077 != 0 {
+		return sources{}, errtext.Errorf("the file with the password for Postgres, %s, can be read or written by others than its owner: "+
+			"give it the mode 600 (chmod 600), as libpq asks", errtext.Name(f.pass))
+	}
+	if service := os.Getenv("PGSERVICE"); service != "" && f.service != "" {
+		// Where the file or the service cannot be read, the driver says so.
+		if file, err := pgservicefile.ReadServicefile(f.service); err == nil {
+			if entry, err := file.GetService(service); err == nil {
+				for name := range entry.Settings {
+					if slices.Contains(inService, strings.ToLower(strings.TrimSpace(name))) {
+						return sources{}, errors.New("the service that PGSERVICE names has a setting that names a file or another service (" + strings.Join(inService, ", ") + "). " +
+							"tfbraid takes the role and its password from a service and no file: name files with PGPASSFILE, PGSSLROOTCERT, PGSSLCERT, and PGSSLKEY")
+					}
+				}
+			}
+		}
+	}
+	return f, nil
+}
+
+// Files are the files that a connection would read, and the places of a file
+// with services, as whole paths. None of them may be of the repository: a
+// change could have made it. One that is not there is in the list all the
+// same. The error is that of a file that tfbraid refuses for what it is: a
+// file with passwords that others can read, or a service that names files.
+func Files() ([]string, error) {
+	f, err := found()
+	if err != nil {
+		return nil, err
 	}
 	var files []string
-	for _, f := range []struct{ variable, byDefault string }{
-		{"PGPASSFILE", inHome(".pgpass")},
-		{"PGSERVICEFILE", inHome(".pg_service.conf")},
-		{"PGSSLROOTCERT", inHome(".postgresql", "root.crt")},
-		{"PGSSLCERT", inHome(".postgresql", "postgresql.crt")},
-		{"PGSSLKEY", inHome(".postgresql", "postgresql.key")},
-	} {
-		if file := cmp.Or(os.Getenv(f.variable), f.byDefault); file != "" {
+	for _, file := range append([]string{f.pass, f.service, f.root, f.cert, f.key}, f.others...) {
+		if file != "" && file != "system" {
 			files = append(files, file)
 		}
 	}
-	return files
+	return files, nil
 }
 
 // config returns how to connect. The address decides the server, the
@@ -146,19 +255,39 @@ func Files() []string {
 // say. The one exception is a server at a loopback address, where nothing
 // leaves the machine: that connection is not encrypted.
 func (a Address) config(readOnly bool) (*pgx.ConnConfig, error) {
-	mode := "verify-full"
-	if a.local() {
-		mode = "disable"
+	files, err := found()
+	if err != nil {
+		return nil, err
 	}
 	// What is written here goes before the environment and before a service
-	// file. Parse allows no character that would need to be escaped.
-	cfg, err := pgx.ParseConfig("postgres://" + net.JoinHostPort(a.Host, strconv.Itoa(a.Port)) + "/" + a.Database + "?sslmode=" + mode)
+	// file: where the server is, how the connection is protected, and every
+	// file, also where there is none.
+	settings := url.Values{
+		"sslmode":     {"verify-full"},
+		"passfile":    {files.pass},
+		"servicefile": {files.service},
+		"sslrootcert": {files.root},
+		"sslcert":     {files.cert},
+		"sslkey":      {files.key},
+	}
+	if a.local() {
+		settings.Set("sslmode", "disable")
+		// Without TLS nothing says who listens at the port, and the server
+		// chooses how the role proves itself: one that asks for the password
+		// itself, or for a hash that can be replayed, would get it. With
+		// SCRAM the password stays here, and the server has to know it too.
+		settings.Set("require_auth", "scram-sha-256")
+	}
+	where := url.URL{Scheme: "postgres", Host: net.JoinHostPort(a.Host, strconv.Itoa(a.Port)), Path: "/" + a.Database, RawQuery: settings.Encode()}
+	cfg, err := pgx.ParseConfig(where.String())
 	if err != nil {
 		return nil, &failure{what: "read the settings of Postgres in the environment, such as PGSERVICE, PGPASSFILE, and PGSSLROOTCERT", err: err}
 	}
 	switch {
 	case cfg.Host != a.Host || int(cfg.Port) != a.Port || cfg.Database != a.Database || len(cfg.Fallbacks) != 0:
 		return nil, errors.New("the settings of Postgres in the environment lead to another server or database than the address of the coordinator")
+	case a.local() && cfg.RequireAuth != "scram-sha-256":
+		return nil, errors.New("the connection to Postgres on this machine would give the password to a server that does not prove to know it")
 	case (cfg.TLSConfig == nil) != a.local() || cfg.TLSConfig != nil && (cfg.TLSConfig.InsecureSkipVerify || cfg.TLSConfig.ServerName != a.Host):
 		return nil, errors.New("the connection to Postgres would not check the certificate of the server with its name")
 	}

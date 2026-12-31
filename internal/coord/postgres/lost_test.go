@@ -122,6 +122,9 @@ func TestSwapWhoseAnswerIsLost(t *testing.T) {
 			callTimeout, settleTimeout, connectTimeout, keptSwaps = oldCall, oldSettle, oldConnect, oldKept
 		})
 	}
+	// How long the server lets the sessions of the store that is cut stand
+	// inside a transaction, and how long a statement of theirs may take.
+	idle, statement := time.Second, statementTimeout
 	// setup returns a store whose connections go over a wire, one that goes
 	// to the server, and what a swap of the first would store.
 	setup := func(t *testing.T) (w *wire, cut, direct coord.Coordinator, v coord.Version, next registry.Registry) {
@@ -136,9 +139,9 @@ func TestSwapWhoseAnswerIsLost(t *testing.T) {
 		// what a commit that never arrived leaves: sooner here than it does
 		// for a job.
 		func() {
-			old := idleInTransaction
-			idleInTransaction = time.Second
-			defer func() { idleInTransaction = old }() // also where the test ends there
+			oldIdle, oldStatement := idleInTransaction, statementTimeout
+			idleInTransaction, statementTimeout = idle, statement
+			defer func() { idleInTransaction, statementTimeout = oldIdle, oldStatement }() // also where the test ends there
 			cut = opened(t, over)
 		}()
 		reg, v, err := cut.Load(ctx)
@@ -208,6 +211,24 @@ func TestSwapWhoseAnswerIsLost(t *testing.T) {
 		// Nothing is left of it: the version is free, and so is the row.
 		must(t, direct.Swap(ctx, v, next))
 		has(t, direct, "A", true)
+	})
+
+	// The session of the swap holds the lock for longer than a statement of
+	// a session may take. Looking for the swap waits for longer than both.
+	t.Run("the commit never arrives, and the lock is held for longer than a statement may take", func(t *testing.T) {
+		idle, statement = 4*time.Second, time.Second
+		defer func() { idle, statement = time.Second, statementTimeout }()
+		w, cut, direct, v, next := setup(t)
+		around(t, "store the registry", func() { w.lose(true) }, nil)
+		began := time.Now()
+		err := cut.Swap(ctx, v, next)
+		if err == nil || errors.Is(err, ErrInDoubt) || !strings.Contains(err.Error(), "nothing was stored") {
+			t.Errorf("a swap that was not stored: %v", err)
+		}
+		if took := time.Since(began); took < 3*time.Second {
+			t.Errorf("it took %s: the lock was not held for longer than a statement may take, and the test proves nothing", took)
+		}
+		has(t, direct, "A", false)
 	})
 
 	t.Run("the commit never arrives, and another swap takes the version", func(t *testing.T) {

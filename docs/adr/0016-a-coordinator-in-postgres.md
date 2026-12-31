@@ -14,9 +14,10 @@ Built: `internal/coord/postgres`. Every statement has a mark:
 - **[A]** assumed.
 
 **Not tried:** a managed service (RDS, Aurora, Cloud SQL, Azure Database, or
-another), a pooler between tfbraid and the server, a standby or a failover, a
+another), a pooler between tfbraid and the server, a failover, a
 server that is compatible with Postgres without being it, PostgreSQL 15 and
-older, and a certificate of the client.
+older, a certificate of the client, and anything on Windows. A standby was
+tried for a plan only (16.16).
 
 ## Context
 
@@ -70,9 +71,28 @@ No user, no password, no query, no fragment. [T]
   or a line of a service file adds is dropped, because it could set the role
   or the search path. `PGCONNECT_TIMEOUT` can shorten the ten seconds and not
   lengthen them. [T]
-- A file that these name, or that lies at their place in the home directory,
-  must not be a file of the repository, nor reached through a link of it, as
-  for the files of the other stores (13.10). [T]
+- A file that a connection reads must not be a file of the repository, nor
+  reached through a link of it, as for the files of the other stores (13.10).
+  The driver finds a file by a variable, by its usual place, or by a line of
+  a service, and takes a path that is not whole from the directory of the
+  process. So tfbraid finds each file itself, in the same way, makes its
+  path whole, compares that with the repository, and then names every file to
+  the driver in the connection string, which goes before the environment and
+  before a service; a file for TLS that is not there is named as none. What
+  is compared is what is read. [T]
+- A service gives the role and its password. An entry that names a file or
+  another service (`passfile`, `sslrootcert`, `sslcert`, `sslkey`, `sslcrl`,
+  `sslcrldir`, `servicefile`, `service`) is refused, in place of reading the
+  file that it names and comparing that: the entry could not get its file
+  through anyway, and a refusal says so. (As first built, the files of a
+  service were read by the driver and compared by nobody; a review found it.)
+  [T]
+- A file with passwords that its group or others can read or write is
+  refused, on every system but Windows. libpq ignores such a file; the driver
+  would read it. [T]
+- On Windows the usual places are those of libpq, under `%APPDATA%\postgresql`,
+  with the file of services of the home directory where that has none, as
+  the driver does it. [R; a test for Windows that did not run here]
 - No password is in an address, an option, a report, a log, or an error. The
   errors of the driver name the role, the database, and the host, and never
   the password [R]; a test sets a password and looks for it in everything
@@ -93,6 +113,13 @@ No user, no password, no query, no fragment. [T]
   certificate for such an address is one that nobody can check, and the tests
   and a database beside the job need it. `localhost` is a name, can be made
   to point elsewhere, and gets TLS. [T]
+- Without TLS the server is not known, and the server chooses how the role
+  proves itself: a listener at that port that asks for the password itself
+  would get it. So at a loopback address tfbraid takes SCRAM-SHA-256 and
+  nothing else (`require_auth` of the driver), whatever `PGREQUIREAUTH` says:
+  the password stays in the process, and the server has to prove that it
+  knows it. A server there that asks for the password, for its MD5 hash, or
+  for nothing (`trust`) is refused. [T, with a listener that asks for each]
 - After the driver has read the settings, tfbraid checks that the name which
   the certificate is compared with is the host of the address, and that no
   fallback without TLS is left. [T]
@@ -162,15 +189,23 @@ libpq's ways to a password built in.
   these, so no two wait for each other. [T, by the concurrent tests; A for
   the order]
 
-**Who makes the tables.** A command that writes makes the schema if it is
-missing and the tables if the schema has none, under an advisory lock of the
-transaction, so that two do it once [T]. The first plan does the same, to
-hold the key for its digest, and writes nothing else (13.6, "Commands that
-only read"). Where the role may not, the error says that the owner runs
-`schema.sql` once, and how. That is the setup which the documentation
-recommends: roles of jobs that own nothing. A plan whose role may not make
-tables, or may not insert the key, goes on without a digest. A command that
-only reads makes nothing, in a session that only reads
+**Who makes the tables.** Whoever makes a table owns it: the owner may
+rewrite and drop it, and no other role may read it until that is granted. So
+the setup which the documentation recommends has roles of jobs that own
+nothing, and the owner of the schema runs `schema.sql` once; where a role may
+not make the tables, the error says that, and how.
+
+tfbraid makes them itself for one role that does everything. A command that
+writes makes the schema if it is missing and the tables if the schema has
+none, under an advisory lock of the transaction, so that two do it once [T].
+A plan makes the tables, to hold the key for its digest, only in a schema
+that is there and that its role owns, and never a schema [T]. As first built,
+a plan made both wherever its role might, and a review found what follows
+from that: the tables of the registry belonged to the least trusted job, and
+the roles of apply and audit had no rights on them. A plan in a schema that it
+does not own, or whose role may not insert the key, or at a server in recovery
+(a standby), goes on without a digest [T, with a standby]. A command that only
+reads makes nothing, in a session that only reads
 (`default_transaction_read_only`), and says that nothing was ever recorded
 there. [T]
 
@@ -192,9 +227,13 @@ answer. Then the write was stored, or it was not, and the error of the driver
 is the same.
 
 - Any error of a commit is `ErrInDoubt` first. For a swap, tfbraid then
-  finds out, on a new connection: it takes the lock of the registry, waiting
-  for up to 45 seconds, which is longer than the server lets the old session
-  stand. Once it has the lock, the old transaction has ended. If the version
+  finds out, on a new connection, which it has ten seconds to make: it takes
+  the lock of the registry, waiting for up to 45 seconds, which is longer than
+  the 30 seconds that the server lets the old session stand. For that one
+  transaction it sets `lock_timeout` and `statement_timeout` to the 45
+  seconds, since the statement that waits would end with the 30 seconds of the
+  session otherwise [T, with a lock that is held for longer than a statement
+  may take]. Once it has the lock, the old transaction has ended. If the version
   is still the old one: nothing was stored, and the error says so. If
   `registry_swaps` has the next version with the ID of this swap: it was
   stored, and the command goes on. With another ID: another swap came first,
@@ -295,6 +334,10 @@ for the log, as with the other stores (13.10). [T]
 - Swaps of many at once; writes of one transaction at once; a server whose
   default is `SERIALIZABLE`.
 - A connection that is cut: each case of a lost answer; a stopped process.
+- The files of a connection: found as the driver finds them, a path that is
+  not whole, a service that names a file, a file with passwords that others
+  can read; and a listener at a loopback address that asks for the password.
+- A plan at a standby, where one is named: run by hand.
 - TLS, where a server with a certificate is named: encrypted without being
   asked, another root refused under every `PGSSLMODE`, another name refused,
   a server without TLS not reached. These need a setup that `verify.yml` does

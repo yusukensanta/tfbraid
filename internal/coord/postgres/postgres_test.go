@@ -11,13 +11,13 @@ import (
 	"os"
 	"reflect"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
@@ -153,17 +153,6 @@ func TestTheConnectionIsNotWeakened(t *testing.T) {
 	if !reflect.DeepEqual(cfg.RuntimeParams, want) || cfg.TLSConfig.MinVersion < tls.VersionTLS12 {
 		t.Errorf("with a service: the settings of the session %v, TLS from version %x", cfg.RuntimeParams, cfg.TLSConfig.MinVersion)
 	}
-	home := os.Getenv("HOME")
-	want2 := []string{home + "/.pgpass", service, home + "/.postgresql/root.crt", home + "/.postgresql/postgresql.crt", home + "/.postgresql/postgresql.key"}
-	if got := Files(); runtime.GOOS != "windows" && !reflect.DeepEqual(got, want2) {
-		t.Errorf("files: %v", got)
-	}
-	t.Setenv("PGPASSFILE", "/a/pass")
-	t.Setenv("PGSSLKEY", "/a/key")
-	want2[0], want2[4] = "/a/pass", "/a/key"
-	if got := Files(); runtime.GOOS != "windows" && !reflect.DeepEqual(got, want2) {
-		t.Errorf("files: %v", got)
-	}
 }
 
 // Nobody listens: the error has no password in it, in the log or in a
@@ -219,7 +208,19 @@ func place(t *testing.T, where string) Address {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { owner(t, at).Exec("DROP SCHEMA IF EXISTS " + at.quoted() + " CASCADE") })
+	// As the role that the environment names now, which is the one that may:
+	// at the end of a test it can be another.
+	cfg, err := at.config(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db := stdlib.OpenDB(*cfg)
+		defer db.Close()
+		if _, err := db.Exec("DROP SCHEMA IF EXISTS " + at.quoted() + " CASCADE"); err != nil {
+			t.Errorf("the schema of the test stays: %v", err)
+		}
+	})
 	return at
 }
 
@@ -470,13 +471,13 @@ func TestTheLeastRights(t *testing.T) {
 		}))
 	}
 	// In a schema without tables, it is told who makes them.
-	empty := place(t, where)
 	as(admin)
-	if _, err := owner(t, empty).Exec("CREATE SCHEMA " + empty.quoted() + "; GRANT USAGE ON SCHEMA " + empty.quoted() + " TO " + apply); err != nil {
+	empty, none := place(t, where), place(t, where)
+	if _, err := owner(t, empty).Exec("CREATE SCHEMA " + empty.quoted() + "; GRANT USAGE ON SCHEMA " + empty.quoted() + " TO " + apply + ", " + plan); err != nil {
 		t.Fatal(err)
 	}
 	as(apply)
-	for _, at := range []Address{empty, place(t, where)} {
+	for _, at := range []Address{empty, none} {
 		if _, err := Open(ctx, at); state(err) != "42501" || !strings.Contains(errtext.Public(err), "its owner makes them once, with schema.sql") {
 			t.Errorf("opened without tables: %v", err)
 		}
@@ -490,7 +491,57 @@ func TestTheLeastRights(t *testing.T) {
 		}
 		c.Close()
 	}
+
+	// A plan whose role may create, in the schema and in the database, makes
+	// nothing in a schema that it does not own, and makes no schema: the
+	// tables would be its own, to rewrite, and nobody else's to read.
 	as(admin)
+	var database string
+	must(t, owner(t, empty).QueryRow("SELECT current_database()").Scan(&database))
+	if _, err := owner(t, empty).Exec(fmt.Sprintf(`GRANT CREATE ON SCHEMA %s TO %s; GRANT CREATE ON DATABASE "%s" TO %s`, empty.quoted(), plan, database, plan)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		as(admin)
+		if _, err := owner(t, empty).Exec(fmt.Sprintf(`REVOKE CREATE ON DATABASE "%s" FROM %s`, database, plan)); err != nil {
+			t.Error(err)
+		}
+	})
+	as(plan)
+	for _, at := range []Address{empty, none} {
+		c, made, err := OpenForPlan(ctx, at)
+		if !errors.Is(err, coord.ErrNoLog) || c == nil || made {
+			t.Fatalf("a plan that may create: made %v, %v", made, err)
+		}
+		if _, err := c.DigestKey(ctx); !errors.Is(err, coord.ErrReadOnly) {
+			t.Errorf("a key where the plan made nothing: %v", err)
+		}
+		c.Close()
+	}
+	as(admin)
+	var schemas, tables int
+	must(t, owner(t, empty).QueryRow("SELECT (SELECT count(*) FROM pg_namespace WHERE nspname = $1), (SELECT count(*) FROM pg_tables WHERE schemaname IN ($1, $2))", none.Schema, empty.Schema).Scan(&schemas, &tables))
+	if schemas != 0 || tables != 0 {
+		t.Errorf("the plan made %d schemas and %d tables", schemas, tables)
+	}
+	// In a schema of its own it does, and owns what it made.
+	if _, err := owner(t, empty).Exec("ALTER SCHEMA " + empty.quoted() + " OWNER TO " + plan); err != nil {
+		t.Fatal(err)
+	}
+	as(plan)
+	own, made, err := OpenForPlan(ctx, empty)
+	if !errors.Is(err, coord.ErrNoLog) || own == nil || !made {
+		t.Fatalf("a plan in its own schema: made %v, %v", made, err)
+	}
+	if key, err := own.DigestKey(ctx); err != nil || len(key) != 32 {
+		t.Errorf("the key of that plan: %v", err)
+	}
+	own.Close()
+	as(admin)
+	// The schema and its tables go with the test, whoever owns them.
+	if _, err := owner(t, empty).Exec("DROP SCHEMA " + empty.quoted() + " CASCADE"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The version of the schema: a newer one is refused by every way to open,
@@ -607,7 +658,23 @@ func TestReadingWhereNothingIs(t *testing.T) {
 		}
 	}
 
-	// Two plans at once: the tables are made once, and both have one key.
+	// A plan makes no schema either, whatever its role may, and has no key.
+	if p, made, err := OpenForPlan(ctx, at); !errors.Is(err, coord.ErrNoLog) || p == nil || made {
+		t.Fatalf("a plan without a schema: made %v, %v", made, err)
+	} else {
+		if _, err := p.DigestKey(ctx); !errors.Is(err, coord.ErrReadOnly) {
+			t.Errorf("a key without a schema: %v", err)
+		}
+		p.Close()
+	}
+	if schema, _ := there(); schema {
+		t.Fatal("a plan made the schema")
+	}
+	// In a schema that its role owns, a plan makes the tables. Two plans at
+	// once: the tables are made once, and both have one key.
+	if _, err := owner(t, at).Exec("CREATE SCHEMA " + at.quoted()); err != nil {
+		t.Fatal(err)
+	}
 	var plans [2]coord.Coordinator
 	var keys [2][]byte
 	var makers atomic.Int32
@@ -884,5 +951,92 @@ func TestIsolationLevelOfTheServer(t *testing.T) {
 	wg.Wait()
 	if reg, _, err := c.Load(ctx); err != nil || reg.Seq != 2*processes*10 {
 		t.Errorf("seq %d, %v", reg.Seq, err)
+	}
+}
+
+// A plan goes on without a digest where the server refuses its one write for
+// what the server or the role is, and fails for anything else.
+func TestWhatAPlanGoesOnWithout(t *testing.T) {
+	for code, want := range map[string]bool{"42501": true, "25006": true, "0A000": true, "40001": false, "57014": false, "08006": false, "": false} {
+		if got := mayNot(failed("try", &pgconn.PgError{Code: code})); got != want {
+			t.Errorf("SQLSTATE %q: %v", code, got)
+		}
+	}
+	if mayNot(nil) || mayNot(errors.New("0A000")) {
+		t.Error("no error of the server")
+	}
+}
+
+// A standby of the server, which TFBRAID_POSTGRES_TEST_STANDBY names as
+// host:port/database: it takes no transaction that writes. A plan there goes
+// on, without a key where the primary has none, and reads what the primary
+// recorded; a command that writes is refused.
+func TestAPlanAtAStandby(t *testing.T) {
+	where := server(t)
+	standby := os.Getenv("TFBRAID_POSTGRES_TEST_STANDBY")
+	if standby == "" {
+		t.Skip("TFBRAID_POSTGRES_TEST_STANDBY is not set")
+	}
+	at := place(t, where)
+	there, err := Parse(standby + "/" + at.Schema)
+	must(t, err)
+	// arrived waits until the standby has what the primary has now.
+	arrived := func() {
+		t.Helper()
+		var position string
+		must(t, owner(t, at).QueryRow("SELECT pg_current_wal_lsn()::text").Scan(&position))
+		db := owner(t, there)
+		for range 100 {
+			var has bool
+			must(t, db.QueryRow("SELECT pg_last_wal_replay_lsn() >= $1::pg_lsn", position).Scan(&has))
+			if has {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("the standby does not follow")
+	}
+	plan := func(what string, key bool, recorded bool) {
+		t.Helper()
+		c, made, err := OpenForPlan(ctx, there)
+		if c == nil || made || errors.Is(err, coord.ErrNoLog) == recorded || err != nil && !errors.Is(err, coord.ErrNoLog) {
+			t.Fatalf("%s: made %v, %v", what, made, err)
+		}
+		defer c.Close()
+		if _, err := c.DigestKey(ctx); (err == nil) != key || err != nil && !errors.Is(err, coord.ErrReadOnly) {
+			t.Errorf("%s: the key: %v", what, err)
+		}
+		if _, _, err := c.Load(ctx); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	arrived()
+	plan("no schema", false, false)
+	// A schema that the role owns, without tables: on the primary the plan
+	// would make them.
+	if _, err := owner(t, at).Exec("CREATE SCHEMA " + at.quoted()); err != nil {
+		t.Fatal(err)
+	}
+	arrived()
+	plan("a schema without tables", false, false)
+	// Tables without a key, which the owner made by hand.
+	if _, err := owner(t, at).Exec("SET search_path TO " + at.quoted() + "; " + Schema); err != nil {
+		t.Fatal(err)
+	}
+	arrived()
+	plan("tables without a key", false, false)
+	// What the primary records is read there.
+	w := opened(t, at)
+	if out, err := coordtest.Reserve(ctx, w, coordtest.Tx("A", "t.a"), time.Now()); err != nil || out != registry.Granted {
+		t.Fatalf("%s, %v", out, err)
+	}
+	arrived()
+	plan("a log", true, true)
+	// A command that writes is told that the server only reads.
+	if c, err := Open(ctx, there); err == nil {
+		c.Close()
+		t.Error("opened a standby to write")
+	} else if public := errtext.Public(err); !strings.Contains(public, "25006") && !strings.Contains(public, "0A000") {
+		t.Errorf("%v\n%s", err, public)
 	}
 }

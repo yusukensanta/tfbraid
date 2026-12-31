@@ -68,8 +68,7 @@ credentials of the environment.
 
 The coordinator in Postgres against a server, in a database where the role of
 `PGUSER` may create schemas and roles. Each test makes a schema `t_...` and
-roles `tfbraid_..._...` and drops them when it ends; the test in `cmd/tfbraid`
-leaves its schema behind. The password comes as for any use of tfbraid: from
+roles `tfbraid_..._...` and drops them when it ends. The password comes as for any use of tfbraid: from
 `PGPASSFILE`, `~/.pgpass`, or `PGPASSWORD`.
 
 ```bash
@@ -87,8 +86,12 @@ that is reached by a name, with a certificate for that name:
 roots of the system do not vouch for the certificate.
 `TFBRAID_POSTGRES_TEST_TLS_OTHER_NAME` is the same server under a name that the
 certificate does not have, and `TFBRAID_POSTGRES_TEST_NO_TLS`, for
-`TestNoTLSNoConnection`, a server by its name that has `ssl = off`. These two
-tests are not part of `verify.yml`.
+`TestNoTLSNoConnection`, a server by its name that has `ssl = off`.
+`TestAPlanAtAStandby` needs a standby of the server of `TFBRAID_POSTGRES_TEST`,
+`TFBRAID_POSTGRES_TEST_STANDBY=127.0.0.1:port/database`. These three tests are
+not part of `verify.yml`. The role of the tests needs a password with SCRAM
+for the address of loopback, as the image has it: a server that lets it in
+without one is refused.
 
 `TestRefusedRealStore` checks how a store says that somebody may not read. It
 needs an object, `TFBRAID_S3_TEST_OBJECT=bucket/key`, and two profiles of the AWS

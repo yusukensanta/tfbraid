@@ -236,8 +236,8 @@ with `-coordinator`, `TFBRAID_COORDINATOR`, or `coordinator` in the file of
 **It was tried with PostgreSQL 16.16 and 18.7 on one machine**, with a password,
 and TLS with 16.16 only, and not with a managed service (RDS, Cloud SQL, Azure Database, Aurora,
 or another), not with a pooler such as PgBouncer between tfbraid and the
-server, not with a standby, and not with a server that is compatible with Postgres
-without being it. Try it with a state that does not matter first.
+server, not with a failover, not on Windows, and not with a server that is compatible
+with Postgres without being it. A standby was tried for a plan only. Try it with a state that does not matter first.
 [ADR 0016](../adr/0016-a-coordinator-in-postgres.md) has the reasons for what follows.
 
 **Who connects.** tfbraid reads what `psql` reads, from the environment of the job:
@@ -247,12 +247,24 @@ without being it. Try it with a state that does not matter first.
 | `PGUSER` | the role. Without it, the name of the user of the operating system |
 | `PGPASSFILE`, or `~/.pgpass` | a file with the password, in the form `host:port:database:role:password`. **Prefer it**: a file is not passed on to every program that the job starts |
 | `PGPASSWORD` | the password, where a file is not possible. It is in the environment of everything that the job starts, the engine and its providers included (see `-isolate` below) |
-| `PGSERVICE`, with `PGSERVICEFILE` or `~/.pg_service.conf` | a service whose entry names the role and the password. Its host, port, and database are not taken: those of the address are |
+| `PGSERVICE`, with `PGSERVICEFILE` or `~/.pg_service.conf` | a service, for the role (`user`) and its password (`password`). Its host, port, database, and `sslmode` are not taken: those of the address are. Its `options` and what it sets for the session are dropped. An entry that names a file or another service (`passfile`, `sslrootcert`, `sslcert`, `sslkey`, `sslcrl`, `sslcrldir`, `servicefile`, `service`) is refused: name files with the variables |
 | `PGSSLROOTCERT`, or `~/.postgresql/root.crt` | the certificates of the authorities that vouch for the server, where the roots of the system do not |
 | `PGSSLCERT` and `PGSSLKEY`, or `~/.postgresql/postgresql.crt` and `.key` | a certificate of the client, where the server asks for one |
 
 - None of these files may be a file of the repository, nor a link on the way to
-  it: a change could have put it there. The command stops and names the variable.
+  it: a change could have put it there. The command stops, lists the five
+  variables, and names the file. A path that is not whole is taken from the
+  directory in which tfbraid runs, as `psql` takes it, and is compared as that
+  file.
+- The file with the password must have the mode 600 (`chmod 600`), as libpq asks:
+  one that its group or others can read or write is refused, where libpq
+  would ignore it. Not on Windows.
+- On Windows the usual places are `%APPDATA%\postgresql\pgpass.conf`,
+  `.pg_service.conf`, `root.crt`, `postgresql.crt`, and `postgresql.key` in the
+  same directory; a `.pg_service.conf` of the home directory is taken where
+  that directory has none. Nothing of this was tried on Windows.
+- A certificate of the client at its usual place counts only with its key, and
+  a file for TLS at its usual place only if it is there.
 - `PGHOST`, `PGPORT`, `PGDATABASE`, `PGSSLMODE`, and `PGOPTIONS` change nothing: the
   address says where, and tfbraid says how.
 - In GitHub Actions, write the password from a secret into a file under
@@ -269,19 +281,41 @@ the address needs a certificate for that address. The one exception is an addres
 loopback written as a number, `127.0.0.1` or `[::1]`: it is the same machine, and the
 connection has no TLS. `localhost` is a name, and gets TLS.
 
-**The tables.** A command that writes makes the schema if it is missing, and the
-tables if the schema has none, when its role may. So does the first plan, to hold
-the key for its digest, and says so on standard error: `there was no log at
-postgres://..., and this plan made one`. Where the roles of the jobs are not to
-create anything, which is the safer setup, the owner of the schema makes them
-once, with the file [`schema.sql`](../../internal/coord/postgres/schema.sql) of the
-version of tfbraid in use:
+Without TLS nothing says who listens at the port. So at a loopback address the
+role proves itself with SCRAM (`scram-sha-256` in `pg_hba.conf`) and in no
+other way, whatever `PGREQUIREAUTH` says: with it the password does not leave
+tfbraid, and the server must know it too. A server there that asks for the
+password itself (`password`), for its MD5 hash (`md5`), or for nothing (`trust`)
+is refused. Give the role a password, with `password_encryption =
+scram-sha-256`, which is the default since PostgreSQL 14.
+
+**The tables.** With separate roles for the jobs, which is the safer setup, the
+owner of the schema makes the tables once, with the file
+[`schema.sql`](../../internal/coord/postgres/schema.sql) of the version of
+tfbraid in use, and the roles of the jobs create nothing:
 
 ```bash
 psql -v ON_ERROR_STOP=1 -1 -c 'CREATE SCHEMA tfbraid_prod' -c 'SET search_path TO tfbraid_prod' -f schema.sql
 ```
 
-Then the roles get no more than this. The names are examples; three roles are
+tfbraid makes them itself only for a setup in which **one role does everything**,
+because whoever makes a table owns it: the owner may rewrite and drop it, and no
+other role may read it until somebody grants that.
+
+- A command that writes (an apply, a land, ...) makes the schema if it is
+  missing, and the tables if the schema has none, when its role may.
+- A plan makes the tables, to hold the key for its digest, only in a schema
+  that is there and that its role owns, and says so on standard error: `there
+  was no log at postgres://..., and this plan made one`. It never makes a
+  schema, and makes nothing in a schema of another role, whatever it may
+  create: the tables of the registry would belong to the least trusted job. It
+  then goes on without a digest, until the tables are there.
+- So for one role: `CREATE SCHEMA tfbraid_prod AUTHORIZATION tfbraid`, once,
+  and the first plan has a digest to approve.
+- A plan at a standby, or at a server in recovery, writes nothing and goes on:
+  with the key if the primary has one, else without a digest.
+
+With separate roles, the roles get no more than this. The names are examples; three roles are
 three jobs, and one role with the rights of an apply is enough where one job does
 everything:
 
@@ -322,8 +356,10 @@ only read open sessions that only read.
 **When the answer to a write is lost.** A connection can break after tfbraid sent
 a commit and before the answer came. tfbraid then connects again and looks: the
 change of the list of transactions is found by a mark that it left, and the command goes on, or it is not there,
-and the command says that nothing was stored. Where the server cannot be reached
-again within 45 seconds, the command ends with `the answer of Postgres to the commit
+and the command says that nothing was stored. It has ten seconds to connect, and
+then waits for up to 45 seconds until the server has ended what was left of the
+first connection, which the server does after 30. Where the server cannot be
+reached or does not answer in that time, the command ends with `the answer of Postgres to the commit
 did not come, so it cannot be told whether this was stored`. That is what it means: look
 with `tfbraid status` and `tfbraid show <tx>` before you run anything again, and
 run `tfbraid recover <tx>` for a transaction that an apply left behind.

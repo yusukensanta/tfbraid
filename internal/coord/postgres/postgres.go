@@ -42,12 +42,17 @@ const schemaVersion = 1
 var keptSwaps int64 = 1024
 
 // How long one call may take, with the connection that it may need first; and
-// how long a swap whose commit was not answered looks for what became of it.
-// Tests shorten them.
+// how long a swap whose commit was not answered waits for the lock of the
+// registry when it looks for what became of it: longer than the server lets
+// the session of the swap stand (idleInTransaction). Connecting comes before
+// that wait, and has its own time. Tests shorten them.
 var (
 	callTimeout   = time.Minute
 	settleTimeout = 45 * time.Second
 )
+
+// endTimeout is for what ends a connection that is no longer needed.
+const endTimeout = 5 * time.Second
 
 // store is a log that is open.
 type store struct {
@@ -123,10 +128,16 @@ func OpenReadOnly(ctx context.Context, at Address) (coord.Coordinator, error) {
 // OpenForPlan is OpenReadOnly with the one write that a plan is allowed
 // (DESIGN.md 13.6): the key for digests, without which there is nothing to
 // approve before something was applied. Where the schema has no tables, the
-// plan makes them to hold the key, if its role may, and made says that this
-// call made them. Where the role may not make tables or insert the key, or
-// the server only reads, the plan goes on with what OpenReadOnly returns, and
-// DigestKey says that there is no key.
+// plan makes them to hold the key, and made says that this call made them.
+// It does so only in a schema that is there and that its role owns: whoever
+// makes tables owns them, and tables that the role of a plan owns are tables
+// that the least trusted job can rewrite, and that the other roles have no
+// rights on. So that is for the setup in which one role does everything. A
+// plan never makes the schema.
+//
+// Where the role does not own the schema, may not insert the key, or the
+// server only reads, as a standby does, the plan goes on with what
+// OpenReadOnly returns, and DigestKey says that there is no key.
 func OpenForPlan(ctx context.Context, at Address) (c coord.Coordinator, made bool, err error) {
 	c, err = OpenReadOnly(ctx, at)
 	if err != nil && !errors.Is(err, coord.ErrNoLog) {
@@ -138,11 +149,17 @@ func OpenForPlan(ctx context.Context, at Address) (c coord.Coordinator, made boo
 	} else if !errors.Is(keyErr, coord.ErrReadOnly) {
 		return nil, false, errors.Join(keyErr, c.Close())
 	}
-	mayNot := func(err error) bool { return state(err) == "42501" || state(err) == "25006" }
+	// A server in recovery takes no transaction that writes, and says so
+	// with a code that means many things.
+	if standby, askErr := r.log.inRecovery(ctx); askErr != nil {
+		return nil, false, errors.Join(askErr, c.Close())
+	} else if standby {
+		return c, false, err
+	}
 	if !r.found {
 		var writeErr error
-		switch made, writeErr = r.log.create(ctx); {
-		case mayNot(writeErr):
+		switch made, writeErr = r.log.create(ctx, true); {
+		case errors.Is(writeErr, errNotOwner), mayNot(writeErr):
 			return c, false, err
 		case writeErr != nil:
 			return nil, false, errors.Join(writeErr, c.Close())
@@ -161,6 +178,30 @@ func OpenForPlan(ctx context.Context, at Address) (c coord.Coordinator, made boo
 		err = nil
 	}
 	return c, made, err
+}
+
+// mayNot reports whether the server refused a write because of who asks or
+// of what the server is: a right that is missing, a session or a server that
+// only reads, or a server in recovery, which does not let a transaction be
+// set to write (0A000 is its answer to that statement).
+func mayNot(err error) bool {
+	switch state(err) {
+	case "42501", "25006", "0A000":
+		return true
+	}
+	return false
+}
+
+// errNotOwner is why a plan made no tables.
+var errNotOwner = errors.New("the schema is not there, or the role of this plan does not own it")
+
+// inRecovery reports whether the server is a standby, or is recovering.
+func (s *store) inRecovery(ctx context.Context) (bool, error) {
+	read, cancel := s.read(ctx, "open the log in Postgres")
+	defer cancel()
+	var yes bool
+	err := read.one([]any{&yes}, "SELECT pg_is_in_recovery()")
+	return yes, err
 }
 
 // session runs statements for one call, on the pool or in a transaction, and
@@ -298,7 +339,7 @@ func (s *store) init(ctx context.Context) error {
 		return err
 	}
 	if !found {
-		if _, err := s.create(ctx); err != nil {
+		if _, err := s.create(ctx, false); err != nil {
 			return err
 		}
 	}
@@ -316,8 +357,9 @@ func (s *store) init(ctx context.Context) error {
 
 // create makes the schema, if there is none, and the tables. Processes that
 // start together do it one after the other, and all but the first find it
-// done.
-func (s *store) create(ctx context.Context) (made bool, err error) {
+// done. For a plan it makes the tables only, and only in a schema that the
+// role of the session owns; else the error is errNotOwner.
+func (s *store) create(ctx context.Context, plan bool) (made bool, err error) {
 	const what = "make the tables of the log in Postgres"
 	err = s.transaction(ctx, what, func(tx session) error {
 		// Also for a plan, whose session only reads otherwise.
@@ -334,7 +376,15 @@ func (s *store) create(ctx context.Context) (made bool, err error) {
 		if err := tx.one([]any{&there}, "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)", s.at.Schema); err != nil {
 			return err
 		}
-		if !there {
+		if plan {
+			var owns bool
+			err := tx.one([]any{&owns}, "SELECT pg_catalog.pg_get_userbyid(nspowner) = current_user FROM pg_namespace WHERE nspname = $1", s.at.Schema)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !owns {
+				return errNotOwner
+			} else if err != nil {
+				return err
+			}
+		} else if !there {
 			if _, err := tx.exec(s.at.fmt("CREATE SCHEMA %s")); err != nil {
 				return err
 			}
@@ -501,7 +551,9 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 }
 
 // settle finds out what became of a swap whose commit was not answered, on a
-// connection of its own. It waits for the lock on the row of the registry,
+// connection of its own, which it has ten seconds to make (connectTimeout).
+// It then waits for the lock on the row of the registry for up to
+// settleTimeout,
 // which the transaction of the swap held: once it has the lock, that
 // transaction has ended, one way or the other. The row that the swap
 // inserted with its ID then tells which way.
@@ -513,8 +565,15 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 // that the row is gone.
 func (s *store) settle(ctx context.Context, version int64, id string, doubt error) error {
 	// Also for a command that was interrupted: it still records what it did.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	// The time is for connecting, for the wait, and for the few statements
+	// around it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectTimeout+settleTimeout+endTimeout)
 	defer cancel()
+	ended := func(end func(context.Context) error) {
+		ctx, cancel := context.WithTimeout(context.Background(), endTimeout)
+		defer cancel()
+		end(ctx)
+	}
 	unknown := func(err error) error {
 		return fmt.Errorf("%w; and looking for what became of it failed: %w", doubt, err)
 	}
@@ -523,16 +582,19 @@ func (s *store) settle(ctx context.Context, version int64, id string, doubt erro
 	if err != nil {
 		return unknown(failed(what, err))
 	}
-	defer conn.Close(context.WithoutCancel(ctx))
+	defer ended(conn.Close)
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return unknown(failed(what, err))
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx)) // it wrote nothing
+	defer ended(tx.Rollback) // it wrote nothing
 	// The session of the swap can hold the lock for as long as the server
 	// lets a transaction wait for its next statement, which is what a commit
-	// that never arrived leaves behind. This waits for longer than that.
-	if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", strconv.FormatInt(settleTimeout.Milliseconds(), 10)); err != nil {
+	// that never arrived leaves behind. This waits for longer than that: so
+	// for this transaction neither the wait for a lock nor the statement
+	// that waits ends at the time that a session has otherwise.
+	wait := strconv.FormatInt(settleTimeout.Milliseconds(), 10)
+	if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)", wait); err != nil {
 		return unknown(failed(what, err))
 	}
 	var current int64

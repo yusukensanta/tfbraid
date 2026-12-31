@@ -7,8 +7,10 @@
 -- database transaction. No column holds a resource attribute value: see
 -- DESIGN.md 13.10.
 --
--- tfbraid runs this file when a command that writes, or a plan, finds no
--- table meta in the schema of its address, and its role may create tables there. Where it
+-- tfbraid runs this file when a command that writes finds no table meta in
+-- the schema of its address and its role may create tables there, and when a
+-- plan finds none in a schema that its role owns. Whoever runs it owns the
+-- tables: that is for one role that does everything. Where it
 -- may not, the owner of the schema runs it once, by hand:
 --
 --   psql -v ON_ERROR_STOP=1 -1 -c 'CREATE SCHEMA tfbraid_prod' \
