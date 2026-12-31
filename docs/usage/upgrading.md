@@ -42,6 +42,24 @@ whole for it. And where a creation leaves `region`, `zone`, or `location` to the
 it waits for every other new object of its type and name. All of this is over when the
 last transaction of the older version has ended.
 
+Upgrading from v0.6.0 or older, if you use the Azure provider: this version has rules
+for 58 of its resource types ([policy-azure.md](../policy-azure.md)). A change of a
+resource of one of them claims more than before, and can wait for another change where
+it did not: a new subnet for every other change of its virtual network, a record set
+for a change of its zone, a secret for a change of its vault. A parent that is named by
+its name is claimed by the name alone, so such a change also waits for one in a parent
+of the same name in another resource group. A virtual network with a `subnet` argument
+takes the whole state for itself whenever a subnet in that argument is new or changed,
+with the note `EXCLUSIVE_CHANGE`; subnets that are resources of their own do not. With
+a version of the provider that has no `storage_account_id` for
+`azurerm_storage_container`, as 4.0.1 and 3.117.1, every change of a container takes
+the whole state, until `.tfbraid/policy.yaml` has a rule for the type that fits
+([Changing a rule](../policy-azure.md#changing-a-rule)). What an older version reserved
+lacks the new claims, and is protected as it was before. In strict mode it does not
+meet this version where both write resources of one such type and of different objects:
+this version no longer claims the type as a whole for it. All of this is over when the
+last transaction of the older version has ended.
+
 Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
 next action `recover` with its command. Before, each ended with an error and exit code

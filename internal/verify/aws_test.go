@@ -14,8 +14,9 @@ import (
 )
 
 // These tests are about the rules in builtin.yaml for the provider
-// hashicorp/aws. policy_test.go is about the format, and google_test.go about
-// the rules for hashicorp/google.
+// hashicorp/aws. policy_test.go is about the format, google_test.go about the
+// rules for hashicorp/google, and azure_test.go about those for
+// hashicorp/azurerm.
 
 const (
 	awsSchemaFile = "testdata/aws-schema.json"
@@ -151,8 +152,8 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 	}
 
 	for _, typ := range policy.Types() {
-		if !strings.HasPrefix(typ, "aws_") && !strings.HasPrefix(typ, "google_") {
-			t.Errorf("%s: the built-in policy has rules for hashicorp/aws and hashicorp/google only; add the schema of another provider before a rule for it", typ)
+		if !strings.HasPrefix(typ, "aws_") && !strings.HasPrefix(typ, "google_") && !strings.HasPrefix(typ, "azurerm_") {
+			t.Errorf("%s: the built-in policy has rules for hashicorp/aws, hashicorp/google, and hashicorp/azurerm only; add the schema of another provider before a rule for it", typ)
 		}
 	}
 	matchesSchema(t, policy, schema, awsTypes(policy), awsSchemaFile, awsSchemaHelp)

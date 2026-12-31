@@ -102,6 +102,11 @@ A change of the built-in rules for Google Cloud has no such run yet.
 with plans that the provider made without an engine;
 `internal/verify/testdata/googleplan/main.go` says how to write both again.
 
+A change of the built-in rules for Azure has no such run either.
+`go test ./internal/verify` compares them with the schema of the provider and
+with plans that an engine made with the released provider, without Azure;
+`internal/verify/testdata/azureplan/main.go` says how to write both again.
+
 A change of the built-in policy for AWS needs a third program. It applies
 resources of every type that has a rule, with the AWS provider against moto,
 and fails when the provider changes something that the keys of the plan do not

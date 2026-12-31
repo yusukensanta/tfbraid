@@ -17,6 +17,11 @@
 // It stops without output if the policy names a type that the provider does
 // not have. It never guesses: what is not in the schema is not written.
 //
+// With -provider hashicorp/azurerm it writes azurerm-schema.json, from the
+// schema and the lock file that testdata/azureplan writes with an engine. That
+// extract also has what is inside an attribute that is a list or a set of
+// objects: the provider writes blocks so, and a rule names one (`subnet.*.id`).
+//
 // With -provider hashicorp/google it writes google-schema.json, for the types
 // whose names begin with "google_". The schema of that provider was not
 // printed by an engine: testdata/googleplan says how it was written, and
@@ -44,6 +49,7 @@ func main() {
 	provider := flag.String("provider", "hashicorp/aws", "the provider whose types are written")
 	version := flag.String("version", "", "the version of the provider, where the directory has no .terraform.lock.hcl")
 	flag.Parse()
+	objects = *provider == "hashicorp/azurerm"
 	out, err := run(*dir, *provider, *version)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "awsschema:", err)
@@ -81,7 +87,7 @@ func run(dir, provider, version string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	// A provider names its types after itself: aws_, google_.
+	// A provider names its types after itself: aws_, google_, azurerm_.
 	prefix := provider[strings.LastIndex(provider, "/")+1:] + "_"
 	data, err := os.ReadFile(filepath.Join(dir, "schema.json"))
 	if err != nil {
@@ -177,11 +183,42 @@ func flatten(b block, prefix string, out map[string]string) {
 			continue
 		}
 		out[prefix+name] = typeName(a.Type)
+		if objects {
+			for inner, t := range objectsOf(a.Type) {
+				out[prefix+name+"."+inner] = typeName(t)
+			}
+		}
 	}
 	for name, bt := range b.BlockTypes {
 		out[prefix+name] = "block " + bt.NestingMode
 		flatten(bt.Block, prefix+name+".", out)
 	}
+}
+
+// objects says that the extract also has what is inside an attribute that is a
+// list or a set of objects. Only the rules for hashicorp/azurerm name such a
+// path, and the extracts of the other providers stay as they are.
+var objects bool
+
+// objectsOf returns the attributes of the objects that a list or a set of
+// objects holds, by name. Some providers write a block as such an attribute,
+// as hashicorp/azurerm does for the subnets of a virtual network, and a rule
+// can name what is inside (`subnet.*.id`). It is nil for any other type.
+func objectsOf(raw json.RawMessage) map[string]json.RawMessage {
+	var parts []json.RawMessage
+	var kind string
+	if json.Unmarshal(raw, &parts) != nil || len(parts) != 2 || json.Unmarshal(parts[0], &kind) != nil || kind != "list" && kind != "set" {
+		return nil
+	}
+	var element []json.RawMessage
+	if json.Unmarshal(parts[1], &element) != nil || len(element) < 2 || json.Unmarshal(element[0], &kind) != nil || kind != "object" {
+		return nil
+	}
+	var attributes map[string]json.RawMessage
+	if json.Unmarshal(element[1], &attributes) != nil {
+		return nil
+	}
+	return attributes
 }
 
 // byKind turns path to kind into kind to paths, sorted and joined by spaces,
