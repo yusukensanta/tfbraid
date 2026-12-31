@@ -224,7 +224,9 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 		t.Errorf("a command in two lines, and nothing altered: %v", err)
 	}
 	gitScript(t, repo, "echo false > ci/run.sh")
-	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err == nil || !strings.Contains(err.Error(), notAsBase) {
+	// A tracked file that is not as the commit has it: the command is read
+	// as with another commit, in its two lines.
+	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err == nil || !strings.Contains(err.Error(), "the files here are not those of the commit") {
 		t.Errorf("a command in two lines, not committed: %v", err)
 	}
 }

@@ -257,9 +257,40 @@ echo false > ci/lib.sh; git commit -q -a -m change; echo true > made`)
 	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err != nil {
 		t.Errorf("in a checkout of the base: %v", err)
 	}
-	gitScript(t, repo, "echo other > ci/creds.sh")
-	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err == nil || !strings.Contains(err.Error(), "the base does not have it as it is here") {
-		t.Errorf("not committed, in a checkout of the base: %v", err)
+	// A file that git does not track is of the job, and changes nothing of that.
+	gitScript(t, repo, "echo t > made; echo t > root/untracked")
+	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err != nil {
+		t.Errorf("in a checkout of the base, with files of the job: %v", err)
+	}
+	// The commit is the base, and a file that git tracks is not as the commit
+	// has it: in the work tree, in the index alone, or by a merge that is not
+	// committed. The files can be of a change then, and the command is read
+	// as with another commit. One that names nothing of the checkout passes.
+	outside := filepath.Join(t.TempDir(), "settings")
+	if err := os.WriteFile(outside, []byte("[default]\ncredential_process = /usr/local/bin/creds --json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, script := range map[string]string{
+		"another file in the work tree": "echo false > ci/lib.sh",
+		"the file itself":               "echo other > ci/creds.sh",
+		"in the index alone":            "echo false > ci/lib.sh; git add ci/lib.sh; echo true > ci/lib.sh",
+		"a file that is gone":           "rm ci/helper.json",
+		"a merge that is not committed": "git merge -q --no-commit --no-ff change",
+	} {
+		gitScript(t, repo, "git merge --abort 2>/dev/null || true; git reset -q --hard main; "+script)
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", file)
+		if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err == nil || !strings.Contains(err.Error(), names) || !strings.Contains(err.Error(), "the files here are not those of the commit") {
+			t.Errorf("%s, in a checkout of the base: %v", name, err)
+		}
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", outside)
+		if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err != nil {
+			t.Errorf("%s, and a program outside: %v", name, err)
+		}
+	}
+	gitScript(t, repo, "git merge --abort 2>/dev/null || true; git reset -q --hard main")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", file)
+	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main"); err != nil {
+		t.Errorf("in a checkout of the base again: %v", err)
 	}
 	t.Chdir(wd)
 	for _, rep := range reports {

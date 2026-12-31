@@ -333,13 +333,22 @@ func inPath(program string, lead func(name string) []string) []string {
 	return out
 }
 
-// anotherCommit reports whether another commit than base is checked out in
-// the repository. Where the checkout is the base, nothing is of a change.
+// anotherCommit reports whether the files of the work tree can be of a
+// change: another commit than base is checked out in the repository, or the
+// commit is the base and a file that git tracks is not as the commit has it,
+// in the work tree or in the index, as while a merge is not committed. Git is
+// asked for the files that it tracks alone: a file that a step of the job
+// wrote, which git does not track, says nothing here. Where the checkout is
+// the base and as the base has it, nothing is of a change.
 func anotherCommit(ctx context.Context, repo, base string) (bool, error) {
 	is, err := config.ResolveCommit(ctx, repo, base)
 	if err != nil {
 		return false, err
 	}
-	head, err := config.ResolveCommit(ctx, repo, "HEAD")
-	return err != nil || head != is, nil
+	if head, err := config.ResolveCommit(ctx, repo, "HEAD"); err != nil || head != is {
+		return true, nil
+	}
+	// Without the lock that lets git write down what it found: this reads.
+	differs, err := gitWith(ctx, repo, []string{"GIT_OPTIONAL_LOCKS=0"}, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked")
+	return differs != "", err
 }
