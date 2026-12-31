@@ -149,8 +149,9 @@ Parallel is the default. A transaction waits only when:
 
 In strict mode more changes conflict, and so wait (13.9). Some answers are
 `blocked` and no wait ends them: `STALE_BASE`, `STATE_DRIFT`,
-`MERGED_NOT_APPLIED`, and a transaction in the way that is QUARANTINED, which
-only recover moves; 13.11 says what each one asks for.
+`MERGED_NOT_APPLIED` where no other apply of the pull request holds the
+resources, and a transaction in the way that is QUARANTINED, which only
+recover moves; 13.11 says what each one asks for.
 
 ### 3.8 Guarantees and their limits
 Within one coordination scope (one state):

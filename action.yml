@@ -198,7 +198,8 @@ inputs:
       included, so it is for repositories where only trusted people can open pull requests.
       Required for command comment, and for command approval, which only reads with it
       (actions: read, contents: read, pull-requests: read). Required for command merge (contents: write, and
-      pull-requests: write for the comment on a refusal): the token of the job, or of an app
+      pull-requests: write for the comment on a refusal; after an approval by a comment
+      actions: read as well, for the check of the approval): the token of the job, or of an app
       that may bypass no rule, never that of an administrator.
     default: ""
   comment-author:
@@ -320,7 +321,8 @@ outputs:
   merged:
     description: >-
       For merge, "true" if the pull request is merged at the commit that was applied, by this
-      run or by someone else. "false" after a refusal, and the step has failed then.
+      run or by someone else. "false" after a refusal, and the step has failed then. An input
+      that is wrong ends the step before that, with an error and no output.
     value: ${{ steps.merge.outputs.merged }}
   merge-commit:
     description: For merge, the commit of the base branch that GitHub names for the merge
