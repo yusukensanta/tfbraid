@@ -9,6 +9,7 @@ Processes find each other through the coordinator.
 | CI with separate runners | `s3://bucket/prefix` | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`; conditional writes |
 | CI with separate runners | `gcs://bucket/prefix` | a role with the permissions [below](#a-coordinator-in-google-cloud-storage). Tried with an emulator only |
 | CI with separate runners | `azblob://account/container/prefix` | a role with the rights [below](#a-coordinator-in-azure-blob-storage). Tried with an emulator only |
+| CI with separate runners, without object storage or with many changes at once | `postgres://host:port/database/schema` | a database, and a role with the rights [below](#a-coordinator-in-postgres). Tried with PostgreSQL 16 and 18 on one machine, and with no managed service |
 | One machine | `sqlite:/path/to/log.db` | a local disk |
 
 The state bucket with its own prefix is a good place. With S3, plan needs read
@@ -211,6 +212,191 @@ that is already there, for a version that no blob has, and for a version where t
 whether a token for the one account is given and taken by each of the ways; and the roles above
 with their condition. [ADR 0013](../adr/0013-azure-blob-over-the-rest-api.md) has what is expected and how that is known.
 
+## A coordinator in Postgres
+
+```bash
+tfbraid plan -base origin/main -coordinator postgres://db.example.com/infra/tfbraid_prod
+```
+
+The address has the host, the port if it is not 5432, the database, and a schema,
+and nothing else. **An address with a user, a password, or an option is refused,**
+and no message repeats it: an address is printed in logs and in the comment of a pull
+request. `postgresql://` and a connection string of words (`host=... user=...`) are
+refused too. tfbraid does not derive this coordinator from a `pg` backend: name it,
+with `-coordinator`, `TFBRAID_COORDINATOR`, or `coordinator` in the file of
+[the settings](settings.md).
+
+- The host is a DNS name in lower case, an IPv4 address, or an IPv6 address in
+  brackets. One host: no list, and no socket of the machine.
+- The schema begins with a lower-case letter and has lower-case letters, digits, and `_`,
+  63 characters at most, and does not begin with `pg_`.
+- **One schema is one coordinator, for one state.** Give each state, and each
+  workspace, a schema of its own. Nothing else belongs in the schema.
+
+**It was tried with PostgreSQL 16.16 and 18.7 on one machine**, with a password,
+and TLS with 16.16 only, and not with a managed service (RDS, Cloud SQL, Azure Database, Aurora,
+or another), not with a pooler such as PgBouncer between tfbraid and the
+server, not with a failover, not on Windows, and not with a server that is compatible
+with Postgres without being it. A standby was tried for a plan only. Try it with a state that does not matter first.
+[ADR 0016](../adr/0016-a-coordinator-in-postgres.md) has the reasons for what follows.
+
+**Who connects.** tfbraid reads what `psql` reads, from the environment of the job:
+
+| Variable | What it is |
+|---|---|
+| `PGUSER` | the role. Without it, the name of the user of the operating system |
+| `PGPASSFILE`, or `~/.pgpass` | a file with the password, in the form `host:port:database:role:password`. **Prefer it**: a file is not passed on to every program that the job starts |
+| `PGPASSWORD` | the password, where a file is not possible. It is in the environment of everything that the job starts, the engine and its providers included (see `-isolate` below) |
+| `PGSERVICE`, with `PGSERVICEFILE` or `~/.pg_service.conf` | a service, for the role (`user`) and its password (`password`). Its host, port, database, and `sslmode` are not taken: those of the address are. Its `options` and what it sets for the session are dropped. An entry that names a file or another service (`passfile`, `sslrootcert`, `sslcert`, `sslkey`, `sslcrl`, `sslcrldir`, `servicefile`, `service`) is refused: name files with the variables |
+| `PGSSLROOTCERT`, or `~/.postgresql/root.crt` | the certificates of the authorities that vouch for the server, where the roots of the system do not |
+| `PGSSLCERT` and `PGSSLKEY`, or `~/.postgresql/postgresql.crt` and `.key` | a certificate of the client, where the server asks for one |
+
+- None of these files may be a file of the repository, nor a link on the way to
+  it: a change could have put it there. The command stops, lists the five
+  variables, and names the file. A path that is not whole is taken from the
+  directory in which tfbraid runs, as `psql` takes it, and is compared as that
+  file.
+- The file with the password must have the mode 600 (`chmod 600`), as libpq asks:
+  one that its group or others can read or write is refused, where libpq
+  would ignore it. Not on Windows.
+- On Windows the usual places are `%APPDATA%\postgresql\pgpass.conf`,
+  `.pg_service.conf`, `root.crt`, `postgresql.crt`, and `postgresql.key` in the
+  same directory; a `.pg_service.conf` of the home directory is taken where
+  that directory has none. Nothing of this was tried on Windows.
+- A certificate of the client at its usual place counts only with its key, and
+  a file for TLS at its usual place only if it is there.
+- `PGHOST`, `PGPORT`, `PGDATABASE`, `PGSSLMODE`, and `PGOPTIONS` change nothing: the
+  address says where, and tfbraid says how.
+- In GitHub Actions, write the password from a secret into a file under
+  `$RUNNER_TEMP`, with mode 600, and set `PGPASSFILE` to it. Give the plan job a role
+  of its own, with the rights of a plan.
+
+**TLS.** The connection is encrypted, and the certificate of the server is checked
+against its name in the address (`sslmode=verify-full` of libpq), always. There is no
+setting that makes it weaker, and `PGSSLMODE` is not read. So the server needs a
+certificate for the name that the address has, and the job needs the authority that
+signed it: the roots of the system are enough for most managed services that have a
+public certificate, and `PGSSLROOTCERT` names a file where they are not. An IP address in
+the address needs a certificate for that address. The one exception is an address of
+loopback written as a number, `127.0.0.1` or `[::1]`: it is the same machine, and the
+connection has no TLS. `localhost` is a name, and gets TLS.
+
+Without TLS nothing says who listens at the port. So at a loopback address the
+role proves itself with SCRAM (`scram-sha-256` in `pg_hba.conf`) and in no
+other way, whatever `PGREQUIREAUTH` says: with it the password does not leave
+tfbraid, and the server must know it too. A server there that asks for the
+password itself (`password`), for its MD5 hash (`md5`), or for nothing (`trust`)
+is refused. Give the role a password, with `password_encryption =
+scram-sha-256`, which is the default since PostgreSQL 14.
+
+**The tables.** With separate roles for the jobs, which is the safer setup, the
+owner of the schema makes the tables once, with the file
+[`schema.sql`](../../internal/coord/postgres/schema.sql) of the version of
+tfbraid in use, and the roles of the jobs create nothing:
+
+```bash
+psql -v ON_ERROR_STOP=1 -1 -c 'CREATE SCHEMA tfbraid_prod' -c 'SET search_path TO tfbraid_prod' -f schema.sql
+```
+
+tfbraid makes them itself only for a setup in which **one role does everything**,
+because whoever makes a table owns it: the owner may rewrite and drop it, and no
+other role may read it until somebody grants that.
+
+- A command that writes (an apply, a land, ...) makes the schema if it is
+  missing, and the tables if the schema has none, when its role may.
+- A plan makes the tables, to hold the key for its digest, only in a schema
+  that is there and that its role owns, and says so on standard error: `there
+  was no log at postgres://..., and this plan made one`. It never makes a
+  schema, and makes nothing in a schema of another role, whatever it may
+  create: the tables of the registry would belong to the least trusted job. It
+  then goes on without a digest, until the tables are there.
+- So for one role: `CREATE SCHEMA tfbraid_prod AUTHORIZATION tfbraid`, once,
+  and the first plan has a digest to approve.
+- A plan at a standby, or at a server in recovery, writes nothing and goes on:
+  with the key if the primary has one, else without a digest.
+
+With separate roles, the roles get no more than this. The names are examples; three roles are
+three jobs, and one role with the rights of an apply is enough where one job does
+everything:
+
+<!-- the rights in Postgres -->
+```sql
+GRANT USAGE ON SCHEMA tfbraid_prod TO tfbraid_audit, tfbraid_plan, tfbraid_apply;
+GRANT SELECT ON ALL TABLES IN SCHEMA tfbraid_prod TO tfbraid_audit, tfbraid_plan, tfbraid_apply;
+GRANT INSERT ON tfbraid_prod.secrets TO tfbraid_plan, tfbraid_apply;
+GRANT INSERT ON tfbraid_prod.tx_events, tfbraid_prod.verifications, tfbraid_prod.attempts TO tfbraid_apply;
+GRANT INSERT, UPDATE ON tfbraid_prod.registry, tfbraid_prod.transactions, tfbraid_prod.leases TO tfbraid_apply;
+GRANT INSERT, DELETE ON tfbraid_prod.registry_swaps, tfbraid_prod.tx_keys, tfbraid_prod.tx_writes TO tfbraid_apply;
+```
+
+| Role | Commands | May |
+|---|---|---|
+| `tfbraid_audit` | status, show, export, `mode` alone, `reconcile -dry-run`, `recover -show` | read |
+| `tfbraid_plan` | plan | read, and store the key for digests once |
+| `tfbraid_apply` | apply, land, rollback, recover, reconcile, `mode aggressive` | read and write; it cannot delete a transaction, an event, a verification, or an attempt |
+
+- Each role also needs `CONNECT` on the database, which every role has unless
+  you took it away, and a line in `pg_hba.conf` or what the service has in its place.
+- No role of a job needs to own anything, to create anything, or to be a superuser.
+- `tfbraid_plan` can read the key for digests, as every role here can. Who has
+  the key and may write to the pull request can make a digest that passes for an
+  approved one, so the role of a plan is no role for code that nobody reviewed:
+  see `-isolate` below.
+- The server needs nothing special: the default isolation level, no extension.
+  A command opens four connections at most, and one more when it looks for a
+  write whose answer was lost.
+
+**What tfbraid sets** for its sessions, whatever the server or the role has: the
+search path is the schema and nothing else; a transaction has the isolation level
+`READ COMMITTED`; a statement, a wait for a lock, and a transaction that stands idle
+end after 30 seconds; `synchronous_commit` is on. A job that is stopped in the middle
+of a change therefore holds nothing in the database for longer than that. Commands that
+only read open sessions that only read.
+
+**When the answer to a write is lost.** A connection can break after tfbraid sent
+a commit and before the answer came. tfbraid then connects again and looks: the
+change of the list of transactions is found by a mark that it left, and the command goes on, or it is not there,
+and the command says that nothing was stored. It has ten seconds to connect, and
+then waits for up to 45 seconds until the server has ended what was left of the
+first connection, which the server does after 30. Where the server cannot be
+reached or does not answer in that time, the command ends with `the answer of Postgres to the commit
+did not come, so it cannot be told whether this was stored`. That is what it means: look
+with `tfbraid status` and `tfbraid show <tx>` before you run anything again, and
+run `tfbraid recover <tx>` for a transaction that an apply left behind.
+
+**Errors.** A report and the comment of a pull request have what tfbraid was doing
+and the code of the error (`SQLSTATE`), such as `42501, the role lacks a right`, and
+never the text of the server, which names roles and tables. The log of the run, on
+standard error, has that text, with the role, the database, and the host. No message has
+a password.
+
+**`-isolate`.** The engine is given none of the variables above, and none of the
+files: its home directory is empty. So the code of the change has no password
+for the database. It has the network of the job, though: a server that lets a role in
+without a password, by the address of the client, lets that code in too. Ask for a
+password or a certificate. Without `-isolate`, the engine and its providers inherit the
+environment of the job, with `PGPASSWORD` if it is set, and can read the files, as they
+can with the credentials of a cloud. `-isolate-credentials` is for AWS: it changes
+nothing here, and does not try whether the engine reaches the database.
+
+**Deleting.** tfbraid deletes no transaction and no history. Everything of one
+coordinator is in its schema: keep it as long as the state, back it up with the
+database, and drop the schema when the state or the workspace is gone
+([What can be deleted](#what-can-be-deleted)). Do not delete rows by hand: a
+transaction that holds a reservation needs its journal.
+
+**Messages of the setup:**
+
+- `The schema has no tables of tfbraid, and the role of this command may not make
+  them`: the owner runs `schema.sql`, as above.
+- `the log has schema version N, and this tfbraid knows version 1: a newer tfbraid
+  wrote it`: use that version in every job. There is one version of the tables so far,
+  and nothing that brings an older one to a newer one.
+- `the schema has a table meta that is not of tfbraid`: something else uses the
+  schema. Give tfbraid one of its own.
+- `the table registry has no row: it was deleted`: every command stops, a plan
+  too, because it could not see a conflict. Restore the row from a backup.
+
 ## Workspaces, and one coordinator for each state
 
 A coordinator is for one state. When tfbraid derives it, every
@@ -347,7 +533,7 @@ reconcile refuse it there; the [commands that only read](#commands-that-only-rea
 
 Plan, status, export, show, `mode` alone, `reconcile -dry-run`,
 and `recover -show` reserve nothing and record nothing, and leave the coordinator
-as it is. In a bucket or a container, read access is enough. With SQLite, the file is opened
+as it is. In a bucket or a container, read access is enough; in Postgres, `SELECT`. With SQLite, the file is opened
 read-only: they do not bring a file of an older tfbraid to the form of their
 own version, so looking at it locks nobody out.
 
@@ -356,7 +542,9 @@ own version, so looking at it locks nobody out.
   is the object `digest-key.json`. With SQLite, a plan makes the file if it is
   not there, with the key and no transaction, and says so on standard error:
   `there was no log at sqlite:..., and this plan made one`. A plan that may not
-  write goes on without a digest.
+  write goes on without a digest. In Postgres, a plan makes the tables if the
+  schema has none and its role may, and stores the key if it may insert into the
+  table `secrets`; it writes nothing else, in a session that only reads otherwise.
 - **Where nothing was ever recorded**, also where only a plan ever was,
   `status`, `export`, `show`, `mode`, and `recover -show` end with exit code 1 and name the
   place in the log, instead of an empty list or rates of nothing. Plan and
@@ -418,7 +606,8 @@ than it. Afterwards:
   attempts and verifications those lists are just shorter, and nothing says
   that they were longer.
 
-With SQLite, all of this is in one file: keep it.
+With SQLite, all of this is in one file: keep it. In Postgres it is in the
+tables of one schema, and tfbraid deletes no row of the history: keep them.
 
 **When you delete a workspace, delete its coordinator.** It is the one case in
 which `registry.json` goes, and then all of it goes. A coordinator is for one
@@ -443,5 +632,8 @@ refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
   tfbraid then says that it was deleted.
 - SQLite: the file `.terraform/tfbraid-<name>.db` of the root module, while no
   command runs, and `tfbraid-<name>.db-journal` if it is there.
+- Postgres: the schema of that workspace, `DROP SCHEMA tfbraid_preview_12 CASCADE`,
+  by its owner, while no command runs. Look first at which schema it is: the
+  statement asks nothing.
 
 The history of the workspace is lost with it: rollback, `show`, and the rates.

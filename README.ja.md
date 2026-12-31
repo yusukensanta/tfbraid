@@ -144,7 +144,7 @@ plan はプルリクエストのコードを実行します。そのため、pla
 | **コマンド** | `plan`、`apply`、`land`、`status`、`show`、`recover`、`reconcile`、`rollback`、`export`、`mode` |
 | **GitHub Action で使えるもの** | `show` と `mode` を除くすべて。`recover` は、1つのトランザクションの復旧だけを行う。`rollback` は、1つのトランザクションを対象に、その plan のダイジェストで承認されたものだけを実行する。`land` には、変更のプルリクエストか、rollback の ID を指定する。マージ済みの変更の rollback は、それを打ち消すコミット(revert コミット)がブランチにプッシュされている場合にだけ Action から land でき、そうでなければ手元のマシンで land する |
 | **対応エンジン** | Terraform 1.6〜1.17、OpenTofu 1.6〜1.13。テストを実行しているのは、1.6 とそれぞれの最新3つのマイナーバージョン(Terraform 1.15〜1.17、OpenTofu 1.11〜1.13) |
-| **コーディネーター** | S3。Google Cloud Storage と Azure Blob Storage はエミュレーターでのみ確認。1台のマシン用にローカルの SQLite ファイル |
+| **コーディネーター** | S3。Google Cloud Storage と Azure Blob Storage はエミュレーターでのみ確認。Postgres は1台のマシン上の PostgreSQL 16 と 18 でのみ確認し、マネージドサービスでは未確認。1台のマシン用にローカルの SQLite ファイル |
 | **テストした範囲** | 組み込みリソース、およびエミュレーターに対する AWS プロバイダー。基本の流れは、各エンジンで実際の AWS アカウントでも確認 |
 
 1つのセキュリティグループに属する2つのルールのように、1つの実体に対する2つの変更が別々の

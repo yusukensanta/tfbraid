@@ -8,7 +8,7 @@ repository. Every field is optional:
 ```yaml
 version: 1
 engine: tofu                                  # terraform | tofu | auto
-coordinator: s3://my-bucket/tfbraid/v1/prod   # or gcs://…, azblob://…, sqlite:/path/to/log.db, or auto
+coordinator: s3://my-bucket/tfbraid/v1/prod   # or gcs://…, azblob://…, postgres://…, sqlite:/path/to/log.db, or auto
 allow_untested_engine: false
 inputs:                                       # what -input names, for every plan
   - terraform.tfvars

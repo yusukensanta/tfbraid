@@ -108,6 +108,64 @@ jobs:
       - if: failure()
         run: docker logs azurite
 
+  # The coordinator in Postgres against two servers, PostgreSQL 16 and 18. The
+  # role has a password that this run makes, in a file where libpq looks for
+  # it, as a job of a user has it: nothing but that file and PGUSER tells
+  # tfbraid who connects. The servers are reached at a loopback address, so
+  # without TLS: the tests of TLS need a server with a certificate and are not
+  # run here (CONTRIBUTING.md says how to run them).
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PGUSER: postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ~1.17.0
+          terraform_wrapper: false
+      - name: Start the servers
+        run: |
+          (umask 077 && openssl rand -hex 16 > "$RUNNER_TEMP/password")
+          docker run -d --name postgres16 -p 127.0.0.1:5416:5432 -e "POSTGRES_PASSWORD=$(cat "$RUNNER_TEMP/password")" \
+            postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+          docker run -d --name postgres18 -p 127.0.0.1:5418:5432 -e "POSTGRES_PASSWORD=$(cat "$RUNNER_TEMP/password")" \
+            postgres:18.7@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+          (umask 077 && printf '127.0.0.1:*:*:postgres:%s\n' "$(cat "$RUNNER_TEMP/password")" > "$RUNNER_TEMP/pgpass")
+          echo "PGPASSFILE=$RUNNER_TEMP/pgpass" >> "$GITHUB_ENV"
+          # The image starts a server to set itself up, which listens on a
+          # socket only, stops it, and starts the one that listens on the
+          # network: wait for that one.
+          for name in postgres16 postgres18; do
+            for _ in $(seq 60); do
+              if docker exec "$name" pg_isready -q -h 127.0.0.1; then continue 2; fi
+              sleep 1
+            done
+            echo "$name did not start" >&2
+            exit 1
+          done
+      - name: PostgreSQL 16
+        run: go test -race -count=3 -v ./internal/coord/postgres
+        env:
+          TFBRAID_POSTGRES_TEST: 127.0.0.1:5416/postgres
+      - name: PostgreSQL 18
+        run: go test -race -count=3 -v ./internal/coord/postgres
+        env:
+          TFBRAID_POSTGRES_TEST: 127.0.0.1:5418/postgres
+      # From plan to land with an engine.
+      - run: go test -count=1 -run Postgres -v ./cmd/tfbraid
+        env:
+          TFBRAID_POSTGRES_TEST: 127.0.0.1:5418/postgres
+          TFBRAID_TEST_ENGINE: terraform
+      - if: failure()
+        run: docker logs postgres16; docker logs postgres18
+
   # The whole flow with a real provider, the AWS provider against an emulator:
   # applies at the same time, a process killed during an apply, recover, retry,
   # land, and reconcile, and then what v0.2.1 to v0.2.3 fixed. The state and

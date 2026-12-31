@@ -9,7 +9,7 @@ This document describes the design, and not all of it is built. As of December
 |---|---|---|
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. A null value that reads back as an empty collection repeats the plan and is not called drift (seen with the AWS provider, on an emulator and on a real account). The base plan is not cached, on purpose. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. A resource that the change gives another provider alias is read through the new provider, which no plan of an engine does. A change of the settings of a provider is told apart from drift and holds the whole state, also where it comes only through a local, a variable, a module argument, or a file of the repository; not seen are what a data source finds, a file by an absolute path into the work tree, and credentials. A resource that is not found, and that may be where its provider looked before a change that was merged without an apply, stops the plan until the loss is accepted. All that is tested with a stand-in for a provider, and the stop with the AWS provider on an emulator as well. Not followed: the `depends_on` of a module call |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. The digest covers what the plan writes, the tree of the head commit, what the filters of git made of its files, what init fetched for it, and the losses that were accepted; an apply with a digest takes the head only as the full ID of a commit. Merging the pull request is a job of the action and not of the binary (13.7, "Merging"); it was tried on GitHub without a cloud, and not with a merge queue, on Enterprise Server, or with the token of an app. An approval comes from the reviewers of an environment or from a comment, checked by the action (13.10, ADR 0009 and 0011); both were tried on GitHub without a cloud and with one account. Not built: `apply_on: merge`. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. `land` asks git whether that commit has the change, and refuses if it certainly has not. Not built: a fetch inside tfbraid. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1). Strict mode needs format 4 of the registry |
-| Coordinator | 13.6 | SQLite, S3, GCS, and Azure Blob are built. A coordinator is for one state: the lineage is compared. Commands that only read leave it as it is. The three in object storage keep an index of the history. GCS and Azure Blob were tried with emulators only. Postgres is not built |
+| Coordinator | 13.6 | SQLite, S3, GCS, Azure Blob, and Postgres are built. A coordinator is for one state: the lineage is compared. Commands that only read leave it as it is. The three in object storage keep an index of the history. GCS and Azure Blob were tried with emulators only. Postgres was tried with PostgreSQL 16 and 18 on one machine, and with no managed service, no pooler, and no failover; its address has no place for a password, and its connection is always checked TLS, but to a loopback address ([ADR 0016](adr/0016-a-coordinator-in-postgres.md)). `coordinator: auto` does not derive it from a `pg` backend |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built. An object that a plan moves, by a `moved` block or by `count` or `for_each` put on or taken off, is committed under both addresses, a move alone too; a landing whose outputs read a resource with a pending move stops with an error of the engine (`-skip-outputs`). A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, for a root module behind a link or in a submodule, for one that git takes for a repository of its own, and for a change of the backend block; the backend is checked after init. `land` asks git whether the base branch has the change, and refuses a transaction that is PARTIAL. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit, and so is the name of the provider where a change gives a resource another one. Where the plan creates an object in place of one that was not found, and the creation fails, the state keeps the old entry. The paths of the inputs are remembered for a retry and for recover. Providers that only the state needs are installed for a plan, and a change is refused that would destroy with a provider whose settings are gone. The filters of git are applied, Git LFS among them; a pointer whose content is not there is refused, but for what `lfs.leave` of the base branch names, and outputs are not settled in a work tree that has one |
 | Recover | 13.7 | Built. It records who ran it. The GitHub Action runs it for one transaction, in a run started by hand or through the API (`command: recover`, 13.11); `-release`, `-state`, `-show`, and `-forget-base` are for a person at a machine. An entry stays, with a note, where the object was not found and the change gives its provider other settings or another alias, or where that cannot be told, and where an earlier change that was merged without an apply may have moved the object: settings are followed through locals, variables, module calls, and files of the repository, and not through credentials or the environment. Another object with the same ID in the new place is not taken for the old one. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. An object that is found by a name that types share is compared with the change (`import_check`), such as the engine of a cluster. What the attempt deleted, with a recorded end, stays out of the state whatever has its name since, but for the built-in provider. The built-in rules for AWS name import IDs for 64 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, and that object is another one than the attempt itself found there: an attempt records in the journal what it is about to write and what the state had (`write_planned`), so a retry has a "before" of its own. What is open is read from the last attempt and from what no recover has settled (`journal_settled`). An apply whose engine ended with a creation that has no end, could not write its state, or lost a provider, whose output was cut, or in which a creation failed after an interrupt, is left to recover (QUARANTINED) and not ended PARTIAL. An object that the change moves is read and committed under both addresses, and a replacement of a moved object is compared with the digest of that object in the journal. Recover writes nothing at an address that it leaves in doubt while the object there still exists, nor at one that a change gave another provider alias where that provider finds nothing. Not built: a digest of what identifies an object; a way to tell recover that a person looked and found nothing, short of `recover -release`. Not tested: a moved replacement whose old object is gone |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`, `mode`; `status -actor` and `-pr` list transactions that have ended, too; `show` prints the whole record of a transaction, with a schema of its own. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
@@ -1827,7 +1827,9 @@ the base branch (13.1, "A head that the base has already").
 
 ### 13.3 Transaction log schema
 [internal/coord/sqlite/schema.sql](../internal/coord/sqlite/schema.sql) is the
-normative schema. Its principles:
+normative schema.
+[internal/coord/postgres/schema.sql](../internal/coord/postgres/schema.sql) has
+the same tables for Postgres; it says what differs, and 13.6 why. Its principles:
 - One `registry` value decides everything; the other tables are history, written
   in the same database transaction. PLANNED and WAITING hold nothing, so no
   transaction is recorded in them. What a run that waited or was refused leaves
@@ -3196,7 +3198,7 @@ lifecycle rule may delete, and what is lost with it.
 | S3 | `PutObject` with `If-Match`; `If-None-Match: *` to create |
 | GCS | `ifGenerationMatch` |
 | Azure Blob | `If-Match` on the ETag; `If-None-Match: *` to create |
-| Postgres | `SELECT … FOR UPDATE` on the registry row |
+| Postgres | `SELECT … FOR UPDATE` on the registry row, then `UPDATE … WHERE version = …`, in one transaction |
 
 **Object storage.** Under the prefix given with `-coordinator`, by convention
 `tfbraid/v1/<scope>/`. tfbraid does not add or check the `v1`; whether the
@@ -3319,6 +3321,63 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   for, and what is read or started for them must not be of the repository. It was tried
   with an emulator, and not with a real account.
 
+**Postgres** ([ADR 0016](adr/0016-a-coordinator-in-postgres.md)). The address is
+`postgres://host[:port]/database/schema`: one schema is one coordinator, and its
+tables are those of 13.3.
+- *No password in the address.* An address is printed and is written into a
+  file in git, so its form has no place for a user, a password, or an option,
+  and one that has any is refused with a message that repeats nothing of it.
+  The role and the password come from where libpq takes them (`PGUSER`,
+  `PGPASSFILE` or `~/.pgpass`, `PGPASSWORD`, a service file). tfbraid finds
+  each file as the driver would, by a path that is not whole too, compares it
+  with the repository, and tells the driver which file it is: what is compared
+  is what is read. A service gives the role and its password; one that names
+  a file is refused. A file with passwords that others can read is refused.
+  The place of the address wins over the environment, and no setting of the
+  session is taken from there.
+- *TLS.* The connection is encrypted and the certificate is checked with the
+  name of the host, always; `PGSSLMODE` is not read. A loopback address
+  written as a number is the exception, and has none. There the role proves
+  itself with SCRAM only, so that whatever listens at the port gets no
+  password and must know it.
+- *The swap* locks the one row of `registry` (`SELECT … FOR UPDATE`), compares
+  the version, updates the row where the version is still that one, and inserts
+  the new version with a random ID into `registry_swaps`, whose primary key
+  refuses a second swap to it. The history is written in the same database
+  transaction, as in SQLite. Every transaction asks for `READ COMMITTED`, under
+  which a statement that waited for the lock sees the row as the swap before
+  left it; the default of the server does not matter. The other writes of a
+  transaction lock its row in `transactions`.
+- *A lost answer.* Where the answer to the commit of a swap does not come,
+  the write may be stored. tfbraid connects again and takes the lock of the
+  row, which it gets when the transaction of the swap has ended: the version
+  that did not change says "not stored", its ID in `registry_swaps` says
+  "stored", another ID there says conflict. It waits for that lock for up to
+  45 seconds, longer than the server lets the old session stand, after up to
+  ten seconds to connect. Where it cannot ask, or the ID
+  is gone after 1024 later swaps, the error says that it cannot be told, and
+  the command ends: `status` and `recover` are how a person goes on. No
+  command takes such a swap for stored or for refused.
+- *Timeouts.* The session ends a statement, a wait for a lock, and a
+  transaction that stands idle after 30 seconds, so a process that stops with
+  the lock holds it for no longer.
+- *The tables* are made by the owner of the schema with `schema.sql`, where
+  the jobs have roles of their own. Whoever makes a table owns it, so tfbraid
+  makes them only for one role that does everything: a command that writes
+  makes the schema and the tables if its role may, and a plan makes the tables
+  only in a schema that is there and that its role owns, never the schema.
+  The table `meta` has the schema version, 1, and a newer one is refused. The
+  database has no `CHECK` for the words of a column (13.3): they are checked
+  in Go, and a new word needs no change of a table by its owner.
+- *Rights.* A role that reads needs `SELECT`; a plan also `INSERT` on
+  `secrets`; an apply `INSERT` and `UPDATE`, and `DELETE` on the three tables
+  whose rows are replaced. None needs to own or create.
+  [usage/coordinator.md](usage/coordinator.md#a-coordinator-in-postgres) has
+  the statements, and a test runs the conformance tests with them.
+- A report has the SQLSTATE of an error and not the text of the server.
+- It was tried with PostgreSQL 16 and 18 on one machine, and not with a
+  managed service, a pooler, or a failover; a standby for a plan only.
+
 **Who asked, in the history.** A retry can be asked for by another actor, and
 of another pull request. The history of every store has those of the last
 reservation, as the registry does.
@@ -3340,7 +3399,10 @@ all stores:
   digest before anything was ever applied, and a digest needs the key;
   otherwise the first apply of a new place would have to be one that nobody
   approved. So a plan creates the key if there is none and it may. In object
-  storage that is `digest-key.json`. In SQLite it is a row that a log of any
+  storage that is `digest-key.json`. In Postgres it is a row of `secrets`, in a
+  transaction that may write within a session that only reads otherwise; where
+  the schema has no tables, the plan makes them first if its role owns the
+  schema. At a standby the plan writes nothing and goes on. In SQLite it is a row that a log of any
   supported schema can take without a migration; where there is no log, the
   plan makes one, at the schema of its version, with the key and the empty
   registry that every log has, and says so. If the plan may not write, for want
@@ -3397,7 +3459,7 @@ Whether a command only reads is decided in one place (`onlyReads` in
 `cmd/tfbraid`), for how the coordinator is opened and for the check of hosted
 runners (13.11).
 
-The SQLite implementation came first, S3 second, GCS third, Azure Blob Storage fourth; Postgres is planned ([#39](https://github.com/yusukensanta/tfbraid/issues/39)).
+The SQLite implementation came first, S3 second, GCS third, Azure Blob Storage fourth, Postgres fifth.
 
 **Versions.** Terraform >= 1.6 and OpenTofu >= 1.6. CI runs the assumption checks
 and contract tests on 1.6 and the three newest minors of each. An untested newer
@@ -7248,13 +7310,14 @@ lives on when tfbraid is killed. A container needs an image and a runtime.
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
-`-coordinator` is `s3://bucket/prefix`, `gcs://bucket/prefix`, `azblob://account/container/prefix`, or `sqlite:path`. If none is given and
+`-coordinator` is `s3://bucket/prefix`, `gcs://bucket/prefix`, `azblob://account/container/prefix`, `postgres://host:port/database/schema`, or `sqlite:path`. If none is given and
 none follows from the backend (see below), the report has no forecast and no
 transaction, and a line on standard error says why. A value that has none of these forms is an
 error that names the setting and does not repeat the value, not in the log either: it can be a connection
 string, or an address with a signature. A plan reserves nothing.
 The one thing that it may write to the coordinator is the digest key; it makes
-a SQLite log to hold it if there is none, and never migrates one (13.6,
+a SQLite log to hold it if there is none, and never migrates one; in
+Postgres it makes the tables if the schema has none and its role owns the schema (13.6,
 "Commands that only read").
 `-json` prints the report, and `-markdown file` writes the pull request comment.
 `-base`, in every command that has it, takes the base branch as the clone has
@@ -7769,7 +7832,7 @@ it is not worth trying ("When to try again", above).
 # .tfbraid/config.yaml — every field is optional
 version: 1
 engine: auto                 # terraform | tofu | auto
-coordinator: auto            # s3://bucket/prefix | gcs://bucket/prefix | azblob://account/container/prefix | sqlite:path | auto
+coordinator: auto            # s3://bucket/prefix | gcs://bucket/prefix | azblob://account/container/prefix | postgres://host:port/database/schema | sqlite:path | auto
 apply_on: pr                 # pr | merge
 mode: aggressive             # aggressive | strict
 proxy: off                   # off | observe | enforce
@@ -8319,6 +8382,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord/s3` | the requests of `object` for S3, and what is asked with the credentials of an engine (13.10) | object |
 | `internal/coord/gcs` | the requests of `object` for GCS over its JSON API, with the credentials of the environment | object, tokens, resend |
 | `internal/coord/azblob` | the requests of `object` for Azure Blob Storage over its REST API, with the credentials of the environment | object, tokens, resend |
+| `internal/coord/postgres` | the Coordinator in Postgres: the address, the files that a connection reads, the tables (`schema.sql`), the swap under a row lock, and what became of a commit that was not answered (ADR 0016) | coord, registry, errtext |
 | `internal/coord/tokens` | keeps the token of a client and renews it beside the requests | nothing |
 | `internal/coord/resend` | sends a request of such a client again where that can help: the waits, and when it gives up | nothing |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |

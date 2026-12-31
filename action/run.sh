@@ -112,7 +112,7 @@ coordinator=${INPUT_COORDINATOR:-${TFBRAID_COORDINATOR:-}}
 case $coordinator in
   sqlite:*)
     if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-      echo "tfbraid: warning: a sqlite coordinator exists on this runner only. Jobs on other runners cannot see it; use s3://bucket/prefix, gcs://bucket/prefix, or azblob://account/container/prefix."
+      echo "tfbraid: warning: a sqlite coordinator exists on this runner only. Jobs on other runners cannot see it; use s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or postgres://host:port/database/schema."
     fi
     ;;
 esac

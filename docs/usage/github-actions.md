@@ -84,7 +84,7 @@ action builds from source at the pinned commit.
 |---|---|---|
 | `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `recover`, `rollback`, `comment`, `approval`, or `merge` |
 | `working-directory` | plan, apply, land, status, reconcile, export, recover, rollback | the root module, default `.` |
-| `coordinator` | plan, apply, land, status, reconcile, export, recover, rollback | `s3://bucket/prefix`, `gcs://bucket/prefix`, or `azblob://account/container/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
+| `coordinator` | plan, apply, land, status, reconcile, export, recover, rollback | `s3://bucket/prefix`, `gcs://bucket/prefix`, `azblob://account/container/prefix`, or `postgres://host:port/database/schema`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land, reconcile, recover, rollback | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile, rollback | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
@@ -2306,7 +2306,7 @@ that waits for its reviewers holds nothing but the place in `concurrency`.
 What it sends is what every command that writes sends when it opens the
 coordinator. To S3, Google Cloud Storage, and Azure Blob Storage these are
 conditional writes of `probe.json` that the store refuses, which is the check
-that it honors conditions. A place that has no coordinator yet gets an empty
+that it honors conditions; Postgres needs no such check. A place that has no coordinator yet gets an empty
 one, with its key for digests, and the rollback then ends with the error that
 the transaction is not there: look at `TFBRAID_COORDINATOR` first. A SQLite
 log of an older version is brought to the schema of this one. The checkout of

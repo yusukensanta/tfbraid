@@ -63,7 +63,7 @@ func TestParse(t *testing.T) {
 		{"an engine that is a path", "engine: /usr/bin/tofu", File{}, `engine: "/usr/bin/tofu" is not one of terraform, tofu, auto`},
 		{"an engine without a value", "engine:", File{}, "engine: want one value"},
 		{"an engine that is a list", "engine: [tofu]", File{}, "engine: want one value"},
-		{"a coordinator by kind only", "coordinator: s3", File{}, `coordinator: want s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:path, or auto`},
+		{"a coordinator by kind only", "coordinator: s3", File{}, `coordinator: want s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, postgres://host:port/database/schema, or sqlite:path, or auto`},
 		{"a gcs coordinator", "coordinator: gcs://bucket/tfbraid/v1/prod", with(func(f *File) { f.Coordinator = "gcs://bucket/tfbraid/v1/prod" }), ""},
 		{"a gcs coordinator without a bucket", "coordinator: gcs://", File{}, "want s3://bucket/prefix, gcs://bucket/prefix"},
 		{"a gcs coordinator as gsutil writes it", "coordinator: gs://bucket/p", File{}, `coordinator: a coordinator in Google Cloud Storage is written gcs://bucket/prefix`},
@@ -71,6 +71,11 @@ func TestParse(t *testing.T) {
 		{"an azblob coordinator without a container", "coordinator: azblob://account", File{}, "want s3://bucket/prefix"},
 		{"an azblob coordinator without an account", "coordinator: azblob:///container/p", File{}, "want s3://bucket/prefix"},
 		{"an azblob coordinator as the backend is called", "coordinator: azurerm://account/container/p", File{}, "is written azblob://account/container/prefix"},
+		{"a postgres coordinator", "coordinator: postgres://db.example.com:5432/tfbraid/prod", with(func(f *File) { f.Coordinator = "postgres://db.example.com:5432/tfbraid/prod" }), ""},
+		{"a postgres coordinator without a port", "coordinator: postgres://db.example.com/tfbraid/prod", with(func(f *File) { f.Coordinator = "postgres://db.example.com/tfbraid/prod" }), ""},
+		{"a postgres coordinator without a schema", "coordinator: postgres://db.example.com/tfbraid", File{}, "is written postgres://host:port/database/schema"},
+		{"a postgres coordinator with a role", "coordinator: postgres://role@db.example.com/tfbraid/prod", File{}, "no user, no password, and no option"},
+		{"a postgres coordinator as libpq also takes it", "coordinator: postgresql://db.example.com/tfbraid/prod", File{}, "is written postgres://host:port/database/schema"},
 		{"a coordinator of an unknown kind", "coordinator: redis://host", File{}, "want s3://bucket/prefix"},
 		{"an s3 coordinator without a bucket", "coordinator: s3://", File{}, "want s3://bucket/prefix"},
 		{"a sqlite coordinator without a path", "coordinator: 'sqlite:'", File{}, "want s3://bucket/prefix"},
@@ -412,10 +417,14 @@ func TestWrongCoordinatorIsNotRepeated(t *testing.T) {
 		"DefaultEndpointsProtocol=https;AccountName=a;AccountKey=HIDDEN", "BlobEndpoint=https://a.example/;SharedAccessSignature=HIDDEN",
 		"HTTPS://a.blob.core.windows.net/c/p?sig=HIDDEN", "https://a.blob.core.windows.net/c/p?sig=HIDDEN", "a.blob.core.windows.net/c/p?sig=HIDDEN",
 		"azblob:a/c/p?sig=HIDDEN", "azblob://a?sig=HIDDEN", "azblob://a?sig=HIDDEN/c/p", "azblob://user:HIDDEN@a/c/p", "azurerm://a/c/p?sig=HIDDEN",
+		"postgres://role:HIDDEN@db.example.com/tfbraid/prod", "postgres://:HIDDEN@db.example.com/tfbraid/prod", "postgres://db.example.com/tfbraid/prod?password=HIDDEN",
+		"postgresql://role:HIDDEN@db.example.com:5432/tfbraid?sslmode=disable", "postgres://db.example.com/tfbraid?options=HIDDEN", "POSTGRES://db.example.com/tfbraid/HIDDEN",
+		"postgres://db.example.com/tfbraid/prod#HIDDEN", "postgres:host=db.example.com password=HIDDEN", "postgres://db.example.com/tfbraid/prod/HIDDEN",
+		"pg://db.example.com/HIDDEN", "postgres://db.example.com/tfbraid?password=HIDDEN/prod", "postgres://HIDDEN%40db.example.com/tfbraid/prod",
 		"s3://key:HIDDEN@bucket/p", "s3://bucket?X-Amz-Signature=HIDDEN", "gcs://bucket?x=HIDDEN/p", "gs://bucket/HIDDEN", "HIDDEN", "sqlite", "S3://bucket/HIDDEN",
 	} {
 		_, err := Parse([]byte("coordinator: '" + where + "'"))
-		if direct := CheckCoordinator(where); direct == nil || err == nil || strings.Contains(direct.Error()+err.Error(), "HIDDEN") || !strings.Contains(err.Error(), "coordinator: ") || !strings.Contains(err.Error(), Coordinators[:20]) && !strings.Contains(err.Error(), "is written gcs://") {
+		if direct := CheckCoordinator(where); direct == nil || err == nil || strings.Contains(direct.Error()+err.Error(), "HIDDEN") || !strings.Contains(err.Error(), "coordinator: ") || !strings.Contains(err.Error(), Coordinators[:20]) && !strings.Contains(err.Error(), "is written gcs://") && !strings.Contains(err.Error(), "is written postgres://") {
 			t.Errorf("%s: %v, %v", where, direct, err)
 		}
 	}

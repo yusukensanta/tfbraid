@@ -23,7 +23,7 @@ func TestAddressesOfGCS(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for where, want := range map[string]string{
 		"gs://bucket/team/scope": "is written gcs://bucket/prefix, as Terraform calls its backend",
-		"gcs:bucket/team":        "want s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:path",
+		"gcs:bucket/team":        "want s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, postgres://host:port/database/schema, or sqlite:path",
 		"gcs://bucket":           "empty prefix",
 		"gcs:///team":            "want s3://bucket/prefix",
 		"gcs://Bucket/team":      "is no name of a bucket",

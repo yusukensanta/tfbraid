@@ -156,7 +156,8 @@ that apply then committed; `show` still has that one.
 **Which rights on the bucket.** tfbraid has no roles of its own; give them to
 the jobs with the policy of the bucket or of their IAM roles. This is for S3; the same
 for Google Cloud Storage is under [The coordinator](coordinator.md#a-coordinator-in-google-cloud-storage), and so is
-that for [Azure Blob Storage](coordinator.md#a-coordinator-in-azure-blob-storage).
+that for [Azure Blob Storage](coordinator.md#a-coordinator-in-azure-blob-storage) and for
+[Postgres](coordinator.md#a-coordinator-in-postgres).
 
 | Who | On the prefix of the coordinator |
 |---|---|

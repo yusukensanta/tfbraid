@@ -43,7 +43,8 @@ inputs:
   coordinator:
     description: >-
       Where transactions are registered, the same for every job: s3://bucket/prefix,
-      gcs://bucket/prefix, or azblob://account/container/prefix.
+      gcs://bucket/prefix, azblob://account/container/prefix, or
+      postgres://host:port/database/schema.
       Defaults to the environment variable TFBRAID_COORDINATOR, then to .tfbraid/config.yaml
       of the base branch, then to a place beside the state, by the backend block.
     default: ""
