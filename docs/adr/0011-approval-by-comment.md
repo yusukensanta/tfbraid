@@ -13,7 +13,8 @@ removed since ([docs/validation](../validation/2026-12-assumptions.md#the-exampl
 says at which commit it was last there).
 Under "What the trial showed" is what is known from it, and what is not.
 The line that also approves a merge, and `command: merge` after a comment, are under
-"Decided on 27 December 2026": built, tested with the stand-in, and not tried on GitHub.
+"Decided on 27 December 2026": built, tested with the stand-in, and tried on GitHub on
+31 December 2026 with the method squash ("Tried on GitHub" below).
 
 This is the second way that [ADR 0009](0009-approval-on-github.md) names under
 "Consequences", for issue 151. What 0009 decided stays: where an environment can
@@ -506,13 +507,33 @@ All of "What it is worth" above, and:
   start a plan of it, unless the step has `self-approval: "true"`; whether they opened
   the pull request or pushed to its branch is asked after the file is read.
 
-### Not tried on GitHub
+### Tried on GitHub
 
 The scripts are tested with the stand-in for `gh`, and the example by tests of its
-structure. No run on GitHub has shown: that the event of a job late in the run still
-has the comment; that the token of a job with `contents: write` and `actions: read`
-gets every answer of the check; that the environment of the landing admits a run on
-`issue_comment`; and how long the check takes before a merge.
+structure. When this was decided, no run on GitHub had shown four things. A trial on 31
+December 2026 answered them, in a public repository, without a cloud, with the method
+squash, and with one account that pushed and approved
+([docs/validation](../validation/2026-12-assumptions.md#the-merge-after-a-comment-on-github) has the runs):
+
+- **The event of a job late in the run still has the comment.** The last job of the run
+  read the line from its event, also in a second attempt 56 minutes after the comment,
+  and also after the comment was edited: the event keeps the text as it was written,
+  and only the question to GitHub tells of an edit.
+- **The token of a job with `contents: write` and `actions: read` gets every answer of
+  the check.** The job `merge` passed the check with it and merged.
+- **The environment of the landing admits a run on `issue_comment`.** Its only branch
+  was the default branch, which is the ref of such a run.
+- **How long the check takes before a merge:** about 10 and about 8 seconds from the
+  start of the command to the merge, in a repository where every list is one page. An
+  edit of the comment after the apply and before the job `merge` stopped the merge
+  with `approval`.
+
+**Not tried on GitHub:** the methods merge and rebase after a comment; a base branch
+with rules; an approver who did not push, so the check without `self-approval` for the
+line of the merge; somebody who is not on the list, a fork, and a comment through an
+app; a comment that is deleted, or edited after the check has read it again; two
+comments at once; a private repository and GitHub Enterprise Server; a stop by the
+runner; and how long the check takes where the lists are long.
 
 ## How it can be tested
 
