@@ -31,6 +31,17 @@ transaction that a run waits for becomes QUARANTINED while it waits. A job that 
 again after such an answer gets it again at once, until `tfbraid recover <tx>`, the
 command of the finding, was run and the transaction has landed.
 
+Upgrading from v0.6.0 or older, if you use the Google provider: this version has
+rules for 36 of its resource types ([policy-gcp.md](../policy-gcp.md)). A change of a
+resource of one of them claims more than before, and can wait for another change where
+it did not: a new firewall rule for a change of its network, a member for the policy of
+its project. What an older version reserved lacks these claims, and is protected as it
+was before. In strict mode it does not meet this version where both write resources of
+one such type and of different objects: this version no longer claims the type as a
+whole for it. And where a creation leaves `region`, `zone`, or `location` to the provider,
+it waits for every other new object of its type and name. All of this is over when the
+last transaction of the older version has ended.
+
 Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
 next action `recover` with its command. Before, each ended with an error and exit code

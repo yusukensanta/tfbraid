@@ -1,11 +1,12 @@
 # The policy that ships with tfbraid, in the format of docs/DESIGN.md 13.4.
 # A repository replaces a rule here, by resource type, in .tfbraid/policy.yaml.
 #
-# These are the rules for the core types of the provider hashicorp/aws.
+# First come the rules for the core types of the provider hashicorp/aws.
 # docs/policy-aws.md lists them by class and says what is left out. Every type
 # and attribute named here is checked against the schema of the provider by a
 # test (aws_test.go, testdata/aws-schema.json): after a change, run the script
-# that the test names.
+# that the test names. The rules for hashicorp/google are at the end, with what
+# is particular to them.
 #
 # How the rules are written:
 #
@@ -1182,3 +1183,277 @@ rules:
   - type: aws_ecs_cluster_capacity_providers
     touches:
       - { attribute: cluster_name, as: aws_ecs_cluster, mode: w }
+
+  # ==== The provider hashicorp/google =====================================
+  #
+  # docs/policy-gcp.md lists these rules and says what is left out. Every type
+  # and attribute is checked against the schema of the provider by a test
+  # (google_test.go, testdata/google-schema.json), and the keys of each rule
+  # against plans that the provider itself made of new objects
+  # (testdata/google-plans.json). No rule was tried against a project of
+  # Google Cloud. What holds for the rules above holds here; these points are
+  # particular to Google Cloud:
+  #
+  # - An object has several names: the short name, the `id` of the form
+  #   projects/{project}/.../{name}, and for Compute Engine the URL in
+  #   `self_link`. An argument that refers to it takes any of them, the plan
+  #   of a new resource has it as the configuration writes it, and the state
+  #   has it as the provider stores it, which is another form for many types.
+  #   So a type that others refer to claims itself by each of these forms:
+  #   by `id` like every type, and by its name and its `self_link` with an
+  #   entry under its own type. The claim by the name is the same for objects
+  #   of one name in two projects or regions, which only blocks more.
+  #   `self_link` is not known before an object exists, and nothing can name
+  #   it then: `unset: none`.
+  #
+  # - Such an entry is written only where every form that the documentation
+  #   of the provider gives for the argument is one of these. Where the
+  #   provider stores a form that no attribute of the parent holds, such as
+  #   b/{bucket} for the bucket of an IAM resource, a rule cannot make the
+  #   plan of a new resource meet the plan of one that exists, and the types
+  #   have no rule (policy-gcp.md, "What is left out").
+  #
+  # - `project` is what the provider is configured with when the
+  #   configuration leaves it out, and the plan of 8.12.0 has that value.
+  #   `region`, `zone`, and `location` are filled in at the apply, and the
+  #   plan does not know them. All of them are `default_parts` of a natural
+  #   key, so that a create which leaves one out meets a create of the same
+  #   name which does not. They are part of no entry of `touches`: a value
+  #   that the plan does not know there takes the whole state.
+  #
+  # - IAM. A `_member` and a `_binding` read the policy of the resource,
+  #   change it, and write it back with the etag that they read; the provider
+  #   starts again when the etag is stale (tpgiamresource/iam.go). So they
+  #   leave the same policy in either order, and claim it in mode c. A
+  #   `_policy` writes the whole policy: w. A binding is all members of its
+  #   role: the role of the resource is a domain, which a binding claims in
+  #   mode w and a member in mode c. `member` is in no key: it can be the
+  #   email address of a person.
+  #
+  # - No rule has an `import_id`: the formats were not tried with an import,
+  #   and recover takes what an import ID finds for the object that a job was
+  #   creating (DESIGN.md 13.7).
+
+  # ---- IAM of a project --------------------------------------------------
+  # `project` is required, and nothing rewrites it.
+  - type: google_project_iam_policy
+    touches:
+      - { attribute: project, as: google_project_iam_policy, mode: w }
+  - type: google_project_iam_binding
+    touches:
+      - { attribute: project, as: google_project_iam_policy, mode: c }
+      - { attributes: [project, role], as: google_project_iam_binding, mode: w }
+  - type: google_project_iam_member
+    touches:
+      - { attribute: project, as: google_project_iam_policy, mode: c }
+      - { attributes: [project, role], as: google_project_iam_binding, mode: c }
+  # The audit configuration of one service, in the same policy document.
+  - type: google_project_iam_audit_config
+    touches:
+      - { attribute: project, as: google_project_iam_policy, mode: c }
+      - { attributes: [project, service], as: google_project_iam_audit_config, mode: w }
+
+  # ---- Service accounts --------------------------------------------------
+  # `service_account_id` of the IAM types must be the full name,
+  # projects/{project}/serviceAccounts/{email}, which the provider checks. It
+  # is the `id` of the account.
+  - type: google_service_account
+    natural_key: [project, account_id]
+    default_parts: [project]
+  - type: google_service_account_iam_policy
+    touches:
+      - { attribute: service_account_id, as: google_service_account_iam_policy, mode: w }
+  - type: google_service_account_iam_binding
+    touches:
+      - { attribute: service_account_id, as: google_service_account_iam_policy, mode: c }
+      - { attributes: [service_account_id, role], as: google_service_account_iam_binding, mode: w }
+  - type: google_service_account_iam_member
+    touches:
+      - { attribute: service_account_id, as: google_service_account_iam_policy, mode: c }
+      - { attributes: [service_account_id, role], as: google_service_account_iam_binding, mode: c }
+
+  # ---- Services of a project ---------------------------------------------
+  # Enabling a service twice succeeds, and the end of either resource
+  # disables it for both.
+  - type: google_project_service
+    natural_key: [project, service]
+    default_parts: [project]
+
+  # ---- Compute Engine: networks ------------------------------------------
+  # A firewall rule, a route, and a subnetwork are objects of their own, made
+  # by a call each. `network` is required and holds the name, the `id`, or
+  # the `self_link` of the network; the state has the `self_link`.
+  - type: google_compute_network
+    natural_key: [project, name]
+    default_parts: [project]
+    touches:
+      - { attribute: name, as: google_compute_network, mode: w }
+      - { attribute: self_link, as: google_compute_network, mode: w, unset: none }
+  - type: google_compute_subnetwork
+    natural_key: [project, region, name]
+    default_parts: [project, region]
+    touches:
+      - { attribute: network, as: google_compute_network, mode: c }
+  - type: google_compute_firewall
+    natural_key: [project, name]
+    default_parts: [project]
+    touches:
+      - { attribute: network, as: google_compute_network, mode: c }
+  - type: google_compute_route
+    natural_key: [project, name]
+    default_parts: [project]
+    touches:
+      - { attribute: network, as: google_compute_network, mode: c }
+
+  # ---- Compute Engine: addresses and disks -------------------------------
+  - type: google_compute_address
+    natural_key: [project, region, name]
+    default_parts: [project, region]
+  - type: google_compute_global_address
+    natural_key: [project, name]
+    default_parts: [project]
+  - type: google_compute_disk
+    natural_key: [project, zone, name]
+    default_parts: [project, zone]
+    stores_data: true
+
+  # ---- Cloud Storage -----------------------------------------------------
+  # The name of a bucket is unique in all of Cloud Storage, and it is the
+  # `id`. `bucket` of the types below holds the name; that of an access
+  # control may hold the `self_link` as well.
+  - type: google_storage_bucket
+    natural_key: [name]
+    stores_data: true
+    touches:
+      - { attribute: self_link, as: google_storage_bucket, mode: w, unset: none }
+  # A second object of one name replaces the first.
+  - type: google_storage_bucket_object
+    touches:
+      - { attribute: bucket, as: google_storage_bucket, mode: c }
+      - { attributes: [bucket, name], as: google_storage_bucket_object, mode: w }
+  # Removes every entry of the bucket's ACL that it does not list.
+  - type: google_storage_bucket_acl
+    touches:
+      - { attribute: bucket, as: google_storage_bucket, mode: c }
+      - { attribute: bucket, as: google_storage_bucket_acl, mode: w }
+  # One entry of the ACL, by a call of its own.
+  - type: google_storage_bucket_access_control
+    touches:
+      - { attribute: bucket, as: google_storage_bucket, mode: c }
+      - { attribute: bucket, as: google_storage_bucket_acl, mode: c }
+      - { attributes: [bucket, entity], as: google_storage_bucket_access_control, mode: w }
+
+  # ---- Cloud DNS ---------------------------------------------------------
+  # `managed_zone` holds the name of the zone, or its `id`. The name of a
+  # record set is written whole, with the dot at the end; `dns_name` is here
+  # for upper and lower case.
+  - type: google_dns_managed_zone
+    natural_key: [project, name]
+    default_parts: [project]
+    touches:
+      - { attribute: name, as: google_dns_managed_zone, mode: w }
+  - type: google_dns_record_set
+    natural_key: [project, managed_zone, name, type]
+    default_parts: [project]
+    dns_name: name
+    touches:
+      - { attribute: managed_zone, as: google_dns_managed_zone, mode: c }
+
+  # ---- Cloud SQL ---------------------------------------------------------
+  # The name of an instance is unique in its project, whatever the region.
+  # Left out, the provider makes one up, which nothing can name before the
+  # instance exists: `unset: none`. `instance` holds the name. Cloud SQL runs one operation on an instance at
+  # a time and refuses a second. The provider tries again for a user and not
+  # for a database, so a database claims its instance in mode w.
+  - type: google_sql_database_instance
+    natural_key: [project, name]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: name, as: google_sql_database_instance, mode: w, unset: none }
+  - type: google_sql_database
+    natural_key: [project, instance, name]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: instance, as: google_sql_database_instance, mode: w }
+  # A user of MySQL is name and host; the host is in no key, so two users of
+  # one name wait for each other.
+  - type: google_sql_user
+    natural_key: [project, instance, name]
+    default_parts: [project]
+    touches:
+      - { attribute: instance, as: google_sql_database_instance, mode: c }
+
+  # ---- Kubernetes Engine -------------------------------------------------
+  # `cluster` holds the name of the cluster, or its `id`.
+  - type: google_container_cluster
+    natural_key: [project, location, name]
+    default_parts: [project, location]
+    touches:
+      - { attribute: name, as: google_container_cluster, mode: w }
+  - type: google_container_node_pool
+    natural_key: [project, location, cluster, name]
+    default_parts: [project, location]
+    touches:
+      - { attribute: cluster, as: google_container_cluster, mode: c }
+
+  # ---- Pub/Sub -----------------------------------------------------------
+  # A subscription refers to its topic and is no part of it.
+  - type: google_pubsub_topic
+    natural_key: [project, name]
+    default_parts: [project]
+  - type: google_pubsub_subscription
+    natural_key: [project, name]
+    default_parts: [project]
+
+  # ---- Cloud KMS ---------------------------------------------------------
+  # Neither a key ring nor a key can be deleted: the end of the resource
+  # leaves the key ring as it is, and destroys the versions of the key.
+  # `key_ring` holds the `id` of the key ring.
+  - type: google_kms_key_ring
+    natural_key: [project, location, name]
+    default_parts: [project]
+    rollback: { create: irreversible }
+  - type: google_kms_crypto_key
+    natural_key: [key_ring, name]
+    stores_data: true
+    rollback: { create: irreversible }
+    touches:
+      - { attribute: key_ring, as: google_kms_key_ring, mode: c }
+
+  # ---- Secret Manager ----------------------------------------------------
+  # `secret` holds the `id` of the secret, its `name`, which has the number
+  # of the project, or the `secret_id` alone. A version is made by a call of
+  # its own.
+  - type: google_secret_manager_secret
+    natural_key: [project, secret_id]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: secret_id, as: google_secret_manager_secret, mode: w }
+      - { attribute: name, as: google_secret_manager_secret, mode: w, unset: none }
+  - type: google_secret_manager_secret_version
+    stores_data: true
+    touches:
+      - { attribute: secret, as: google_secret_manager_secret, mode: c }
+
+  # ---- Cloud Run ---------------------------------------------------------
+  - type: google_cloud_run_v2_service
+    natural_key: [project, location, name]
+    default_parts: [project]
+
+  # ---- BigQuery ----------------------------------------------------------
+  # `dataset_id` is the short ID in both types.
+  - type: google_bigquery_dataset
+    natural_key: [project, dataset_id]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: dataset_id, as: google_bigquery_dataset, mode: w }
+  - type: google_bigquery_table
+    natural_key: [project, dataset_id, table_id]
+    default_parts: [project]
+    stores_data: true
+    touches:
+      - { attribute: dataset_id, as: google_bigquery_dataset, mode: c }

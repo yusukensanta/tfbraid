@@ -1106,7 +1106,7 @@ func TestBuiltinAWSLowerCaseDocumented(t *testing.T) {
 	section, _, _ = strings.Cut(section, "\n## ")
 	policy := builtinPolicy(t)
 	n := 0
-	for _, typ := range policy.Types() {
+	for _, typ := range awsTypes(policy) {
 		if rule, _ := policy.Rule(typ); rule.LowerCase {
 			if n++; !strings.Contains(section, "`"+typ+"`") {
 				t.Errorf("docs/policy-aws.md does not list %s", typ)
@@ -1389,7 +1389,7 @@ rules:
 func TestBuiltinAWSArgumentsThatAreLeftOut(t *testing.T) {
 	policy := builtinPolicy(t)
 	var got []string
-	for _, typ := range policy.Types() {
+	for _, typ := range awsTypes(policy) {
 		rule, _ := policy.Rule(typ)
 		for _, touch := range rule.Touches {
 			if touch.UnsetNone {

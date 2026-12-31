@@ -25,6 +25,19 @@ type exception struct {
 	Reason string
 }
 
+// ruled returns the types that the run is about: those with a built-in rule
+// that the provider hashicorp/aws has. The policy has the rules of other
+// providers as well, which no case here applies.
+func ruled(policy *verify.Policy) []string {
+	var out []string
+	for _, typ := range policy.Types() {
+		if strings.HasPrefix(typ, "aws_") {
+			out = append(out, typ)
+		}
+	}
+	return out
+}
+
 // parseTypes reads types.txt.
 func parseTypes(text string) ([]exception, error) {
 	about := map[string]int{"attempt": 0, "exclusive": 0, "unpredicted": 2, "unseen": 1}
@@ -185,7 +198,7 @@ func (c *check) types(steps []applied, out io.Writer) []string {
 		}
 	}
 	var updated, whole int
-	for _, typ := range c.policy.Types() {
+	for _, typ := range ruled(c.policy) {
 		_, tried := attempted[typ]
 		switch have := actions[typ]; {
 		case have == nil && !tried:
@@ -201,7 +214,7 @@ func (c *check) types(steps []applied, out io.Writer) []string {
 		}
 	}
 	fmt.Fprintf(out, "%d types with a rule: %d were created and destroyed, %d of them updated in between; %d could only be attempted\n",
-		len(c.policy.Types()), whole, updated, len(attempted))
+		len(ruled(c.policy)), whole, updated, len(attempted))
 	return problems
 }
 
@@ -222,7 +235,7 @@ func (c *check) unseen(steps []applied) ([][2]string, error) {
 		}
 	}
 	var out [][2]string
-	for _, typ := range c.policy.Types() {
+	for _, typ := range ruled(c.policy) {
 		rule, _ := c.policy.Rule(typ)
 		for _, part := range partsOf(rule) {
 			policy, err := withRule(c.policy, part.without)
@@ -326,7 +339,8 @@ func ruleText(rule verify.Rule) []byte {
 	}
 	// The field needs an entry that has the attribute, which can be the part that
 	// is taken out.
-	if slices.ContainsFunc(rule.Touches, func(t verify.Touch) bool { return len(t.Attributes) > 1 && slices.Contains(t.Attributes, rule.DNSName) }) {
+	if slices.ContainsFunc(rule.Touches, func(t verify.Touch) bool { return len(t.Attributes) > 1 && slices.Contains(t.Attributes, rule.DNSName) }) ||
+		len(rule.NaturalKey) > 1 && slices.Contains(rule.NaturalKey, rule.DNSName) {
 		fmt.Fprintf(&b, "    dns_name: %s\n", rule.DNSName)
 	}
 	for i, t := range rule.Touches {

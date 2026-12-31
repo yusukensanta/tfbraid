@@ -47,7 +47,7 @@ func TestEveryRuleHasACase(t *testing.T) {
 			}
 		}
 	}
-	for _, typ := range policy.Types() {
+	for _, typ := range ruled(policy) {
 		if !in[typ] {
 			t.Errorf("%s has a rule and is in no file of cases/ or attempts/", typ)
 		}

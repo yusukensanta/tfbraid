@@ -16,6 +16,11 @@
 //
 // It stops without output if the policy names a type that the provider does
 // not have. It never guesses: what is not in the schema is not written.
+//
+// With -provider hashicorp/google it writes google-schema.json, for the types
+// whose names begin with "google_". The schema of that provider was not
+// printed by an engine: testdata/googleplan says how it was written, and
+// -version says which provider it is of where there is no lock file.
 package main
 
 import (
@@ -36,8 +41,10 @@ import (
 
 func main() {
 	dir := flag.String("dir", ".", "directory with schema.json and .terraform.lock.hcl")
+	provider := flag.String("provider", "hashicorp/aws", "the provider whose types are written")
+	version := flag.String("version", "", "the version of the provider, where the directory has no .terraform.lock.hcl")
 	flag.Parse()
-	out, err := run(*dir)
+	out, err := run(*dir, *provider, *version)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "awsschema:", err)
 		os.Exit(1)
@@ -64,15 +71,18 @@ type nested struct {
 	block
 }
 
-func run(dir string) ([]byte, error) {
+func run(dir, provider, version string) ([]byte, error) {
 	policy, err := verify.Builtin()
 	if err != nil {
 		return nil, err
 	}
-	version, err := lockedVersion(filepath.Join(dir, ".terraform.lock.hcl"))
-	if err != nil {
-		return nil, err
+	if version == "" {
+		if version, err = lockedVersion(filepath.Join(dir, ".terraform.lock.hcl"), provider); err != nil {
+			return nil, err
+		}
 	}
+	// A provider names its types after itself: aws_, google_.
+	prefix := provider[strings.LastIndex(provider, "/")+1:] + "_"
 	data, err := os.ReadFile(filepath.Join(dir, "schema.json"))
 	if err != nil {
 		return nil, err
@@ -91,12 +101,12 @@ func run(dir string) ([]byte, error) {
 	// Terraform name the same provider differently.
 	var address string
 	for a := range schema.ProviderSchemas {
-		if strings.HasSuffix(a, "/hashicorp/aws") {
+		if strings.HasSuffix(a, "/"+provider) {
 			address = a
 		}
 	}
 	if address == "" {
-		return nil, errors.New("schema.json has no provider hashicorp/aws")
+		return nil, errors.New("schema.json has no provider " + provider)
 	}
 	resources := schema.ProviderSchemas[address].ResourceSchemas
 
@@ -104,8 +114,8 @@ func run(dir string) ([]byte, error) {
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "{\n%s,\n%s,\n%s,\n\"resources\": {\n",
 		field("note", "Written by internal/verify/testdata/awsschema. Do not edit: run it again."),
-		field("provider", "hashicorp/aws"), field("version", version))
-	types := named(policy)
+		field("provider", provider), field("version", version))
+	types := named(policy, prefix)
 	for i, typ := range types {
 		r, ok := resources[typ]
 		if !ok {
@@ -127,19 +137,24 @@ func run(dir string) ([]byte, error) {
 	}
 	buf.WriteString("}\n}\n")
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("the policy names types that hashicorp/aws %s does not have: %s",
-			version, strings.Join(missing, ", "))
+		return nil, fmt.Errorf("the policy names types that %s %s does not have: %s",
+			provider, version, strings.Join(missing, ", "))
 	}
 	return buf.Bytes(), nil
 }
 
 func field(name, value string) string { return fmt.Sprintf("%q: %q", name, value) }
 
-// named returns every type that the policy names: those with a rule, those
-// that a rule touches, and those that a rule is another name for.
-func named(policy *verify.Policy) []string {
+// named returns every type of the provider that the policy names: those with
+// a rule, those that a rule touches, and those that a rule is another name
+// for. The policy has the rules of other providers as well, which begin with
+// another prefix.
+func named(policy *verify.Policy, prefix string) []string {
 	set := map[string]bool{}
 	for _, typ := range policy.Types() {
+		if !strings.HasPrefix(typ, prefix) {
+			continue
+		}
 		set[typ] = true
 		rule, _ := policy.Rule(typ)
 		if rule.SameAs != "" {
@@ -204,18 +219,17 @@ func typeName(raw json.RawMessage) string {
 	return kind + " of " + typeName(parts[1])
 }
 
-var lockedAWS = regexp.MustCompile(`(?s)provider\s+"[^"]*/hashicorp/aws"\s*\{[^}]*?version\s*=\s*"([^"]+)"`)
-
 // lockedVersion reads the version of the provider from the dependency lock
 // file, which is what the engine used to print the schema.
-func lockedVersion(path string) (string, error) {
+func lockedVersion(path, provider string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	m := lockedAWS.FindSubmatch(data)
+	locked := regexp.MustCompile(`(?s)provider\s+"[^"]*/` + regexp.QuoteMeta(provider) + `"\s*\{[^}]*?version\s*=\s*"([^"]+)"`)
+	m := locked.FindSubmatch(data)
 	if m == nil {
-		return "", fmt.Errorf("%s names no version of hashicorp/aws", path)
+		return "", fmt.Errorf("%s names no version of %s", path, provider)
 	}
 	return string(m[1]), nil
 }

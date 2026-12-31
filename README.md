@@ -150,8 +150,10 @@ says whom each can trust and what an approval of a plan means.
 
 Two changes to one real object under different addresses, such as two rules of
 one security group, are a conflict too. tfbraid finds it before either
-applies, by [rules for AWS types](docs/policy-aws.md). Rules for other clouds
-are not built yet.
+applies, by [rules for AWS types](docs/policy-aws.md) and, written from the
+source of the provider and tried against no project,
+[rules for Google Cloud types](docs/policy-gcp.md). Rules for Azure are not
+built yet.
 
 Where a change writes resources of a type that has no rule, the plan says so
 and names the types, in its comment and in the JSON report

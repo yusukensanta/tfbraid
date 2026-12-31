@@ -26,6 +26,18 @@ value of `bucket` are one object, also before either exists. All fields are in
 [DESIGN.md](../DESIGN.md), section 13.4. What follows for a type that no rule
 names is in [A type without a rule](#a-type-without-a-rule).
 
+Built-in rules ship for two providers:
+
+| Provider | Rules | How far they were checked |
+|---|---|---|
+| `hashicorp/aws` | 201 types: [policy-aws.md](../policy-aws.md) | against the schema of the provider, and by applying resources of each type with the provider against an emulator, where its calls are compared with the keys |
+| `hashicorp/google`, `google-beta` | 36 types: [policy-gcp.md](../policy-gcp.md) | against the schema of the provider and against plans that the provider itself made of new objects, without an engine. They were written from the source of the provider. No rule was tried against a real project, and none against a plan that an engine made with the real provider |
+
+A type of any other provider, and a type of these that is in neither page, has
+no rule: a change claims the object and nothing else. The IAM types of a
+bucket, a topic, or a secret of Google Cloud are among them:
+[policy-gcp.md](../policy-gcp.md#what-is-left-out) says why.
+
 Where a provider has two resource types for one kind of object, a rule says
 so, and both types then claim one object by one key:
 
