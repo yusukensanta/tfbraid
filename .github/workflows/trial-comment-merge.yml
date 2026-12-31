@@ -1,0 +1,372 @@
+name: trial-comment-merge
+
+# The last third of the trial of issue 223: a comment approves the plan of a
+# pull request to the branch trial-comment-base, and the run applies, merges,
+# and lands. GitHub runs this file from the default branch, for every comment
+# in this repository; for all but the line of an approval, each job is skipped.
+#
+# The jobs approval, apply, applied, merge, and land are the example "Approve
+# the merge with the comment" of docs/usage/github-actions.md. What differs,
+# and why:
+# - The base is trial-comment-base and never main: it is written in every step
+#   that takes one, and the check refuses a pull request for another branch.
+# - self-approval is "true" in the three steps that check: one person does the
+#   trial. The job record asks without it as well, and shows that this is
+#   refused.
+# - There is no id-token and no credentials. The coordinator and the state are
+#   files that each job hands to the next. Only a trial that has nothing to
+#   lose may do that.
+# - The environments are of the trial: no reviewers, and main as the only
+#   branch that may deploy.
+# - The job pause is of the trial alone. For the pull request whose title has
+#   "trial case C" it waits three minutes between the apply and the merge, so
+#   that a person can edit the comment in that time. It holds nothing.
+# - The job record is of the trial alone. It changes nothing.
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  # Anyone who can comment can start this job, so it holds nothing: it reads.
+  approval:
+    if: >-
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, 'tfbraid apply ') &&
+      contains(github.event.comment.body, ' sha256:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # for the runs of the plan and its artifact
+      contents: read # for the list of approvers, and who pushed to the branch
+      pull-requests: read
+    outputs:
+      approver: ${{ steps.approval.outputs.approver }}
+      commit: ${{ steps.approval.outputs.commit }}
+      digest: ${{ steps.approval.outputs.digest }}
+      # The method, if the comment approves the merge as well, and else nothing.
+      merge-method: ${{ steps.approval.outputs.merge-method }}
+      refusal: ${{ steps.approval.outputs.refusal }}
+    steps:
+      - id: approval
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: approval
+          base: trial-comment-base
+          plan-workflow: trial-comment-plan.yml
+          # What the job merge below merges with. A comment that approves a
+          # merge with another method is refused here, before anything is applied.
+          merge-method: squash
+          self-approval: "true"
+          github-token: ${{ github.token }}
+
+  apply:
+    needs: approval
+    if: needs.approval.outputs.commit != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No reviewers, and main as the only branch that may deploy.
+    environment: trial-comment-apply
+    permissions:
+      actions: read # also for the file of the plan job
+      contents: read
+      pull-requests: read
+    outputs:
+      result: ${{ steps.apply.outputs.result }}
+      reported: ${{ steps.apply.outputs.report != '' }}
+    env:
+      TFBRAID_ALLOW_LOCAL_COORDINATOR: "1"
+    steps:
+      # First, before anything of the pull request is here: the same again, and
+      # with the same answer. If it refuses, no later step runs.
+      - id: approval
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: approval
+          base: trial-comment-base
+          plan-workflow: trial-comment-plan.yml
+          merge-method: squash
+          head: ${{ needs.approval.outputs.commit }}
+          digest: ${{ needs.approval.outputs.digest }}
+          actor: human:${{ needs.approval.outputs.approver }}
+          self-approval: "true"
+          github-token: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: "${{ steps.approval.outputs.commit }}" }
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: ~1.13.0 }
+      # The run of the plan, for the file of the coordinator.
+      - id: trial-log
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.approval.outputs.commit }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/trial-comment-plan.yml/runs?event=pull_request&head_sha=$COMMIT" --jq '.workflow_runs | max_by([.run_started_at, .id]).id')
+          [[ $run =~ ^[0-9]+$ ]]
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial-log
+          run-id: ${{ steps.trial-log.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/trial-log
+      - run: tofu init -input=false
+        working-directory: e2e/merge
+      - id: apply
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: apply
+          working-directory: e2e/merge
+          coordinator: sqlite:${{ runner.temp }}/trial-log/trial-log.db
+          base: origin/trial-comment-base
+          pr: ${{ github.repository }}#${{ github.event.issue.number }}
+          head: ${{ steps.approval.outputs.commit }}
+          digest: ${{ steps.approval.outputs.digest }}
+          actor: human:${{ steps.approval.outputs.approver }}
+          wait: 15m
+      - if: ${{ !cancelled() && steps.apply.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-apply
+          retention-days: 30
+          path: |
+            ${{ steps.apply.outputs.report }}
+            ${{ steps.apply.outputs.comment-file }}
+      # What the landing needs, which is another machine.
+      - run: cp e2e/merge/terraform.tfstate "$RUNNER_TEMP/trial-log/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-applied
+          retention-days: 7
+          if-no-files-found: error
+          path: ${{ runner.temp }}/trial-log
+
+  applied:
+    needs: [approval, apply]
+    if: ${{ !cancelled() && needs.apply.outputs.reported == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    outputs:
+      committed: ${{ steps.applied.outputs.committed }}
+      digest: ${{ steps.applied.outputs.digest }}
+    steps:
+      # No checkout: this job runs nothing of the pull request.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-apply
+          path: ${{ runner.temp }}/tfbraid-apply
+      - id: applied
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: comment
+          about: apply
+          report-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-report.json
+          comment-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-comment.md
+          head: ${{ needs.approval.outputs.commit }}
+          pr: ${{ github.repository }}#${{ github.event.issue.number }}
+          working-directory: e2e/merge
+          github-token: ${{ github.token }}
+
+  # Of the trial alone: time for a person to edit the comment after the apply
+  # and before the job merge asks about it again. It has no token and runs
+  # nothing but a wait, and only for the pull request of case C. The title is
+  # compared by GitHub, in the expression, and reaches no script.
+  pause:
+    needs: [approval, applied]
+    if: needs.applied.outputs.committed == 'true' && needs.approval.outputs.merge-method != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - if: contains(github.event.issue.title, 'trial case C')
+        run: |
+          echo "waiting three minutes, from $(date -u +%Y-%m-%dT%H:%M:%SZ): edit the comment of the approval now"
+          sleep 180
+          echo "the wait is over, at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  merge:
+    needs: [approval, applied, pause]
+    # Only what the report of the apply says is applied. The second half only
+    # skips the job after a comment that approves the apply alone: it decides
+    # nothing, since the step asks GitHub about the comment itself.
+    if: needs.applied.outputs.committed == 'true' && needs.approval.outputs.merge-method != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25 # the command ends by itself before that
+    permissions:
+      actions: read # for the check of the approval, as in the job approval
+      contents: write # to merge; it reads the list of approvers with it, too
+      pull-requests: write # to say it on the pull request if it cannot
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+      merge-commit: ${{ steps.merge.outputs.merge-commit }}
+      refusal: ${{ steps.merge.outputs.refusal }}
+    steps:
+      # The only step. This job has the strongest token of the workflow: no
+      # checkout, and nothing that is installed.
+      - id: merge
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: merge
+          head: ${{ needs.approval.outputs.commit }}
+          digest: ${{ needs.applied.outputs.digest }}
+          pr: ${{ github.repository }}#${{ github.event.issue.number }}
+          # Written here, and taken from no job or event: nothing is merged
+          # into another branch than this one.
+          base: trial-comment-base
+          # Written here, and taken from no job: the comment has to name it.
+          merge-method: squash
+          plan-workflow: trial-comment-plan.yml
+          self-approval: "true"
+          working-directory: e2e/merge
+          github-token: ${{ github.token }}
+
+  # A merge with the token of a job starts no workflow. This is the job of the
+  # landing, in an environment of its own.
+  land:
+    needs: merge
+    if: needs.merge.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No reviewers, and main as the only branch that may deploy.
+    environment: trial-comment-land
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.land.outputs.result }}
+    env:
+      TFBRAID_ALLOW_LOCAL_COORDINATOR: "1"
+    steps:
+      # The base branch as it is now, and not the commit of the merge.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: trial-comment-base }
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: ~1.13.0 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial-applied
+          path: ${{ runner.temp }}/trial-log
+      - run: cp "$RUNNER_TEMP/trial-log/terraform.tfstate" e2e/merge/
+      - run: tofu init -input=false
+        working-directory: e2e/merge
+      - id: land
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: land
+          working-directory: e2e/merge
+          coordinator: sqlite:${{ runner.temp }}/trial-log/trial-log.db
+          pr: ${{ github.repository }}#${{ github.event.issue.number }}
+
+  # What GitHub says about the comment, the run, and the pull request, for the
+  # record of the trial, and what command approval makes of the comment without
+  # self-approval. It is the last job of the run, and changes nothing.
+  record:
+    needs: [approval, apply, applied, pause, merge, land]
+    if: ${{ always() && needs.approval.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      # Forms, IDs, times, and types. The text of the comment is compared and
+      # measured by jq, and not shown: of a line of an approval, only which of
+      # the two it is, and the method, which is one of three words.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          comment=$(jq -r '.comment.id | numbers' "$GITHUB_EVENT_PATH")
+          number=$(jq -r '.issue.number | numbers' "$GITHUB_EVENT_PATH")
+          [[ $comment =~ ^[0-9]+$ && $number =~ ^[0-9]+$ ]]
+          line='(.body // "" | if test("\\Atfbraid apply (?:[0-9a-f]{40}|[0-9a-f]{64}) sha256:[0-9a-f]{64}[ \\t\\r\\n]*\\z") then "the apply alone"
+            elif test("\\Atfbraid apply (?:[0-9a-f]{40}|[0-9a-f]{64}) sha256:[0-9a-f]{64} and merge with method (?:merge|squash|rebase)[ \\t\\r\\n]*\\z") then "the apply and the merge, with " + ([scan("[a-z]+")] | last)
+            else "no line of an approval" end)'
+          form="{created_at, updated_at, user: (.user | {login, id, type}), app: (if has(\"performed_via_github_app\") then (.performed_via_github_app | if . == null then \"null\" else .slug end) else \"no such field\" end), characters: (.body // \"\" | length), line: $line}"
+          ask() { gh api "$1" > "$RUNNER_TEMP/said.json" || echo '{}' > "$RUNNER_TEMP/said.json"; }
+          {
+            echo "### What the event of this job has of the comment, and what GitHub says now"
+            echo "This is the last job of the run. It started at $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+            echo '```json'
+            jq --arg attempt "$GITHUB_RUN_ATTEMPT" --arg ref "$GITHUB_REF" "{attempt: \$attempt, event: \"$GITHUB_EVENT_NAME\", ref: \$ref, action, sender: (.sender | {login, id, type}), in_the_event: (.comment | $form)}" "$GITHUB_EVENT_PATH"
+            ask "repos/$GITHUB_REPOSITORY/issues/comments/$comment"
+            jq --slurpfile event "$GITHUB_EVENT_PATH" "{asked_again: (if has(\"id\") then $form + {same_text_as_in_the_event: (.body == \$event[0].comment.body)} else \"the comment could not be read: deleted?\" end)}" "$RUNNER_TEMP/said.json"
+            echo '```'
+            echo "### The pull request, and what the base branch got"
+            echo '```json'
+            ask "repos/$GITHUB_REPOSITORY/pulls/$number"
+            jq '{state, merged, merged_at, merged_by: .merged_by.login, merge_commit_sha, mergeable_state, head: .head.sha, base: .base.ref, base_when_planned: .base.sha, commits}' "$RUNNER_TEMP/said.json"
+            merged=$(jq -r 'select(.merged == true) | .merge_commit_sha | strings' "$RUNNER_TEMP/said.json")
+            before=$(jq -r '.base.sha | strings' "$RUNNER_TEMP/said.json")
+            if [[ $merged =~ ^[0-9a-f]{40}$ && $before =~ ^[0-9a-f]{40}$ ]]; then
+              ask "repos/$GITHUB_REPOSITORY/commits/$merged"
+              jq '{the_commit_of_the_merge: {parents: (.parents | length), author: .author.login, committer: .committer.login}}' "$RUNNER_TEMP/said.json"
+              # One commit with one parent is a squash; a merge commit has two parents.
+              ask "repos/$GITHUB_REPOSITORY/compare/$before...$merged"
+              jq '{commits_that_the_base_branch_got: .ahead_by}' "$RUNNER_TEMP/said.json"
+            fi
+            ask "repos/$GITHUB_REPOSITORY/branches/main"
+            jq '{main_is_at: .commit.sha}' "$RUNNER_TEMP/said.json"
+            echo '```'
+            echo "### The environments"
+            echo '```json'
+            for environment in trial-comment-apply trial-comment-land; do
+              ask "repos/$GITHUB_REPOSITORY/environments/$environment"
+              jq --arg name "$environment" '{environment: $name, deployment_branch_policy, protection_rules: [.protection_rules[]?.type]}' "$RUNNER_TEMP/said.json"
+              ask "repos/$GITHUB_REPOSITORY/environments/$environment/deployment-branch-policies"
+              jq --arg name "$environment" '{environment: $name, may_deploy: [.branch_policies[]? | {name, type}]}' "$RUNNER_TEMP/said.json"
+            done
+            echo '```'
+            echo "### How long each job and step of this attempt took"
+            echo '```json'
+            ask "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+            jq '[.jobs[]? | select(.name != "record") | {job: .name, conclusion, started_at, completed_at, steps: [.steps[]? | select(.conclusion != "skipped") | {number, conclusion, started_at, completed_at}]}]' "$RUNNER_TEMP/said.json"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: strict
+        continue-on-error: true # a refusal is an answer here
+        uses: yusukensanta/tfbraid@01bed5b02d1eeb5a7365e0f27fa34fb8c97f4361 # main with issue 223
+        with:
+          command: approval
+          base: trial-comment-base
+          plan-workflow: trial-comment-plan.yml
+          merge-method: squash
+          github-token: ${{ github.token }}
+      - env:
+          FIRST: ${{ needs.approval.result }}
+          FIRST_REFUSAL: ${{ needs.approval.outputs.refusal }}
+          APPROVER: ${{ needs.approval.outputs.approver }}
+          METHOD: ${{ needs.approval.outputs.merge-method }}
+          APPLY: ${{ needs.apply.result }}
+          RESULT: ${{ needs.apply.outputs.result }}
+          COMMITTED: ${{ needs.applied.outputs.committed }}
+          PAUSE: ${{ needs.pause.result }}
+          MERGE: ${{ needs.merge.result }}
+          MERGED: ${{ needs.merge.outputs.merged }}
+          MERGE_COMMIT: ${{ needs.merge.outputs.merge-commit }}
+          REFUSAL: ${{ needs.merge.outputs.refusal }}
+          LAND: ${{ needs.land.result }}
+          LANDED: ${{ needs.land.outputs.result }}
+          STRICT: ${{ steps.strict.outcome }}
+          STRICT_REFUSAL: ${{ steps.strict.outputs.refusal }}
+        run: |
+          {
+            echo "### What was made of it"
+            echo
+            echo "| Asked | Answer |"
+            echo "|---|---|"
+            echo "| attempt | $GITHUB_RUN_ATTEMPT |"
+            echo "| the job approval, and its refusal | ${FIRST:-none}, ${FIRST_REFUSAL:-none} |"
+            echo "| its approver | ${APPROVER:-none} |"
+            echo "| the method that the comment approves a merge with | ${METHOD:-none: the apply alone, or no approval} |"
+            echo "| the job apply, and its result from tfbraid | ${APPLY:-none}, ${RESULT:-none: tfbraid was not started} |"
+            echo "| whether the report says that the change is applied | ${COMMITTED:-none} |"
+            echo "| the job pause | ${PAUSE:-none} |"
+            echo "| the job merge | ${MERGE:-none} |"
+            echo "| merged, as commit | ${MERGED:-none}, ${MERGE_COMMIT:-none} |"
+            echo "| the merge was refused with | ${REFUSAL:-none} |"
+            echo "| the job land, and its result from tfbraid | ${LAND:-none}, ${LANDED:-none} |"
+            echo "| command approval, as it is by default, and its refusal | ${STRICT:-none}, ${STRICT_REFUSAL:-none} |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
