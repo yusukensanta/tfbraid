@@ -622,6 +622,13 @@ func TestApplyInStrictMode(t *testing.T) {
 	if rep := f.apply(f.options("e")); rep.Result != report.OK {
 		t.Errorf("in aggressive mode: %+v", rep.Findings)
 	}
+	// Each report names the type that has no rule, whatever its answer, and
+	// has no finding for it.
+	for name, r := range map[string]report.Report{"applied": first, "apply blocked": rep, "plan blocked": planned} {
+		if !slices.Equal(r.TypesWithoutRule, []string{"terraform_data"}) || !strings.Contains(r.Markdown(), "of this change: `terraform_data`. ") {
+			t.Errorf("%s: types without a rule %q\n%s", name, r.TypesWithoutRule, r.Markdown())
+		}
+	}
 }
 
 // Two changes failed part way side by side, and then the mode was switched.

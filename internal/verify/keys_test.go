@@ -884,6 +884,23 @@ func TestTypeKey(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: %q, want %q", typ, got, want)
 		}
+		// The type that a rule would have to name is that of the key.
+		kind, without := policy.WithoutRule(typ)
+		if wantKind := strings.TrimSuffix(strings.TrimPrefix(want, "real:test/"), "/*"); kind != wantKind || without != (want != "") {
+			t.Errorf("WithoutRule(%s): %q, %v, want %q", typ, kind, without, wantKind)
+		}
+	}
+	// No policy is one without rules. A type whose rule makes a chain has no
+	// single name: its changes hold the whole state, and it is not listed.
+	if kind, without := (*Policy)(nil).WithoutRule("unknown"); kind != "unknown" || !without {
+		t.Errorf("no policy: %q, %v", kind, without)
+	}
+	chain := Merge(policy, mustParse(t, "version: 1\nrules:\n  - type: other\n    same_as: third\n"))
+	if kind, without := chain.WithoutRule("variant"); kind != "" || without {
+		t.Errorf("a chain: %q, %v", kind, without)
+	}
+	if claims := chain.TypeKey(Change{Address: "variant.a", Type: "variant", Provider: "example.com/x/test"}); len(claims) != 0 {
+		t.Errorf("a chain: %+v", claims)
 	}
 	// It holds no ID, so it is shown as it is; the ID of an object is not.
 	if got := (Shown{Policy: policy}).Key("real:test/unknown/*"); got != "real:test/unknown/*" {

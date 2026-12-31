@@ -23,7 +23,8 @@ The first rule says that a rule belongs to the group that `security_group_id`
 names, and that several rules of one group may change together (`c`), but not
 beside a change of the group itself. The second says that two buckets with one
 value of `bucket` are one object, also before either exists. All fields are in
-[DESIGN.md](../DESIGN.md), section 13.4.
+[DESIGN.md](../DESIGN.md), section 13.4. What follows for a type that no rule
+names is in [A type without a rule](#a-type-without-a-rule).
 
 Where a provider has two resource types for one kind of object, a rule says
 so, and both types then claim one object by one key:
@@ -156,3 +157,48 @@ than the rule was written for. The plan says so in a note with the code
 comment of the pull request as "Note". Correct the rule, or replace a
 built-in rule by one of your own for the type, or change the version of the
 provider.
+
+## A type without a rule
+
+The built-in rules are for AWS ([policy-aws.md](../policy-aws.md)), and not for
+every type of it. There are none for Google Cloud, Azure, or any other
+provider. Of an object whose type has no rule, tfbraid knows the object itself,
+by `id` and `arn`, and nothing else. So these conflicts on real objects are
+not found before the apply:
+
+- two changes that each create an object of one name: a new object has no ID
+  yet, and nothing says which attribute is its name;
+- a change of an object beside a change of what it belongs to, or of a part of
+  it, such as a rule beside its group;
+- two changes of one object through two resource types.
+
+Two changes to one address, or to one object that the state has with one ID,
+are found as before. What is not found shows afterwards:
+[reconcile](rollback-and-reconcile.md) finds an object that is not as the
+configuration and the state have it, and for such a type it is the first net
+and not the second.
+
+A plan says which types these are. The JSON report has them in
+`types_without_rule`, sorted and each once, and the comment has a line that
+begins with "No rule of the policy for" and names the first 20:
+
+```json
+"types_without_rule": ["google_storage_bucket", "random_pet"]
+```
+
+- It is a property of the report and no finding. It blocks nothing, the
+  result and the exit code are the same with it, and nothing has to be done. The reports of
+  `apply`, `rollback`, and `reconcile -apply` have it too.
+- A type counts if a resource of it is created, changed, replaced, deleted,
+  forgotten, or imported. A data source never counts: reading claims no real
+  object, with a rule or without.
+- A type whose rule says `same_as` is listed under the type that it names, if
+  that one has no rule.
+- A change that holds the whole state (the key `*` of the footprint) has no
+  such list: it runs beside no other change.
+- In [strict mode](rollback-and-reconcile.md#strict-mode) changes to resources of one such
+  type run one at a time, and the line says so.
+
+To end it for a type, write a rule. One that has only `type:` says that the
+objects of the type touch nothing else, and is enough if that is true. Mind
+what is said above: a rule publishes the IDs of its type.

@@ -36,10 +36,14 @@ type Report struct {
 	// ApplyCommand is, for a plan with a digest, the apply that an approval
 	// of the plan allows, as argv: with the commit that was planned and the
 	// digest. The options that say where and for whom are those of the plan.
-	ApplyCommand []string  `json:"apply_command,omitempty"`
-	Writes       []Write   `json:"writes,omitempty"`
-	Footprint    []Key     `json:"footprint,omitempty"`
-	Findings     []Finding `json:"findings,omitempty"`
+	ApplyCommand []string `json:"apply_command,omitempty"`
+	Writes       []Write  `json:"writes,omitempty"`
+	Footprint    []Key    `json:"footprint,omitempty"`
+	// TypesWithoutRule are the resource types of the writes for which the
+	// policy has no rule, sorted, each once (DESIGN.md 13.4). It is what
+	// the change is, and no finding: nothing is refused for it.
+	TypesWithoutRule []string  `json:"types_without_rule,omitempty"`
+	Findings         []Finding `json:"findings,omitempty"`
 	// Transactions is the answer of the status command.
 	Transactions []TxInfo `json:"transactions,omitempty"`
 	// Query is what status was asked to list, with -actor or -pr.
@@ -319,6 +323,37 @@ const Marker = "<!-- tfbraid -->"
 // maxRows limits the table of a comment. GitHub refuses very long comments.
 const maxRows = 100
 
+// maxTypes limits the list of the types without a rule in a comment. The
+// JSON report has them all.
+const maxTypes = 20
+
+// withoutRule writes which resource types of the change have no rule, and
+// what follows from that. A type is a name from the plan: a code span.
+func (r Report) withoutRule(b *strings.Builder) {
+	n := len(r.TypesWithoutRule)
+	if n == 0 {
+		return
+	}
+	shown := make([]string, 0, maxTypes)
+	for _, t := range r.TypesWithoutRule[:min(n, maxTypes)] {
+		shown = append(shown, code(t))
+	}
+	types := "types"
+	if n == 1 {
+		types = "type"
+	}
+	fmt.Fprintf(b, "\nNo rule of the policy for %d resource %s of this change: %s", n, types, strings.Join(shown, ", "))
+	if n > maxTypes {
+		fmt.Fprintf(b, ", and %d more in the JSON report", n-maxTypes)
+	}
+	b.WriteString(". Of such an object tfbraid knows the object itself and not what else it touches, " +
+		"so a conflict with another change on a real object can go unfound before the apply, and reconciliation is what finds it.")
+	if r.Mode != nil && r.Mode.Effective == "strict" {
+		b.WriteString(" In strict mode, changes to resources of one such type run one at a time.")
+	}
+	b.WriteString("\n")
+}
+
 // code renders text that is not tfbraid's own wording, such as an address or
 // the name of a file, so that it cannot act as Markdown or HTML: as a code
 // span. A span ends at a backtick, so the text gets none; it has no line
@@ -472,6 +507,7 @@ func (r Report) Markdown() string {
 		fmt.Fprintf(&b, "\n%d resources can get another provider configuration, such as another alias. "+
 			"Each was read through it, and the state gets its name.\n", n)
 	}
+	r.withoutRule(&b)
 	if rb := r.Rollback; rb != nil {
 		fmt.Fprintf(&b, "\nRollback of transaction %s", code(rb.Reverts))
 		if rb.PRRef != "" {
