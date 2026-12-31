@@ -4,7 +4,8 @@ Status: accepted
 
 Decided on 29 December 2026, in pull request 260 for issue 221, on
 30 December 2026, after two reviews, in pull requests 260 and 262, and on
-31 December 2026 for issue 261. Built:
+31 December 2026 for issue 261 (amended: `land -checked` fetches, which
+narrows "tfbraid does not fetch" of DESIGN.md 13.1). Built:
 `LandOptions.Checked` in `internal/tx` (`land.go`, `landcheck.go`), the
 option `-checked` of `tfbraid land`, and the landing by `tx` of
 `action/run.sh`. Tested with git and with engines; "Tests" below names what
@@ -94,11 +95,14 @@ by its ID while a ref has it, and keeps the head of a pull request under
 `refs/pull/N/head` after its branch is deleted. So a squash or a rebase whose
 branch was deleted is refused like a merge commit. The fetch adds objects and
 nothing else: no ref, no tag, not `FETCH_HEAD` where git can leave it. It
-asks nothing at a terminal and ends after two minutes. Nothing is fetched
+asks nothing at a terminal and ends after two minutes in all. Nothing is fetched
 into a shallow clone or without a remote that is called origin. Where origin
 does not give the commit, rule 2 still cannot tell, and the landing goes on
 with the note, which names the commit and says that origin did not give it.
 Nothing else of rule 2 changed, and nothing of the other rules.
+
+This amends this decision, and it narrows "tfbraid does not fetch"
+(DESIGN.md 13.1): until 31 December 2026 the binary fetched no commit.
 
 **What `-checked` does not ask: which branch is the base branch.** The clone
 does not say, and no name of a ref is read. The commit that a rollback of a

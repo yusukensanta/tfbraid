@@ -694,10 +694,15 @@ changes to one resource the old base also hides that they do not merge. So:
   merge, and ends with `STALE_BASE`. It is run again in a clone that is up to
   date. The action fetches the base branch before `plan` and `apply`, which
   covers what landed before the job began; a fetch that fails is a warning,
-  because the check is what protects. One fetch of commits is made by tfbraid
-  itself: `land -checked` fetches the commits of a change that a rollback
-  undid, by their ID, where the clone lacks them (13.7, "Landing"). It adds
-  objects and writes no ref, so no name stands for another commit after it.
+  because the check is what protects.
+
+  *Narrowed on 31 December 2026* (issue 261,
+  [ADR 0015](adr/0015-land-checked.md)): tfbraid makes one fetch of commits
+  itself. `land -checked` fetches the commits of a change that a rollback
+  undid, from origin and by their ID, where the clone lacks them (13.7,
+  "Landing"). It adds objects and writes no ref, so no name stands for another
+  commit after it. Everything else here stays: no plan fetches, and `-base`
+  stands for what the clone has.
 
 Limits:
 - A landing without a recorded commit cannot be checked and is passed over:

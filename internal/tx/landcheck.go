@@ -540,9 +540,9 @@ func (opt LandOptions) hasUndone(ctx context.Context, tx registry.Tx, commit str
 	return true, "", nil
 }
 
-// undoneFetchTime bounds the fetch of fetchUndone. A landing does not wait
-// longer for commits whose lack refuses nothing. It is a variable for the
-// test.
+// undoneFetchTime bounds the fetches of fetchUndone, all of them together. A
+// landing does not wait longer for commits whose lack refuses nothing. It is a
+// variable for the test.
 var undoneFetchTime = 2 * time.Minute
 
 // fetchUndone brings the commits of the change that a rollback undid into the
@@ -577,9 +577,9 @@ func (opt LandOptions) fetchUndone(ctx context.Context, reverts string, missing 
 	if usage, err := git(ctx, repo, "fetch", "-h"); strings.Contains(usage, "write-fetch-head") || err != nil && strings.Contains(err.Error(), "write-fetch-head") {
 		args = append(args, "--no-write-fetch-head")
 	}
+	bounded, cancel := context.WithTimeout(ctx, undoneFetchTime)
+	defer cancel()
 	for _, c := range missing {
-		bounded, cancel := context.WithTimeout(ctx, undoneFetchTime)
-		defer cancel()
 		opt.plan().logf("this clone does not have commit %s of the change of transaction %s, which the rollback undid: fetching it from origin by its ID", c, reverts)
 		err := fetchFrom(bounded, repo, slices.Concat(args, []string{"origin", c}))
 		if ctx.Err() != nil {

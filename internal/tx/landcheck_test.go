@@ -1471,6 +1471,24 @@ func TestLandWithCheckedFetchesTheChangeThatARollbackUndid(t *testing.T) {
 			t.Errorf("the head was fetched into a shallow clone: %s", out)
 		}
 	})
+	// The time is for the fetches of both commits together, and not for each.
+	t.Run("one time for both commits", func(t *testing.T) {
+		s, c := newLandScene(t), logOf(t)
+		// The base of the change, too, is a commit that no branch has.
+		s.script("git checkout -q -b gone main; git commit -q --allow-empty -m gone; git checkout -q main")
+		undone := s.tx("A")
+		undone.BaseSHA = s.git("rev-parse gone")
+		applied(t, c, undone)
+		applied(t, c, rollback(s))
+		s.script("git update-ref refs/pull/7/head pr; git update-ref refs/pull/8/head gone; git branch -q -D gone\n" + branchGone)
+		dir := filepath.Join(t.TempDir(), "clone")
+		gitScript(t, s.repo, "git clone -q file://"+s.repo+" "+dir)
+		// Each fetch alone ends in the time, and the two do not.
+		defer func(d time.Duration) { undoneFetchTime = d }(undoneFetchTime)
+		undoneFetchTime = 5 * time.Second
+		gitScript(t, dir, `git config remote.origin.uploadpack 'sleep 3; git-upload-pack'`)
+		note(t, c, dir, "the fetch of commit "+s.head+" from origin by its ID did not end in 5s and was stopped")
+	})
 	t.Run("a fetch that does not end", func(t *testing.T) {
 		defer func(d, h time.Duration) { undoneFetchTime, heldOutput = d, h }(undoneFetchTime, heldOutput)
 		undoneFetchTime, heldOutput = 500*time.Millisecond, 100*time.Millisecond
