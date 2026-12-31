@@ -60,6 +60,13 @@ meet this version where both write resources of one such type and of different o
 this version no longer claims the type as a whole for it. All of this is over when the
 last transaction of the older version has ended.
 
+Upgrading from v0.6.0 or older: a next action of a report can have a new property,
+`not_before`, the time before which the action is not worth trying
+([the next actions](troubleshooting.md)). Nothing has to be done for it. No command
+answers otherwise, the property is optional, and the report keeps `schema_version` 1.
+Only a program that refuses a report for a property that it does not know has to
+learn this one.
+
 Upgrading from v0.5.0 or older: `apply -tx`, `rollback`, and `land` of a transaction
 that is QUARANTINED now end `blocked`, with exit code 3, the finding `IN_DOUBT`, and the
 next action `recover` with its command. Before, each ended with an error and exit code

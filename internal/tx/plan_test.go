@@ -370,7 +370,8 @@ func TestPlanForecast(t *testing.T) {
 		Addresses:     []string{"terraform_data.d"},
 		ConflictsWith: []report.TxRef{{Tx: "HELD", Status: "RESERVED", PRRef: "o/r#d"}},
 		NextActions: []report.Action{
-			{Action: "split", SplitAddresses: []string{"terraform_data.d"}}, {Action: "wait", AfterTx: []string{"HELD"}},
+			// HELD has changed nothing yet: the wait has the end of its lease.
+			{Action: "split", SplitAddresses: []string{"terraform_data.d"}}, {Action: "wait", AfterTx: []string{"HELD"}, NotBefore: leaseEnd(t, c, "HELD")},
 		},
 	}
 	if got, _ := json.Marshal(finding); string(got) != string(must(json.Marshal(want))) {
@@ -475,7 +476,7 @@ func TestPlanOpaqueEffect(t *testing.T) {
 		Code: "OPAQUE_EFFECT", Blocking: true, Message: messages[footprint.OpaqueEffect],
 		Keys:          []report.Key{{Key: "real:opaque", Mode: "w"}},
 		ConflictsWith: []report.TxRef{{Tx: "HELD", Status: "RESERVED", PRRef: "o/r#p1"}},
-		NextActions:   []report.Action{{Action: "wait", AfterTx: []string{"HELD"}}},
+		NextActions:   []report.Action{{Action: "wait", AfterTx: []string{"HELD"}, NotBefore: leaseEnd(t, c, "HELD")}},
 	}
 	if got, _ := json.Marshal(finding); finding.Message == "" || string(got) != string(must(json.Marshal(want))) {
 		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))

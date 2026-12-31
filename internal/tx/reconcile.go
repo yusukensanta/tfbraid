@@ -514,7 +514,12 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 		rep.Findings = append(rep.Findings, staysElsewhere(away))
 	}
 	if len(skipped) > 0 {
-		rep.Findings = append(rep.Findings, notSettled(skipped))
+		settle := notSettled(skipped)
+		// From the registry as it was read before the comparison. A
+		// transaction that came in the way only when the repair reserved is
+		// not in it with that status, and the wait has no time then.
+		waitFrom(&settle, reg)
+		rep.Findings = append(rep.Findings, settle)
 	}
 	rep.Findings = slices.Concat(rep.Findings, outputs, repair.Findings)
 	if len(left)+len(away) > 0 || opt.DryRun && len(drifted) > 0 {

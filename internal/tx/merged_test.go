@@ -999,8 +999,18 @@ func TestUnappliedGoesByThePlanOfTheBase(t *testing.T) {
 				t.Fatalf("%+v, %v", findings, err)
 			}
 			next := []report.Action{{Action: "wait", AfterTx: []string{"MINE"}}}
-			if status == registry.Quarantined {
+			switch status {
+			case registry.Quarantined:
 				next = []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", "MINE"}}}
+			case registry.Reserved:
+				// It has changed nothing: if it has stopped, it gives up
+				// when its lease ends, and the wait has that time. One that
+				// applies has none: only recover ends it then.
+				mine, _ := reg.Find("MINE")
+				if mine.LeaseUntil.IsZero() {
+					t.Fatalf("%+v", mine)
+				}
+				next[0].NotBefore = report.Until(mine.LeaseUntil)
 			}
 			held := findings[0]
 			if held.Code != "MERGED_NOT_APPLIED" || strings.Join(held.Addresses, " ") != "t.a t.r" || !reflect.DeepEqual(held.NextActions, next) ||

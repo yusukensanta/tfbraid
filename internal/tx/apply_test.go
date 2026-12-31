@@ -819,9 +819,23 @@ func TestApplyKeepsNoStateWhenThePushIsRefused(t *testing.T) {
 	id := rep.Transaction.ID
 	fd := rep.Findings[0]
 	want := "terraform_data.bad terraform_data.d terraform_data.f terraform_data.ok"
-	if fd.Code != "STATE_NOT_COMMITTED" || !fd.Blocking || strings.Join(fd.Addresses, " ") != want ||
-		!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id}}}) {
-		t.Errorf("%+v", fd)
+	// The next action has the time from which recover takes the transaction:
+	// the end of its lease, as the coordinator has it after the apply.
+	reg, _, err := f.c.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, _ := reg.Find(id)
+	from := report.Until(held.LeaseUntil)
+	if fd.Code != "STATE_NOT_COMMITTED" || !fd.Blocking || strings.Join(fd.Addresses, " ") != want || held.LeaseUntil.IsZero() ||
+		!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id}, NotBefore: from}}) {
+		t.Errorf("%+v, and the lease ends at %v", fd, held.LeaseUntil)
+	}
+	if tx, _ := registry.Expire(reg, from).Find(id); tx.Status != registry.Quarantined || !from.After(rep.GeneratedAt) {
+		t.Errorf("at %v, the time of the report of %v, the transaction is %s", from, rep.GeneratedAt, tx.Status)
+	}
+	if doc := must(json.Marshal(fd.NextActions[0])); !strings.Contains(string(doc), `"not_before":"`+from.Format(time.RFC3339)+`"`) {
+		t.Errorf("%s", doc)
 	}
 	for _, part := range []string{"The changes are applied", "the shared state was not written", "in the log of this run",
 		"Nothing of the state of this transaction was kept on disk", "tfbraid recover " + id + " brings the shared state up to date", "lease",

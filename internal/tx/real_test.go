@@ -191,7 +191,7 @@ resource "terraform_data" "rule4" { input = terraform_data.group2.id }`})
 		Keys:          []report.Key{{Key: group, Mode: "c"}},
 		Addresses:     []string{"terraform_data.rule1"},
 		ConflictsWith: []report.TxRef{{Tx: "HELD", Status: "RESERVED", PRRef: "o/r#group"}},
-		NextActions:   []report.Action{{Action: "wait", AfterTx: []string{"HELD"}}},
+		NextActions:   []report.Action{{Action: "wait", AfterTx: []string{"HELD"}, NotBefore: leaseEnd(t, c, "HELD")}},
 	}
 	if got, _ := json.Marshal(rep.Findings[0]); string(got) != string(must(json.Marshal(want))) {
 		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))

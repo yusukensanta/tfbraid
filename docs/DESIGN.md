@@ -1478,7 +1478,9 @@ would read the epoch of the other and go on beside it. A retry of a PARTIAL tran
 is the exception to the first rule: its first attempt changed something, so it
 keeps the old footprint too and falls back to PARTIAL, never to ABORTED. Leases compare clocks of
 different machines, but skew can only release or quarantine early; it cannot let
-two conflicting applies run.
+two conflicting applies run. A report passes the end of a lease on where
+waiting for it can end a wait (`not_before` of a next action, 13.11, "When to
+try again").
 
 A command that is told to go on with a QUARANTINED transaction does nothing
 and says so in one way: an apply that continues it (`-tx`), a rollback of it,
@@ -2281,7 +2283,10 @@ forgotten.
 4. The schemas in `docs/spec`, their examples, and the text of this section
    and of 13.9. A new property that an export must have is a change that
    consumers see; a new kind in a report is a new value of an enum, which
-   needs a new `schema_version` of the report if consumers validate.
+   needs a new `schema_version` of the report if consumers validate. A new
+   property that a report may have and need not, such as `not_before` of a
+   next action (13.11), needs none: the schema closes no object, and a
+   consumer ignores a property that it does not know.
 5. For an outcome: the case of `attemptOutcome` that gives it, and whether it
    counts for the block rate or the conflict rate (13.9).
 
@@ -7652,6 +7657,58 @@ that blocks and has no next action there gets `ask_human`, and the log says
 that this is an error of tfbraid. The tests fail if that ever happens in
 them.
 
+**When to try again.** A next action can have `not_before`: the time before
+which it is not worth trying, in RFC 3339, in UTC, to the second. The reader
+of a `wait` otherwise has nothing to go by and runs the command again at
+once, which costs a run and tells nothing new.
+- *Only a time that the coordinator has on record.* tfbraid does not estimate
+  how long an apply or a review takes, and makes no backoff of its own. Where
+  the registry has no time that ends the wait, the action has no
+  `not_before`, and that is the rule: most waits are for a landing, which
+  follows a merge, and nobody knows when people merge.
+- *On `wait`*: every transaction in `after_tx` is RESERVED and has changed
+  nothing yet, or stands in the queue (WAITING in `conflicts_with`). One that
+  has stopped gives up what it holds when its lease ends, or loses its place
+  when its ticket does (13.2, "Leases" and "Fairness"), and the time is the
+  end of the last of them. So it is the time from which a holder that has
+  stopped is out of the way. It is not the time at which the way is free: a
+  holder that goes on renews its lease, applies, and is then in the way until
+  it has landed. The report of the next run says so, and has no time. Before
+  the time, the command is refused again unless a transaction gave up by
+  itself.
+- *No time on a `wait`* that has a transaction which is APPLYING, APPLIED,
+  COMMITTED, PARTIAL, or QUARANTINED, or the retry of a PARTIAL one, even
+  beside others that have one. When the lease of an apply runs out, the
+  transaction is QUARANTINED, and only recover ends that; a retry falls back
+  to PARTIAL and keeps what it holds; the others wait for a landing. A time
+  there would be the time of something that does not let the command go on.
+- *On `recover`, in `STATE_NOT_COMMITTED`*: the end of the lease of the
+  transaction (13.7). The apply has ended and nobody renews the lease, so
+  from that time on recover takes the transaction, and before it recover
+  answers that there is nothing to recover yet. The apply reads the time from
+  the coordinator after its last renewal. If the coordinator does not answer
+  then, the action has no time, and the message of the finding names the
+  latest one, which the apply makes from its own clock and says so ("at the
+  latest"). A `recover` for a QUARANTINED transaction has no time: it can run
+  at once.
+- *Whose clock.* The time is the stored end of the lease, which the machine
+  of the holder set from its own clock, and not the clock of the run that
+  reports it plus a lease. The registry compares it with the clock of
+  whichever machine asks next (13.2). Clocks of machines differ, so a reader
+  takes the time with a margin of its own, and a run a little early gets the
+  same answer with the same time. The report rounds up to the next whole
+  second, because the lease holds up to and including its end.
+- *What it is not.* It is no promise, and no deadline: nothing happens to a
+  reader that comes later, and a reader that comes at the time can find a
+  lease renewed and a new time. `retry`, `fetch`, `rebase` and the other
+  actions have none: they are worth doing at once. The error of `recover`
+  that there is nothing to recover yet is an error and no finding, so it has
+  no next action; its text has the time.
+- The comment has the time beside the action: "wait (not before 2026-12-23
+  03:04:11Z)".
+- The property is optional, and a consumer that does not know it loses the
+  time and nothing else (13.3), so the report keeps `schema_version` 1.
+
 A finding blocks or does not (`blocking`). `OPAQUE_EFFECT` is both: the
 conflict of two changes that run what no plan shows (13.4), and a note on a
 plan, and on an apply that ends with `PLAN_CHANGED`, that the change runs
@@ -7684,6 +7741,7 @@ Every command but `export` and `show`, whose output is no report, takes
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [a plan to approve](spec/examples/plan.json),
 [blocked](spec/examples/blocked.json),
+[blocked, with the time to try again](spec/examples/blocked-reserved.json),
 [a stale base](spec/examples/stale-base.json),
 [a merged pull request](spec/examples/merged-not-applied.json),
 [a refused landing](spec/examples/land-refused.json),
@@ -7699,7 +7757,9 @@ names of a change, are not in it (13.10). A conflict on a real object names the 
 object, and is reported only where it is not the conflict on one of those
 addresses over again (13.5). The property `types_without_rule` names the
 resource types of the writes for which the policy has no rule (13.4): for
-these, conflicts on real objects are not forecast, and it is no finding.
+these, conflicts on real objects are not forecast, and it is no finding. A
+next action has `not_before` where the coordinator has a time before which
+it is not worth trying ("When to try again", above).
 
 ```yaml
 # .tfbraid/config.yaml — every field is optional

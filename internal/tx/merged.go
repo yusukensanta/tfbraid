@@ -197,6 +197,10 @@ func (opt PlanOptions) unapplied(ctx context.Context, repo string, reg registry.
 				"then run this command again. Applying the base branch before that would meet its reservation.", how, tx.ID, tx.ID)
 		} else {
 			f.NextActions = []report.Action{{Action: "wait", AfterTx: []string{tx.ID}}}
+			// With the time of its lease where it has changed nothing yet:
+			// if it has stopped, it gives up then, and this command says
+			// what is left to apply.
+			waitFrom(&f, registry.Registry{Txs: []registry.Tx{*tx}})
 			f.Message = fmt.Sprintf("%s The state does not have these resources as the base branch says, and transaction %s of the pull request, which holds them, "+
 				"is %s: another apply of the pull request has it and has not committed. Wait for it, then run this command again: "+
 				"it says whether that transaction applied the change. Applying the base branch before that would meet its reservation.", how, tx.ID, tx.Status)

@@ -261,7 +261,12 @@
                 "items": { "type": "string" },
                 "description": "For split: the writes that conflict. The remainder can go ahead as its own PR."
               },
-              "command": { "type": "array", "items": { "type": "string" }, "description": "argv, not a shell string" }
+              "command": { "type": "array", "items": { "type": "string" }, "description": "argv, not a shell string" },
+              "not_before": {
+                "type": "string",
+                "format": "date-time",
+                "description": "The time before which the action is not worth trying: RFC 3339, in UTC, to the second. Only where the coordinator has such a time on record, and absent everywhere else, which is the rule: tfbraid does not estimate how long anything takes, and an action without the property says nothing about when. It is the first whole second after a time that the coordinator stores, which the machine of the holder set by its own clock: compare it with a clock of your own only with a margin for the difference between machines, and do not take it for a promise. There are two cases. On wait, from every command that names transactions in the way: each transaction in after_tx is RESERVED and has changed nothing, or stands in the queue (WAITING), and the time is the end of the last of their leases or tickets. One of them that has stopped is out of the way from then on. One that goes on is not: it renews its lease, and once it applies it is in the way until it has landed, and the report that is made then says so, with no time. Before the time the command is refused again, unless a transaction gave up by itself. A wait has no time if one of its transactions is APPLYING, APPLIED, COMMITTED, PARTIAL, or QUARANTINED, or is the retry of a PARTIAL one: no lease that runs out ends such a wait, but a landing or recover. On recover, in STATE_NOT_COMMITTED: the end of the lease of the transaction, which nobody renews any more. Recover takes the transaction from then on, and before it answers that there is nothing to recover yet. Absent there if the coordinator could not be read after the apply; the message names the latest time all the same. A consumer that does not know the property loses nothing but the time: the action means what it meant without it."
+              }
             }
           }
         }
