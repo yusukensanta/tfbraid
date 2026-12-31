@@ -282,6 +282,20 @@ type Action struct {
 	AfterTx        []string `json:"after_tx,omitempty"`
 	SplitAddresses []string `json:"split_addresses,omitempty"`
 	Command        []string `json:"command,omitempty"`
+	// NotBefore is the time before which the action is not worth trying:
+	// zero where tfbraid knows none, which is the rule. It is a time that
+	// the coordinator has on record, the end of a lease or of a place in the
+	// queue, as whole seconds in UTC, and never one that tfbraid worked out
+	// from how long something takes (DESIGN.md 13.11, "When to try again").
+	NotBefore time.Time `json:"not_before,omitzero"`
+}
+
+// Until returns the first whole second after t, in UTC: the form of
+// Action.NotBefore for something that holds up to and including t, as a lease
+// does. A report has whole seconds, and the second that t is in would be too
+// early by its fraction.
+func Until(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Second).Add(time.Second)
 }
 
 // has reports whether the report has a finding with the given code.
@@ -581,7 +595,13 @@ func (r Report) Markdown() string {
 		}
 		var next []string
 		for _, a := range f.NextActions {
-			next = append(next, strings.ReplaceAll(a.Action, "_", " "))
+			step := strings.ReplaceAll(a.Action, "_", " ")
+			if !a.NotBefore.IsZero() {
+				// To the second: it is a time to act on, and a minute
+				// earlier would be too early.
+				step += " (not before " + a.NotBefore.UTC().Format("2006-01-02 15:04:05Z") + ")"
+			}
+			next = append(next, step)
 		}
 		if len(next) > 0 {
 			fmt.Fprintf(&b, "\nWhat can be done: %s.\n", strings.Join(next, ", or "))

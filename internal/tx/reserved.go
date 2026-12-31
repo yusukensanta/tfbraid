@@ -53,7 +53,12 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 	if err != nil {
 		return nil, nil, err
 	}
-	defer stop()
+	defer func() {
+		stop()
+		// The lease is not renewed any more: where the state was not
+		// committed, its end is the time from which recover takes over.
+		opt.recoverFrom(context.WithoutCancel(ctx), rep, tx.ID)
+	}()
 	status := func() { rep.Transaction.Status = string(held.status) }
 	status()
 
@@ -294,7 +299,7 @@ func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, 
 				rep.Transaction.Status = opt.gaveUp(id(), reserved)
 			}
 			// For a rollback this is forecast: it is of no pull request.
-			rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
+			rep.Findings = append(rep.Findings, opt.refusedIn(reserved, decision, rep.Writes, p.shown)...)
 			return reserved, true, false, err
 		}
 	}
@@ -306,7 +311,7 @@ func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, 
 			return reserved, false, true, nil
 		}
 		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
+		rep.Findings = append(rep.Findings, opt.refusedIn(reserved, decision, rep.Writes, p.shown)...)
 		return reserved, true, false, nil
 	}
 	return reserved, false, false, nil

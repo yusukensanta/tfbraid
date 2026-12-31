@@ -341,6 +341,11 @@ func keptFile(t *testing.T, rep report.Report, dir string) string {
 	}
 	id, fd := rep.Transaction.ID, rep.Findings[0]
 	file := filepath.Join(dir, "tfbraid-"+id+".tfstate")
+	// With the time from which recover takes it (TestApplyKeepsNoStateWhenThePushIsRefused).
+	if len(fd.NextActions) != 1 || !fd.NextActions[0].NotBefore.After(rep.GeneratedAt) {
+		t.Fatalf("the next action has no time after the report: %+v", fd.NextActions)
+	}
+	fd.NextActions[0].NotBefore = time.Time{}
 	if !reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id, "-state", file}}}) ||
 		!strings.Contains(fd.Message, "as the file "+filepath.Base(file)) || strings.Contains(fd.Message, dir) {
 		t.Fatalf("the finding does not name %s in its command, and only there: %+v", file, fd)

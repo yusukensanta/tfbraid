@@ -160,7 +160,7 @@ func Plan(ctx context.Context, opt PlanOptions) (out report.Report, _ error) {
 	}
 	if decision.Outcome != registry.Granted {
 		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
+		rep.Findings = append(rep.Findings, opt.refusedIn(reg, decision, rep.Writes, p.shown)...)
 	}
 	return rep, nil
 }
@@ -1292,6 +1292,15 @@ func unfitRules(unfit []discover.Unfit) []report.Finding {
 		})
 	}
 	return out
+}
+
+// refusedIn is refusedBy with the registry that the decision was made on: a
+// wait gets from it the time before which the command is not worth running
+// again, where the registry has one (waitsFrom).
+func (opt PlanOptions) refusedIn(reg registry.Registry, d registry.Decision, writes []report.Write, shown verify.Shown) []report.Finding {
+	findings := opt.refusedBy(d, writes, shown)
+	waitsFrom(findings, reg)
+	return findings
 }
 
 // refusedBy is forecast for a change that may be in its own way: an earlier

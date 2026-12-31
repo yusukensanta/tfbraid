@@ -142,7 +142,8 @@ func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away [
 			"If they are gone, or there are to be others in the new place, run this command again with -accept-loss <address> for each of them. " +
 			"An object that is still in the old place stays there, in no state. \"tfbraid reconcile\" names every such resource of the base branch.",
 	}
-	flying, err := inFlight(registry.Expire(reg, opt.now()), p.seq)
+	reg = registry.Expire(reg, opt.now())
+	flying, err := inFlight(reg, p.seq)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +180,7 @@ func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away [
 		held.NextActions = append(afterHolders(held.ConflictsWith, opt.own, nil), report.Action{Action: "ask_human"})
 		held.Message += " Another transaction holds these resources, or released them while this plan was made: see first how it ends." +
 			holdsAfterRecover(held.ConflictsWith, opt.own)
+		waitFrom(&held, reg)
 		out = append(out, held)
 	}
 	if len(f.Addresses) > 0 {

@@ -276,7 +276,7 @@ prediction: a proxy in the job that sees the provider's calls.
 - [ ] `land -checked` tells whether a change that was rolled back was merged since, also after a squash with the branch deleted ([#261](https://github.com/yusukensanta/tfbraid/issues/261))
 - [x] `apply -wait` does not queue behind a transaction that only recover can move ([#264](https://github.com/yusukensanta/tfbraid/issues/264))
 - [ ] The tests of the action in less than nine minutes ([#267](https://github.com/yusukensanta/tfbraid/issues/267))
-- [ ] A next action says when it is worth trying again ([#270](https://github.com/yusukensanta/tfbraid/issues/270))
+- [x] A next action says when it is worth trying again ([#270](https://github.com/yusukensanta/tfbraid/issues/270))
 - [ ] An approval is refused where the token of a job pushed to the branch, with ADR 0009 revised ([#271](https://github.com/yusukensanta/tfbraid/issues/271))
 - [x] ADRs for the settings of a job from the base and for `land -checked` ([#272](https://github.com/yusukensanta/tfbraid/issues/272))
 - [ ] A merge after a comment checks the approval also where the pull request is merged already ([#278](https://github.com/yusukensanta/tfbraid/issues/278))

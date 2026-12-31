@@ -46,7 +46,8 @@ flowchart LR
 
 When a change has to wait, the report says why and what to do next (wait,
 split the change, or plan again), as JSON that a program or an agent can act
-on, and as text for people.
+on, and as text for people. Where the coordinator has a time before which
+trying again is no use, the report has that, too.
 
 ## How it stays safe
 

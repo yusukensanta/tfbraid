@@ -57,7 +57,7 @@ a `command`, that is the command to run:
 | Next action | What to do |
 |---|---|
 | `retry` | run the `command` of the action; without one, the same command again |
-| `wait` | run it again once the transactions in `after_tx` have landed, or for `MERGED_NOT_APPLIED` have committed |
+| `wait` | run it again once the transactions in `after_tx` have landed, or for `MERGED_NOT_APPLIED` have committed. With `not_before`: not before that time, see below |
 | `split` | take the addresses in `split_addresses` out into a pull request of their own; the rest can go on |
 | `fetch` | fetch the base branch, bring the checkout or the `-base` of the command up to it, then run it again |
 | `rebase` | bring the branch up to date with the base branch and solve the conflict |
@@ -67,6 +67,25 @@ a `command`, that is the command to run:
 | `apply_base` | `tfbraid reconcile -apply` in a checkout of the base branch |
 | `repair_config` | change the configuration of the base branch: to what is really there, or for a rollback with the `command` of the action, which puts the revert there |
 | `ask_human` | the finding says what a person has to decide. A `command` beside it is for that person, not for an agent. Every `UNSUPPORTED` has it: a person changes the repository, the job, or a setting |
+
+An action can have `not_before`: the time before which it is not worth trying,
+such as `"2026-12-23T03:04:11Z"`, always in UTC. The comment has it beside the
+action, as "wait (not before 2026-12-23 03:04:11Z)". Most actions have none, and
+then tfbraid knows no time: it does not guess how long an apply or a review takes.
+
+| Where | What the time is | What to do |
+|---|---|---|
+| `wait`, where every transaction in `after_tx` is RESERVED or WAITING | the end of the last of their leases, or of their places in the queue, as the coordinator has it. A transaction that has stopped is out of the way from then on. One that goes on is not: it applies, and is in the way until it has landed | run the command again at that time, not before. If it is blocked again, the new report has a new time, or none: then the transaction applies or has applied, and the wait is for its landing |
+| `recover` in `STATE_NOT_COMMITTED` | the end of the lease of the transaction, from which recover takes it | run the `command` at that time, once the backend works again. Before it, recover answers that there is nothing to recover yet |
+
+A `wait` for a transaction that is APPLYING, APPLIED, COMMITTED, PARTIAL, or
+QUARANTINED has no time: it ends with a landing, or after `recover`, and no lease
+that runs out brings either. For a QUARANTINED one, `recover` stands before the
+`wait` and can be run at once; `-wait` does not wait there either ("An apply
+that did not wait", below). The time is one that the machine of the holder stored,
+by its own clock. Clocks of machines differ by seconds or more, so wait a little
+longer than the time says; a run that is early gets the same answer again. A
+program that does not know `not_before` can ignore it.
 
 ## A base branch that is behind
 
@@ -1177,7 +1196,9 @@ see [a base branch that is behind](#a-base-branch-that-is-behind).
 An apply that ends with `STATE_NOT_COMMITTED` changed the resources, and the
 backend did not take the state. The transaction keeps its reservation, and the
 finding says from when on recover can take it: when its lease has run out, which
-is 5 minutes after the apply ended, or the `-lease` of the apply. Until then
+is 5 minutes after the apply ended, or the `-lease` of the apply. In the report as
+JSON, the next action `recover` has that time as `not_before`, as the coordinator
+has it; the comment shows it beside the action. Until then
 `tfbraid recover <tx>` changes nothing and ends with an error that says that the
 transaction is APPLIED, that there is nothing to recover yet, and at what time
 its lease runs out. Wait until that time, and run recover again. This goes for every
