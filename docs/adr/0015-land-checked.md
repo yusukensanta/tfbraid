@@ -90,15 +90,27 @@ merging it into a branch from before that change makes no difference there.
 **For rule 2, the landing fetches the commits of the change that the
 rollback undid** (31 December 2026, issue 261). Where the clone lacks the
 base commit or the head commit of that change, `land -checked` fetches it
-from origin by its ID, and then asks the two questions. GitHub gives a commit
+from origin by its ID, and then asks the two questions. Where the last
+attempt of that transaction added nothing, the change is that of an earlier
+one, and its commits are fetched too. GitHub gives a commit
 by its ID while a ref has it, and keeps the head of a pull request under
 `refs/pull/N/head` after its branch is deleted. So a squash or a rebase whose
 branch was deleted is refused like a merge commit. The fetch adds objects and
-nothing else: no ref, no tag, not `FETCH_HEAD` where git can leave it. It
-asks nothing at a terminal and ends after two minutes in all. Nothing is fetched
-into a shallow clone or without a remote that is called origin. Where origin
-does not give the commit, rule 2 still cannot tell, and the landing goes on
-with the note, which names the commit and says that origin did not give it.
+nothing else: no ref, no tag, no `FETCH_HEAD`. git asks nothing at a
+terminal, and all the fetching of one landing ends after two minutes, with
+what it started. On Windows git alone is ended then: a program that it
+started, such as `git-remote-https` or `ssh`, can live on, and `ssh` can
+still ask at the console. An ID of another length than the IDs of the
+repository have is not fetched, as git takes it for the name of a ref.
+Nothing is fetched into a shallow clone or without a remote that is called
+origin. Where the commit does not come, rule 2 still cannot tell, and the
+landing goes on with the note, which names the commit and says why.
+
+In a partial clone git fetches by itself what a command needs. git 2.45 and
+newer are told not to for the question whether a commit is there
+(`GIT_NO_LAZY_FETCH`), so that it goes through this fetch. An older git
+fetches it by itself, without these bounds. Later reads of trees and files in
+a partial clone are fetches of git as they were before.
 Nothing else of rule 2 changed, and nothing of the other rules.
 
 This amends this decision, and it narrows "tfbraid does not fetch"
@@ -215,6 +227,9 @@ there.
 - `internal/tx`, `TestLandWithCheckedFetchesTheChangeThatARollbackUndid`: the
   fetch for rule 2 after a squash and a rebase whose branch was deleted, that
   it changes no ref, and each way in which nothing is fetched or given.
+- `internal/tx`, `TestLandWithCheckedFetchOfAnUndoneChange`: the command that
+  git gets, an ID of another length, the commits of an earlier attempt, and
+  what the log leaves out. Its test of a partial clone needs git 2.45.
 - `internal/tx`, `TestLandWithCheckedMovesARecordOnlyToWhatItChecked` and
   `TestLandWithCheckedMovesTheRecordOfARepair`: rule 3.
 - `internal/tx`, `TestLandWithCheckedTakesTheBaseBranchAtItsWord`: what the

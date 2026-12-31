@@ -61,7 +61,9 @@ action does for a landing by `tx`: for a rollback of a change that was not merge
 tfbraid now fetches the commits of that change from origin by their ID where the clone
 lacks them, as after the branch of its pull request was deleted. The fetch adds the
 commits and changes no branch and no tag. It uses the credentials of the clone, asks
-nothing at a terminal, and ends after two minutes. Such a landing went through before,
+nothing at a terminal, and ends after two minutes, with the programs that git started
+for it. On Windows git alone is ended: such a program, as `git-remote-https` or `ssh`, can
+live on, and `ssh` can still ask at the console. Such a landing went through before,
 with `NOT_MERGED` as a note that said "this clone does not have the commits of that
 change". Now it is refused, `blocked` with exit code 3 and `NOT_MERGED`, where the
 pull request was merged after the rollback and the base branch has the whole change:

@@ -2784,7 +2784,8 @@ When to land depends on where the change was:
     request and whose branch was deleted; a server that keeps no ref of a
     pull request or gives no commit by its ID; and a checkout with
     `persist-credentials: false` of a private repository, where the clone
-    has no credentials. On GitHub Enterprise Server, look once whether a
+    has no credentials; and a failure of the network or of DNS, or a fetch
+    that does not end in two minutes. On GitHub Enterprise Server, look once whether a
     landing of this kind has the note below.
   - **A later commit changed the same lines again.** Git then gives no plain
     answer for the commit.

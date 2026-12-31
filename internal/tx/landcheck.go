@@ -2,7 +2,9 @@ package tx
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -462,21 +464,31 @@ func (opt LandOptions) hasUndone(ctx context.Context, tx registry.Tx, commit str
 	if err != nil {
 		return false, "the coordinator does not have transaction " + tx.Reverts + ", so nothing says which commits its change is of.", ctx.Err()
 	}
-	var missing []string
-	for _, c := range []string{undone.BaseSHA, undone.HeadSHA} {
-		if !fullSHA(c) {
-			return false, "transaction " + tx.Reverts + " does not say which commits its change is of.", nil
-		}
-		if has, err := hasCommit(ctx, repo, c); err != nil {
-			return false, "", err
-		} else if !has && !slices.Contains(missing, c) {
-			missing = append(missing, c)
-		}
+	if !fullSHA(undone.BaseSHA) || !fullSHA(undone.HeadSHA) {
+		return false, "transaction " + tx.Reverts + " does not say which commits its change is of.", nil
 	}
-	if len(missing) > 0 {
-		// After a squash or a rebase whose branch was deleted, no branch has
-		// these commits, and origin can still give them by their ID.
-		if untold, err := opt.fetchUndone(ctx, tx.Reverts, missing); err != nil || untold != "" {
+	// One time for all that is fetched for this landing.
+	bounded, cancel := context.WithTimeout(ctx, undoneFetchTime)
+	defer cancel()
+	if untold, err := opt.bringUndone(ctx, bounded, tx.Reverts, []string{undone.BaseSHA, undone.HeadSHA}); err != nil || untold != "" {
+		return false, untold, err
+	}
+	// A transaction whose last attempt added nothing stands for the change of
+	// an earlier one (changeOf), so the commits of those are needed as well.
+	// What cannot be read here is for changeOf to say.
+	if empty, err := addsNothing(ctx, repo, undone.BaseSHA, undone.HeadSHA); err == nil && empty {
+		events, err := opt.Coordinator.Events(ctx, undone.ID)
+		if err != nil {
+			return false, "", errtext.Errorf("read the journal of transaction %s: %w", errtext.Name(undone.ID), err)
+		}
+		var earlier []string
+		for _, e := range attemptEvents(events) {
+			var a approval
+			if e.Type == eventApprovalChecked && json.Unmarshal([]byte(e.IDValue), &a) == nil && fullSHA(a.Base) && fullSHA(a.Head) && a.Base != a.Head {
+				earlier = append(earlier, a.Base, a.Head)
+			}
+		}
+		if untold, err := opt.bringUndone(ctx, bounded, tx.Reverts, earlier); err != nil || untold != "" {
 			return false, untold, err
 		}
 	}
@@ -545,43 +557,75 @@ func (opt LandOptions) hasUndone(ctx context.Context, tx registry.Tx, commit str
 // variable for the test.
 var undoneFetchTime = 2 * time.Minute
 
-// fetchUndone brings the commits of the change that a rollback undid into the
-// clone of a landing with Checked, from origin and by their ID. untold is a
-// sentence where a commit is still missing afterwards, and says why.
+// bringUndone sees that the clone has the commits, which are of the change
+// that a rollback undid, and fetches those that it lacks (fetchUndone).
+// bounded ends when the time for fetching is over. untold is a sentence where
+// a commit is still missing.
+func (opt LandOptions) bringUndone(ctx, bounded context.Context, reverts string, commits []string) (untold string, err error) {
+	var missing []string
+	for _, c := range commits {
+		// An ID of the other length is a name like any other to git: a ref
+		// of origin can have it, and a fetch would bring what that ref has.
+		if !config.OfThisRepository(ctx, opt.Dir, c) {
+			return "transaction " + reverts + " names a commit by an ID of another length than the IDs of this repository have, " +
+				"so it was neither looked for nor fetched.", ctx.Err()
+		}
+		if has, err := hasCommit(ctx, opt.Dir, c); err != nil {
+			return "", err
+		} else if !has && !slices.Contains(missing, c) {
+			missing = append(missing, c)
+		}
+	}
+	if len(missing) == 0 {
+		return "", nil
+	}
+	// After a squash or a rebase whose branch was deleted, no branch has
+	// these commits, and origin can still give them by their ID.
+	return opt.fetchUndone(ctx, bounded, reverts, missing)
+}
+
+// fetchUndone brings commits of the change that a rollback undid into the
+// clone of a landing with Checked, from origin and by their ID. Each of
+// missing is a whole ID of the length that the repository has (bringUndone).
+// untold is a sentence where a commit is still missing afterwards, and says
+// why.
 //
 // This is the one fetch of commits that tfbraid makes by itself. It is made
 // because nobody else can make it in time: what is missing here refuses
 // nothing, so no caller is told to fetch before the landing is done, and the
 // IDs are in the coordinator, where a job does not read them. It only adds
-// objects. No ref is written, no tag, not FETCH_HEAD where git can leave it
-// (2.29), and nothing that the clone is set up to fetch along, so no name
-// stands for another commit afterwards. An ID names one commit, whatever
-// origin answers. Nothing is asked at a terminal.
+// objects. No ref is written, no tag, no FETCH_HEAD, and nothing that the
+// clone is set up to fetch along, so no name stands for another commit
+// afterwards. An ID names one commit, whatever origin answers. git asks
+// nothing at a terminal.
+//
+// The options are those of git 2.29 and newer. An older git refuses the
+// fetch, and could not answer what it is for anyway: that needs git 2.40, as
+// a rollback does.
 //
 // GitHub gives a commit by its ID while a ref has it, and the head of a pull
 // request stays under refs/pull/N/head after its branch is deleted. A server
 // that has the commit on no ref, or gives none by ID, refuses, and so does
 // one that wants credentials which the clone does not have. A shallow clone
 // is not fetched into: the commit could bring a long history along.
-func (opt LandOptions) fetchUndone(ctx context.Context, reverts string, missing []string) (untold string, err error) {
+func (opt LandOptions) fetchUndone(ctx, bounded context.Context, reverts string, missing []string) (untold string, err error) {
 	repo := opt.Dir
 	const lacks = "this clone does not have the commits of that change, as after the branch of its pull request was deleted, and "
-	if shallow, _ := git(ctx, repo, "rev-parse", "--is-shallow-repository"); shallow != "false" {
-		return lacks + "they are not fetched into a shallow clone. Fetch its history, with \"git fetch --unshallow origin\", or with fetch-depth: 0 for actions/checkout.", ctx.Err()
+	shallow, err := git(ctx, repo, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return "", cmp.Or(ctx.Err(), err)
+	}
+	if shallow != "false" {
+		return lacks + "they are not fetched into a shallow clone. Fetch its history, with \"git fetch --unshallow origin\", or with fetch-depth: 0 for actions/checkout.", nil
 	}
 	if url, _ := git(ctx, repo, "config", "--get", "remote.origin.url"); url == "" {
 		return lacks + "it has no remote that is called origin to fetch them from.", ctx.Err()
 	}
 	args := []string{"-c", "remote.origin.followRemoteHEAD=never", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-		"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--refmap="}
-	if usage, err := git(ctx, repo, "fetch", "-h"); strings.Contains(usage, "write-fetch-head") || err != nil && strings.Contains(err.Error(), "write-fetch-head") {
-		args = append(args, "--no-write-fetch-head")
-	}
-	bounded, cancel := context.WithTimeout(ctx, undoneFetchTime)
-	defer cancel()
+		"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--refmap=", "--no-write-fetch-head", "origin"}
 	for _, c := range missing {
 		opt.plan().logf("this clone does not have commit %s of the change of transaction %s, which the rollback undid: fetching it from origin by its ID", c, reverts)
-		err := fetchFrom(bounded, repo, slices.Concat(args, []string{"origin", c}))
+		err := fetchFrom(bounded, repo, append(slices.Clip(args), c))
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -593,19 +637,21 @@ func (opt LandOptions) fetchUndone(ctx context.Context, reverts string, missing 
 			continue
 		case bounded.Err() != nil:
 			opt.plan().logf("the fetch of commit %s did not end in %s and was stopped", c, undoneFetchTime)
-			return lacks + "the fetch of commit " + c + " from origin by its ID did not end in " + undoneFetchTime.String() + " and was stopped.", nil
+			return lacks + "the fetch of commit " + c + " from origin by its ID did not end within the two minutes that a landing has for fetching, and was stopped.", nil
 		case err != nil:
 			opt.plan().logf("origin did not give commit %s: %v", c, err)
+			return lacks + "origin did not give commit " + c + " by its ID, with \"git fetch origin " + c + "\": " +
+				"it has the commit on no ref any more, or gives no commit by its ID, or the clone has no credentials for it, " +
+				"or origin was not reached, as for a failure of the network or of DNS. What git said is in the log of this run.", nil
 		}
-		return lacks + "origin did not give commit " + c + " by its ID, with \"git fetch origin " + c + "\": " +
-			"it has the commit on no ref any more, or gives no commit by its ID, or the clone has no credentials for it. What git said is in the log of this run.", nil
+		return lacks + "the fetch of " + c + " from origin ended well and brought no commit of that ID, so it is the ID of something else.", nil
 	}
 	return "", nil
 }
 
-// fetchFrom runs a fetch of git that asks nothing at a terminal. When its
+// fetchFrom runs a fetch of git, which asks nothing at a terminal. When its
 // context ends, what git started ends with it, as the program that speaks to
-// the server.
+// the server; on Windows git alone is ended (engine.Together).
 func fetchFrom(ctx context.Context, repo string, args []string) error {
 	cmd := config.GitCommand(ctx, repo, args...)
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0")
@@ -621,15 +667,27 @@ func fetchFrom(ctx context.Context, repo string, args []string) error {
 	err = cmd.Run()
 	end(ctx.Err() != nil)
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		return errtext.Errorf("git fetch: %w: %s", err, errtext.Printed(strings.TrimSpace(stderr.String())))
+		// git can name the URL of origin, with what it holds of a credential.
+		return errtext.Errorf("git fetch: %w: %s", err, errtext.Printed(withoutSecrets(strings.TrimSpace(stderr.String()))))
 	}
 	return nil
 }
 
-// hasCommit reports whether the clone has a commit of that ID.
+// hasCommit reports whether the clone has a commit of that ID. In a partial
+// clone git would else fetch a missing one by itself, without the bound of
+// fetchUndone; git before 2.45 does so all the same.
 func hasCommit(ctx context.Context, repo, id string) (bool, error) {
-	code, err := gitStatus(ctx, repo, "cat-file", "-e", id+"^{commit}")
-	return err == nil && code == 0, err
+	_, err := gitWith(ctx, repo, []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "-e", id+"^{commit}")
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case ctx.Err() != nil:
+		return false, ctx.Err()
+	case errors.As(err, &exit) && exit.ExitCode() > 0:
+		return false, nil
+	}
+	return false, err
 }
 
 // doubted is the finding of a landing with Checked for what doubtOfBase
