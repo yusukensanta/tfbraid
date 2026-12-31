@@ -26,6 +26,7 @@ func ended(out string) (lines []string) {
 // The log of a step says how it ended, for every command, also where it is
 // green: the summary cannot be read through the API.
 func TestRunSaysHowItEnded(t *testing.T) {
+	t.Parallel()
 	counts := `"reconciliation": {"seq": 7, "checked": 12, "drifted": 3, "repaired": 2, "config_differences": 1, "applied": 0, "skipped": 4}`
 	transaction := func(status string) string {
 		return `"transaction": {"id": "` + someTransaction + `", "status": "` + status + `"}`
@@ -48,6 +49,7 @@ func TestRunSaysHowItEnded(t *testing.T) {
 		"unsupported":     {"apply", `"findings": []`, "unsupported", 5, "result unsupported"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, c.command)
 			a.env["INPUT_AUTO_APPROVE"] = map[bool]string{true: "true", false: "false"}[c.command == "apply"]
 			a.stub(c.code)
@@ -70,6 +72,7 @@ func TestRunSaysHowItEnded(t *testing.T) {
 // Code of a change can write the report. Nothing of its own wording gets into
 // the line, which the runner reads for commands.
 func TestRunSaysNothingThatAReportWorded(t *testing.T) {
+	t.Parallel()
 	const worded = "worded"
 	values := []any{
 		worded, "all_" + worded, "ok\n::error::" + worded, "::warning::" + worded, "LANDED\n::error::" + worded, someTransaction + "\n" + worded,
@@ -117,6 +120,7 @@ func TestRunSaysNothingThatAReportWorded(t *testing.T) {
 
 // The words that the script knows are those of the schema of the report.
 func TestRunKnowsTheWordsOfTheSchema(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "docs", "spec", "report.schema.json"))
 	if err != nil {
 		t.Fatal(err)

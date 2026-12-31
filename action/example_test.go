@@ -37,6 +37,7 @@ func exampleOf(t *testing.T, name string) map[string]exampleJob {
 }
 
 func TestExampleShowsTheReviewerWhatWasChecked(t *testing.T) {
+	t.Parallel()
 	jobs := exampleOf(t, "tfbraid apply")
 	check, apply := jobs["check"], jobs["apply"]
 	if check.Environment != "" || len(check.Permissions) != 1 || check.Permissions["pull-requests"] != "read" || len(check.Steps) != 1 || check.Steps[0].Uses != "" {
@@ -108,6 +109,7 @@ func TestExampleShowsTheReviewerWhatWasChecked(t *testing.T) {
 		"another pull request":    {"NUMBER", "8", "", "", "cannot be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			answer := pull
 			if c.from != "" {
 				answer = strings.Replace(pull, c.from, c.to, 1)

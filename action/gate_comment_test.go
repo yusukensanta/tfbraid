@@ -231,6 +231,7 @@ func (g *commentGate) mustLeaveNothing() {
 }
 
 func TestCommentApproves(t *testing.T) {
+	t.Parallel()
 	g := newCommentGate(t)
 	g.mustPass("reviewer")
 	var want string
@@ -253,7 +254,7 @@ func TestCommentApproves(t *testing.T) {
 		},
 		"the event has no app": func(g *commentGate) { delete(at(g.event, "comment"), "performed_via_github_app") },
 		"a plan that found a block": func(g *commentGate) {
-			g.zip = zipOf(t, zipEntry{planEntry, strings.Replace(planReport(approvedCommit), `"ok"`, `"blocked"`, 1), 0o644})
+			g.zip = zipOf(g.t, zipEntry{planEntry, strings.Replace(planReport(approvedCommit), `"ok"`, `"blocked"`, 1), 0o644})
 		},
 		// A fork can have the same commit. What runs there is no plan of this
 		// repository, and does not keep anybody from approving one.
@@ -295,6 +296,7 @@ func TestCommentApproves(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			change(g)
 			g.mustPass("reviewer")
@@ -305,7 +307,15 @@ func TestCommentApproves(t *testing.T) {
 // A comment is an approval only if it is exactly the line. Everything else is
 // refused before GitHub is asked anything, and none of it is printed or run.
 func TestCommentHasToBeTheLine(t *testing.T) {
+	t.Parallel()
 	mark := filepath.Join(t.TempDir(), "ran")
+	// Looked for when every subtest is over: they run after this function
+	// has returned.
+	t.Cleanup(func() {
+		if _, err := os.Stat(mark); err == nil {
+			t.Error("the text of a comment was run")
+		}
+	})
 	const notOne = "the comment is not an approval"
 	for name, body := range map[string]string{
 		"empty":                        "",
@@ -338,17 +348,16 @@ func TestCommentHasToBeTheLine(t *testing.T) {
 		"much":                         "tfbraid apply " + strings.Repeat("0123456789abcdef", 4000),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			g.says(body)
 			g.mustRefuse(notOne, "")
 		})
 	}
-	if _, err := os.Stat(mark); err == nil {
-		t.Error("the text of a comment was run")
-	}
 }
 
 func TestCommentHasToBeNewAndOfAPerson(t *testing.T) {
+	t.Parallel()
 	bot := object{"id": reviewer, "login": "reviewer", "type": "Bot"}
 	const nobody, unreadable = "names no person as the author", "the event of this run cannot be read"
 	for name, c := range map[string]struct {
@@ -382,6 +391,7 @@ func TestCommentHasToBeNewAndOfAPerson(t *testing.T) {
 		"a review of a pull request": {func(g *commentGate) { g.env["GITHUB_EVENT_NAME"] = "pull_request_review" }, "on workflow_run only, or on issue_comment"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			c.change(g)
 			g.mustRefuse(c.want, "")
@@ -392,6 +402,7 @@ func TestCommentHasToBeNewAndOfAPerson(t *testing.T) {
 // The list is that of the default branch, whole and of one form, and has the
 // author by ID and by login.
 func TestCommentIsOfSomebodyOnTheList(t *testing.T) {
+	t.Parallel()
 	one := object{"login": "reviewer", "id": reviewer}
 	of := func(entries ...any) object { return object{"version": 1, "approvers": append([]any{}, entries...)} }
 	const stranger, renamed, unreadable = "is not on the list of approvers", "under another login", "the list of approvers, .tfbraid/approvers.json on the default branch, cannot be read"
@@ -432,6 +443,7 @@ func TestCommentIsOfSomebodyOnTheList(t *testing.T) {
 		"no JSON":                  {"::warning::forged", unreadable},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			g.list = c.list
 			g.mustRefuse(c.want, asksList)
@@ -445,6 +457,7 @@ func TestCommentIsOfSomebodyOnTheList(t *testing.T) {
 		"no content":            {"content": nil},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			answer := object{}
 			for _, o := range []object{file, c} {
@@ -457,12 +470,14 @@ func TestCommentIsOfSomebodyOnTheList(t *testing.T) {
 		})
 	}
 	t.Run("a directory", func(t *testing.T) {
+		t.Parallel()
 		g := newCommentGate(t)
 		g.answers("list", []any{file})
 		g.mustRefuse(unreadable, asksList)
 	})
 	// As gh does it for an answer of 404: the body, and exit code 1.
 	t.Run("no list", func(t *testing.T) {
+		t.Parallel()
 		g := newCommentGate(t)
 		g.write("list-fail", "")
 		g.mustRefuse("there is no list of approvers", asksList)
@@ -471,6 +486,7 @@ func TestCommentIsOfSomebodyOnTheList(t *testing.T) {
 
 // Asked again, the comment is as it was.
 func TestCommentStandsAsItWasWritten(t *testing.T) {
+	t.Parallel()
 	const edited, unreadable = "the comment was edited", "what GitHub says about the comment cannot be read"
 	for name, c := range map[string]struct {
 		change func(object)
@@ -490,12 +506,14 @@ func TestCommentStandsAsItWasWritten(t *testing.T) {
 		"no pull request":         {func(o object) { delete(o, "issue_url") }, unreadable},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			c.change(g.comment)
 			g.mustRefuse(c.want, asksComment)
 		})
 	}
 	t.Run("deleted", func(t *testing.T) {
+		t.Parallel()
 		g := newCommentGate(t)
 		g.write("comment-fail", "")
 		g.mustRefuse("GitHub did not give the comment again: it was deleted", asksComment)
@@ -505,6 +523,7 @@ func TestCommentStandsAsItWasWritten(t *testing.T) {
 // Every plan of the commit counts for who may not approve, and a list that
 // lacks one is no answer.
 func TestCommentIsOfSomebodyWhoStartedNoPlan(t *testing.T) {
+	t.Parallel()
 	me, other := person(reviewer, "renamed"), person(pusher, "pusher")
 	job := object{"id": 77, "login": "github-actions[bot]", "type": "Bot"}
 	const own, unreadable, cut = "someone else has to approve", "what GitHub says about the plans of this commit cannot be read", "GitHub did not give all runs"
@@ -561,6 +580,7 @@ func TestCommentIsOfSomebodyWhoStartedNoPlan(t *testing.T) {
 		"nobody started it":       {set("triggering_actor", object{"login": "x"}), "does not say who started a plan", false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			c.change(g)
 			g.mustRefuse(c.want, asksRuns)
@@ -575,6 +595,7 @@ func TestCommentIsOfSomebodyWhoStartedNoPlan(t *testing.T) {
 		})
 	}
 	t.Run("an error after a page", func(t *testing.T) {
+		t.Parallel()
 		g := newCommentGate(t)
 		g.write("runs-fail", "")
 		g.mustRefuse("GitHub did not give the runs of the workflow tfbraid-plan.yml", asksRuns)
@@ -584,6 +605,7 @@ func TestCommentIsOfSomebodyWhoStartedNoPlan(t *testing.T) {
 // The digest is that of the last plan of the commit, from an artifact that is
 // read as data, up to a bound, and never unpacked into a file.
 func TestCommentIsOfTheLastPlan(t *testing.T) {
+	t.Parallel()
 	report := planReport(approvedCommit)
 	const badZip, badReport, large = "the artifact of the plan cannot be read", "the report of the plan is not one of tfbraid plan", "the artifact of the plan is larger than a report is"
 	replaced := func(from, to string) func(*commentGate) {
@@ -591,11 +613,11 @@ func TestCommentIsOfTheLastPlan(t *testing.T) {
 			t.Fatalf("the report has no %s", from)
 		}
 		return func(g *commentGate) {
-			g.zip = zipOf(t, zipEntry{planEntry, strings.Replace(report, from, to, 1), 0o644})
+			g.zip = zipOf(g.t, zipEntry{planEntry, strings.Replace(report, from, to, 1), 0o644})
 		}
 	}
 	files := func(entries ...zipEntry) func(*commentGate) {
-		return func(g *commentGate) { g.zip = zipOf(t, entries...) }
+		return func(g *commentGate) { g.zip = zipOf(g.t, entries...) }
 	}
 	artifact := func(key string, value any) func(*commentGate) {
 		return func(g *commentGate) { g.artifacts["artifacts"].([]any)[0].(object)[key] = value }
@@ -608,7 +630,7 @@ func TestCommentIsOfTheLastPlan(t *testing.T) {
 		"no digest":                       {replaced(`"plan_digest"`, `"x"`), "the digest of the comment is not that of the last plan", asksZip},
 		"no transaction":                  {replaced(`"transaction"`, `"x"`), "the digest of the comment is not that of the last plan", asksZip},
 		"another commit":                  {replaced(approvedCommit, strings.Repeat("e", 40)), "of another commit than the comment names", asksZip},
-		"no commit":                       {func(g *commentGate) { g.zip = zipOf(t, zipEntry{planEntry, planReport(""), 0o644}) }, "of another commit than the comment names", asksZip},
+		"no commit":                       {func(g *commentGate) { g.zip = zipOf(g.t, zipEntry{planEntry, planReport(""), 0o644}) }, "of another commit than the comment names", asksZip},
 		"a plan that ended with an error": {replaced(`"result": "ok"`, `"result": "error"`), "did not end with something to apply", asksZip},
 		"a report of an apply":            {replaced(`"plan"`, `"apply"`), badReport, asksZip},
 		"another schema":                  {replaced(`"1"`, `"2"`), badReport, asksZip},
@@ -655,6 +677,7 @@ func TestCommentIsOfTheLastPlan(t *testing.T) {
 		"an error of the file":   {func(g *commentGate) { g.write("zip-fail", "") }, "GitHub did not give the artifact", asksZip},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			c.change(g)
 			g.mustRefuse(c.want, c.last)
@@ -664,6 +687,7 @@ func TestCommentIsOfTheLastPlan(t *testing.T) {
 
 // Whatever size the API named, no more is fetched than the bound.
 func TestCommentFetchesNoEndlessPlan(t *testing.T) {
+	t.Parallel()
 	g := newCommentGate(t)
 	g.write("zip-endless", "")
 	g.mustRefuse("larger than a report is", asksZip)
@@ -674,6 +698,7 @@ func TestCommentFetchesNoEndlessPlan(t *testing.T) {
 
 // The pull request is asked for last, by the same questions as after a review.
 func TestCommentIsOnThePullRequestAsItIs(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		change func(*commentGate)
 		want   string
@@ -687,6 +712,7 @@ func TestCommentIsOnThePullRequestAsItIs(t *testing.T) {
 		"an error":               {func(g *commentGate) { g.write("pull-fail", "") }, "GitHub did not say what the pull request is now"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			c.change(g)
 			g.mustRefuse(c.want, asksPull)
@@ -699,6 +725,7 @@ func TestCommentIsOnThePullRequestAsItIs(t *testing.T) {
 }
 
 func TestCommentApprovalNeedsItsInputs(t *testing.T) {
+	t.Parallel()
 	const differ = "head, digest, and actor are not what the comment says"
 	first := map[string]string{"INPUT_HEAD": approvedCommit, "INPUT_DIGEST": approvedDigest, "INPUT_ACTOR": "human:reviewer"}
 	with := func(key, value string) map[string]string {
@@ -732,6 +759,7 @@ func TestCommentApprovalNeedsItsInputs(t *testing.T) {
 		"an approver with no login": {map[string]string{"INPUT_ACTOR": "human:"}, differ},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			for k, v := range c.env {
 				g.env[k] = v
@@ -740,6 +768,7 @@ func TestCommentApprovalNeedsItsInputs(t *testing.T) {
 		})
 	}
 	t.Run("a workflow of the plan, after a review", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.env["INPUT_PLAN_WORKFLOW"] = "tfbraid-plan.yml"
 		g.mustRefuse("plan-workflow is for an approval by a comment")
@@ -747,9 +776,11 @@ func TestCommentApprovalNeedsItsInputs(t *testing.T) {
 }
 
 func TestCommentApprovalFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"jq", "gh", "unzip", "grep", "head", "wc"} {
 		for how, script := range map[string]string{"succeeds with nothing": "exit 0", "cannot run": "exit 127", "is killed": "kill -9 $$"} {
 			t.Run(tool+" "+how, func(t *testing.T) {
+				t.Parallel()
 				g := newCommentGate(t)
 				if err := os.WriteFile(filepath.Join(g.fake, "bin", tool), []byte("#!/bin/bash\n"+script+"\n"), 0o700); err != nil {
 					t.Fatal(err)
@@ -773,6 +804,7 @@ func TestCommentApprovalFailsClosed(t *testing.T) {
 }
 
 func TestCommentApprovalGivesTheTokenToGhAlone(t *testing.T) {
+	t.Parallel()
 	g := newCommentGate(t)
 	g.wrapTools("jq", "unzip", "head", "wc")
 	g.mustPass("reviewer")
@@ -784,6 +816,7 @@ func TestCommentApprovalGivesTheTokenToGhAlone(t *testing.T) {
 // With approval-comment, the first paragraph ends with the line to copy: alone
 // in its block, and one that the approval takes.
 func TestCommentShowsTheLineToCopy(t *testing.T) {
+	t.Parallel()
 	offered := func(t *testing.T, report string) *action {
 		a := newComment(t, report, planComment)
 		a.env["INPUT_APPROVAL_COMMENT"] = "true"
@@ -792,6 +825,7 @@ func TestCommentShowsTheLineToCopy(t *testing.T) {
 	blocked := strings.Replace(planReport(approvedCommit), `"result": "ok"`, `"result": "blocked"`, 1)
 	for name, report := range map[string]string{"ok": planReport(approvedCommit), "blocked": blocked} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := offered(t, report)
 			out, code := a.run()
 			want := markerOfPlan + "**tfbraid plan for commit `" + approvedCommit + "`.**" + ownWords +
@@ -812,6 +846,7 @@ func TestCommentShowsTheLineToCopy(t *testing.T) {
 		"no digest": strings.Replace(planReport(approvedCommit), approvedDigest, "forged", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := offered(t, report)
 			out, code := a.run()
 			if body := a.read("body"); code != 0 || strings.Contains(body, "To approve") || strings.Contains(body, "tfbraid apply ") || !strings.Contains(body, "There is nothing to approve in this plan.") {
@@ -828,6 +863,7 @@ func TestCommentShowsTheLineToCopy(t *testing.T) {
 		"another word":        {"INPUT_APPROVAL_COMMENT", "yes", "approval-comment must be"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := offered(t, planReport(approvedCommit))
 			a.env[c.input] = c.value
 			a.env["GITHUB_SERVER_URL"], a.env["GITHUB_RUN_ID"] = "https://github.com", "4242"
@@ -861,9 +897,11 @@ func (g *commentGate) mustPassWith(approver, method string) {
 // where the workflow merges with that method. The line of the apply alone is
 // an approval of the apply in every workflow, and has no method.
 func TestCommentApprovesAMergeByItsMethod(t *testing.T) {
+	t.Parallel()
 	for _, said := range mergeMethods {
 		for _, set := range append([]string{""}, mergeMethods...) {
 			t.Run("the line with "+said+", the workflow with "+set, func(t *testing.T) {
+				t.Parallel()
 				g := newCommentGate(t)
 				g.says(mergeLine(said))
 				g.env["INPUT_MERGE_METHOD"] = set
@@ -880,18 +918,21 @@ func TestCommentApprovesAMergeByItsMethod(t *testing.T) {
 	}
 	for _, set := range append([]string{""}, mergeMethods...) {
 		t.Run("the line of the apply alone, the workflow with "+set, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			g.env["INPUT_MERGE_METHOD"] = set
 			g.mustPass("reviewer")
 		})
 	}
 	t.Run("a line end after it", func(t *testing.T) {
+		t.Parallel()
 		g := newCommentGate(t)
 		g.says(mergeLine("rebase") + "\r\n \t\n")
 		g.env["INPUT_MERGE_METHOD"] = "rebase"
 		g.mustPassWith("reviewer", "rebase")
 	})
 	t.Run("the results of the first job", func(t *testing.T) {
+		t.Parallel()
 		g := newCommentGate(t)
 		g.says(mergeLine("merge"))
 		g.env["INPUT_MERGE_METHOD"] = "merge"
@@ -900,6 +941,7 @@ func TestCommentApprovesAMergeByItsMethod(t *testing.T) {
 	})
 	for name, method := range map[string]string{"another method": "fast-forward", "in capitals": "Squash", "two of them": "merge squash"} {
 		t.Run("the workflow with "+name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			g.env["INPUT_MERGE_METHOD"] = method
 			g.mustRefuse("merge-method must be merge, squash, or rebase", "")
@@ -917,7 +959,15 @@ func TestCommentApprovesAMergeByItsMethod(t *testing.T) {
 // is no approval at all, of the apply either, and is refused before GitHub is
 // asked anything.
 func TestCommentThatApprovesAMergeHasToBeTheLine(t *testing.T) {
+	t.Parallel()
 	mark := filepath.Join(t.TempDir(), "ran")
+	// Looked for when every subtest is over: they run after this function
+	// has returned.
+	t.Cleanup(func() {
+		if _, err := os.Stat(mark); err == nil {
+			t.Error("the text of a comment was run")
+		}
+	})
 	const notOne, squash = "the comment is not an approval", " and merge with method squash"
 	for name, body := range map[string]string{
 		"a word after it":            mergeLine("squash") + " please",
@@ -965,15 +1015,13 @@ func TestCommentThatApprovesAMergeHasToBeTheLine(t *testing.T) {
 		"an output":                  mergeLine("squash") + "\nmerge-method=squash",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			g.says(body)
 			// The workflow merges with the method that the body is after.
 			g.env["INPUT_MERGE_METHOD"] = "squash"
 			g.mustRefuse(notOne, "")
 		})
-	}
-	if _, err := os.Stat(mark); err == nil {
-		t.Error("the text of a comment was run")
 	}
 }
 
@@ -983,6 +1031,7 @@ func TestCommentThatApprovesAMergeHasToBeTheLine(t *testing.T) {
 // is taken by the approval for what it says. Without merge-method the line of
 // a merge is never shown.
 func TestCommentShowsTheLineOfAMergeWhereTheWorkflowAsksForIt(t *testing.T) {
+	t.Parallel()
 	offered := func(t *testing.T, method string, files ...any) *action {
 		a := newComment(t, planReport(approvedCommit), planComment)
 		a.env["INPUT_APPROVAL_COMMENT"], a.env["INPUT_MERGE_METHOD"] = "true", method
@@ -991,6 +1040,7 @@ func TestCommentShowsTheLineOfAMergeWhereTheWorkflowAsksForIt(t *testing.T) {
 	}
 	for _, method := range mergeMethods {
 		t.Run(method, func(t *testing.T) {
+			t.Parallel()
 			a := offered(t, method, file("main.tf", nil))
 			out, code := a.run()
 			want := markerOfPlan + "**tfbraid plan for commit `" + approvedCommit + "`.**" + ownWords +
@@ -1020,6 +1070,7 @@ func TestCommentShowsTheLineOfAMergeWhereTheWorkflowAsksForIt(t *testing.T) {
 	// A commit with files that decide about later runs is not merged by the
 	// run, so only the line of the apply alone is there, and the reason.
 	t.Run("files that a run does not merge", func(t *testing.T) {
+		t.Parallel()
 		a := offered(t, "squash", file(".github/workflows/ci.yml", nil))
 		out, code := a.run()
 		body := a.read("body")
@@ -1032,6 +1083,7 @@ func TestCommentShowsTheLineOfAMergeWhereTheWorkflowAsksForIt(t *testing.T) {
 	})
 	// Where there is nothing to approve, there is no line at all.
 	t.Run("nothing to approve", func(t *testing.T) {
+		t.Parallel()
 		a := newComment(t, strings.Replace(planReport(approvedCommit), `"result": "ok"`, `"result": "error"`, 1), planComment)
 		a.env["INPUT_APPROVAL_COMMENT"], a.env["INPUT_MERGE_METHOD"] = "true", "squash"
 		out, code := a.run()
@@ -1041,6 +1093,7 @@ func TestCommentShowsTheLineOfAMergeWhereTheWorkflowAsksForIt(t *testing.T) {
 	})
 	// A workflow that does not ask for a merge never shows the line of one.
 	t.Run("no method", func(t *testing.T) {
+		t.Parallel()
 		a := newComment(t, planReport(approvedCommit), planComment)
 		a.env["INPUT_APPROVAL_COMMENT"] = "true"
 		out, code := a.run()
@@ -1049,6 +1102,7 @@ func TestCommentShowsTheLineOfAMergeWhereTheWorkflowAsksForIt(t *testing.T) {
 		}
 	})
 	t.Run("a method that is none", func(t *testing.T) {
+		t.Parallel()
 		a := newComment(t, planReport(approvedCommit), planComment)
 		a.env["INPUT_APPROVAL_COMMENT"], a.env["INPUT_MERGE_METHOD"] = "true", "octopus"
 		if out, code := a.run(); code != 1 || !strings.Contains(out, "merge-method must be merge, squash, or rebase") || a.read("gh") != "" || a.read("output") != "" {

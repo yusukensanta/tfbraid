@@ -30,6 +30,7 @@ func pins(t *testing.T, tags string, files ...string) (string, bool) {
 }
 
 func TestPinsAreTheVersionsBesideThem(t *testing.T) {
+	t.Parallel()
 	pinned, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	const tag = "\trefs/tags/v1.2.3"
 	good := "      - uses: some/action@" + pinned + " # v1.2.3\n"
@@ -51,6 +52,7 @@ func TestPinsAreTheVersionsBesideThem(t *testing.T) {
 		"nothing to check":         {"no action\n", pinned + tag + "\n", false, []string{"no pinned action"}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			file := filepath.Join(t.TempDir(), "page.md")
 			if err := os.WriteFile(file, []byte(c.text), 0o600); err != nil {
 				t.Fatal(err)
@@ -71,6 +73,7 @@ func TestPinsAreTheVersionsBesideThem(t *testing.T) {
 // Every action of the page and of action.yml has the form that the check reads:
 // with a git that knows no tag, each is asked for and none is passed over.
 func TestPinsReadsThePage(t *testing.T) {
+	t.Parallel()
 	files := []string{filepath.Join("..", "action.yml")}
 	for _, name := range usagePages(t) {
 		files = append(files, filepath.Join("..", filepath.FromSlash(name)))

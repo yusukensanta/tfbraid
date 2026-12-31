@@ -24,6 +24,7 @@ const (
 )
 
 func TestCommentWorkflowHoldsNoMoreThanItNeeds(t *testing.T) {
+	t.Parallel()
 	type may = map[string]string
 	w, text := readExample(t, commentExample)
 	if len(w.On) != 1 || !reflect.DeepEqual(w.On["issue_comment"], map[string][]string{"types": {"created"}}) {
@@ -77,6 +78,7 @@ func TestCommentWorkflowHoldsNoMoreThanItNeeds(t *testing.T) {
 // The job with the role asks first, with what the job before it found, and
 // applies what its own check gave.
 func TestCommentWorkflowAppliesWhatWasApproved(t *testing.T) {
+	t.Parallel()
 	w, _ := readExample(t, commentExample)
 	first, apply := w.Jobs["approval"], w.Jobs["apply"]
 	if apply.Needs != "approval" || apply.If != "needs.approval.outputs.commit != ''" {
@@ -119,6 +121,7 @@ func TestCommentWorkflowAppliesWhatWasApproved(t *testing.T) {
 
 // The plan runs for a draft that becomes ready, which is a plan to approve.
 func TestPlanRunsForADraftThatIsReady(t *testing.T) {
+	t.Parallel()
 	const types = "types: [opened, synchronize, reopened, ready_for_review]\n"
 	example, _, _ := strings.Cut(exampleText(t, "tfbraid plan"), "\njobs:\n")
 	if !strings.Contains(example, types) {
@@ -132,6 +135,7 @@ func TestPlanRunsForADraftThatIsReady(t *testing.T) {
 // only one that may write contents, and is given the method by the file and
 // by no job.
 func TestCommentWorkflowThatMergesIsTheOneThatAppliesAndTwoJobs(t *testing.T) {
+	t.Parallel()
 	type may = map[string]string
 	const method = "squash"
 	plain, _ := readExample(t, commentExample)

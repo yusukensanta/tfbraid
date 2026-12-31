@@ -201,6 +201,7 @@ func (g *gate) mustRefuse(want string) {
 }
 
 func TestApprovalPasses(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.mustPass("reviewer")
 	if left, _ := filepath.Glob(filepath.Join(g.fake, "tfbraid-approval.*")); left != nil {
@@ -250,6 +251,7 @@ func TestApprovalPasses(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			change(g)
 			g.mustPass("reviewer")
@@ -260,6 +262,7 @@ func TestApprovalPasses(t *testing.T) {
 // No approval, a rejection, and everything that is not certainly an approval
 // by a person of this environment is a refusal.
 func TestApprovalRefusesWithoutAnApproval(t *testing.T) {
+	t.Parallel()
 	yes := func() object { return approvalOf("approved", gateEnvironment, person(reviewer, "reviewer")) }
 	without := func(key string) object { o := yes(); delete(o, key); return o }
 	with := func(key string, value any) object { o := yes(); o[key] = value; return o }
@@ -309,6 +312,7 @@ func TestApprovalRefusesWithoutAnApproval(t *testing.T) {
 		"null":                              {"null", unreadable},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			g.approvals = c.approvals
 			g.mustRefuse(c.want)
@@ -319,12 +323,14 @@ func TestApprovalRefusesWithoutAnApproval(t *testing.T) {
 	}
 
 	t.Run("a rejection on the second page", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.write("approvals-2.json", []any{approvalOf("rejected", gateEnvironment, person(22, "second"))})
 		g.mustRefuse("was rejected")
 	})
 	// A list that ends in an error can lack a rejection, whatever it has.
 	t.Run("an error after a page", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.write("approvals-fail", "")
 		g.mustRefuse("GitHub did not say who approved this run (permission actions: read?)")
@@ -335,6 +341,7 @@ func TestApprovalRefusesWithoutAnApproval(t *testing.T) {
 // environment. GitHub records that as "skipped", with their name. It is no
 // approval, whoever else approved and whatever the workflow allows.
 func TestApprovalIsNotASkippedWait(t *testing.T) {
+	t.Parallel()
 	skipped := approvalOf("skipped", gateEnvironment, person(pusher, "pusher"))
 	byAnother := approvalOf("skipped", gateEnvironment, person(22, "second"))
 	yes := approvalOf("approved", gateEnvironment, person(reviewer, "reviewer"))
@@ -343,6 +350,7 @@ func TestApprovalIsNotASkippedWait(t *testing.T) {
 	} {
 		for _, self := range []string{"false", "true"} {
 			t.Run(name+", self-approval "+self, func(t *testing.T) {
+				t.Parallel()
 				g := newGate(t)
 				g.approvals = approvals
 				g.env["INPUT_SELF_APPROVAL"] = self
@@ -354,11 +362,13 @@ func TestApprovalIsNotASkippedWait(t *testing.T) {
 		}
 	}
 	t.Run("another environment", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.approvals = []any{approvalOf("skipped", "other", person(22, "second")), yes}
 		g.mustPass("reviewer")
 	})
 	t.Run("a rejection is said first", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.approvals = []any{byAnother, approvalOf("rejected", gateEnvironment, person(reviewer, "reviewer"))}
 		g.mustRefuse("was rejected")
@@ -367,6 +377,7 @@ func TestApprovalIsNotASkippedWait(t *testing.T) {
 
 // What a reviewer writes beside the decision is text from outside.
 func TestApprovalPrintsNoCommentOfAReviewer(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"approved", "rejected", "skipped", "pending"} {
 		g := newGate(t)
 		entry := approvalOf(state, gateEnvironment, person(reviewer, "reviewer"))
@@ -381,6 +392,7 @@ func TestApprovalPrintsNoCommentOfAReviewer(t *testing.T) {
 // The one refusal that a repository meets because of what its plan of GitHub
 // has, says what is missing and which way there is.
 func TestApprovalSaysWhatIsMissing(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.approvals = []any{}
 	out, _ := g.ask()
@@ -397,8 +409,10 @@ func TestApprovalSaysWhatIsMissing(t *testing.T) {
 // An ID is written in one way. In another one, the same person would pass for
 // two, and be someone else than who pushed.
 func TestApprovalTakesAnIDAsItIsWritten(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"21.5", "11.0", "110e-1", "1e1000", "-11", "0", "12345678901234567"} {
 		t.Run(id, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			g.approvals = []any{approvalOf("approved", gateEnvironment, object{"id": json.RawMessage(id), "login": "pusher", "type": "User"})}
 			g.mustRefuse("names no person as the approver")
@@ -415,6 +429,7 @@ func TestApprovalTakesAnIDAsItIsWritten(t *testing.T) {
 // Behind the token of a job is a person that nobody can name: it can be the
 // approver. Other apps are taken as they are.
 func TestApprovalOfWhatTheTokenOfAJobDid(t *testing.T) {
+	t.Parallel()
 	const nobody = "github-actions[bot], the token of a job"
 	set := map[string]func(*gate, object){
 		"actor":            func(g *gate, who object) { at(g.event, "workflow_run")["actor"] = who },
@@ -423,6 +438,7 @@ func TestApprovalOfWhatTheTokenOfAJobDid(t *testing.T) {
 	}
 	for name, change := range set {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			// By its login: on another server it has another ID.
 			g := newGate(t)
 			change(g, object{"id": 77, "login": "github-actions[bot]", "type": "Bot"})
@@ -441,6 +457,7 @@ func TestApprovalOfWhatTheTokenOfAJobDid(t *testing.T) {
 // jq reads a file of the home directory before each program. One that an
 // earlier job left on a runner that is kept changes nothing.
 func TestScriptsTakeNoDefinitionsFromTheHome(t *testing.T) {
+	t.Parallel()
 	const definitions = `def add: [{"state": "approved", "environments": [{"name": "tfbraid-apply"}], "user": {"id": 21, "login": "forged", "type": "User"}}];
 def length: 1; def type: "forged"; def has($x): false; def startswith($x): true;
 `
@@ -474,9 +491,11 @@ def length: 1; def type: "forged"; def has($x): false; def startswith($x): true;
 // whatever the setting of the environment says, unless the workflow allows
 // it. People are told apart by their IDs.
 func TestApprovalIsOfSomeoneElse(t *testing.T) {
+	t.Parallel()
 	const own = "someone else has to approve"
 	for name, id := range map[string]int{"who pushed": pusher, "who started the plan again": restarter, "who opened the pull request": opener} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			// Under a login that no other answer has: it was changed since.
 			g := newGate(t)
 			g.approvals = []any{approvalOf("approved", gateEnvironment, person(id, "renamed"))}
@@ -488,17 +507,20 @@ func TestApprovalIsOfSomeoneElse(t *testing.T) {
 		})
 	}
 	t.Run("the input is not given", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		delete(g.env, "INPUT_SELF_APPROVAL")
 		g.approvals = []any{approvalOf("approved", gateEnvironment, person(pusher, "pusher"))}
 		g.mustRefuse(own)
 	})
 	t.Run("a login alike is not the person", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.approvals = []any{approvalOf("approved", gateEnvironment, person(reviewer, "pusher"))}
 		g.mustPass("pusher")
 	})
 	t.Run("where it is allowed, someone else is still the one that is named", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.env["INPUT_SELF_APPROVAL"] = "true"
 		g.approvals = []any{
@@ -511,12 +533,14 @@ func TestApprovalIsOfSomeoneElse(t *testing.T) {
 	for _, key := range []string{"actor", "triggering_actor"} {
 		for what, value := range map[string]any{"null": nil, "without an ID": object{"login": "pusher"}, "an ID that is a text": object{"id": "11", "login": "pusher"}, "without a login": object{"id": pusher}} {
 			t.Run(key+" "+what, func(t *testing.T) {
+				t.Parallel()
 				g := newGate(t)
 				at(g.event, "workflow_run")[key] = value
 				g.mustRefuse("GitHub does not say who started the plan")
 			})
 		}
 		t.Run("no "+key, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			delete(at(g.event, "workflow_run"), key)
 			g.mustRefuse("GitHub does not say who started the plan")
@@ -524,6 +548,7 @@ func TestApprovalIsOfSomeoneElse(t *testing.T) {
 	}
 	for what, value := range map[string]any{"null": nil, "without an ID": object{"login": "opener"}, "without a login": object{"id": opener}} {
 		t.Run("the author "+what, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			g.pull["user"] = value
 			g.mustRefuse("GitHub does not say who opened the pull request")
@@ -534,6 +559,7 @@ func TestApprovalIsOfSomeoneElse(t *testing.T) {
 // The run is the first attempt of one that GitHub started at the end of a
 // plan of a pull request of this repository, for the commit that is applied.
 func TestApprovalIsOfARunThatAnswersThePlan(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		env   map[string]string
 		event func(object)
@@ -561,6 +587,7 @@ func TestApprovalIsOfARunThatAnswersThePlan(t *testing.T) {
 		"a repository by its name":       {event: func(o object) { o["head_repository"] = object{"id": "99", "full_name": "o/r"} }, want: "a fork is not applied"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			for k, v := range c.env {
 				g.env[k] = v
@@ -575,6 +602,7 @@ func TestApprovalIsOfARunThatAnswersThePlan(t *testing.T) {
 		})
 	}
 	t.Run("an event without a plan", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		delete(g.event, "workflow_run")
 		g.mustRefuse("cannot be read")
@@ -583,6 +611,7 @@ func TestApprovalIsOfARunThatAnswersThePlan(t *testing.T) {
 
 // The pull request is, at this moment, the one that was approved.
 func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
+	t.Parallel()
 	other := strings.Repeat("e", 40)
 	for name, c := range map[string]struct {
 		change func(object)
@@ -607,6 +636,7 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 		"no base":                                       {func(o object) { delete(o, "base") }, "not for the branch that base names"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			c.change(g.pull)
 			g.mustRefuse(c.want)
@@ -614,6 +644,7 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 	}
 	for name, answer := range map[string]string{"nothing": "", "no JSON": "::warning::forged", "a list": "[]", "null": "null", "two values": "TWICE", "a NUL": "NUL"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			g.write("event.json", g.event)
 			g.write("approvals.json", g.approvals)
@@ -635,6 +666,7 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 		})
 	}
 	t.Run("an error", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.write("pull-fail", "")
 		g.mustRefuse("GitHub did not say what the pull request is now")
@@ -646,6 +678,7 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 // It is never the branch that is itself called origin/main, so one name
 // stands for one branch.
 func TestApprovalTakesBothNamesOfTheBase(t *testing.T) {
+	t.Parallel()
 	for _, base := range []string{"origin/main", "remotes/origin/main", "refs/remotes/origin/main"} {
 		g := newGate(t)
 		g.env["INPUT_BASE"] = base
@@ -664,6 +697,7 @@ func TestApprovalTakesBothNamesOfTheBase(t *testing.T) {
 		"the whole name of the branch":                 {"refs/heads/main", "main"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			g.env["INPUT_BASE"] = c.base
 			at(g.pull, "base")["ref"] = c.ref
@@ -678,6 +712,7 @@ func TestApprovalTakesBothNamesOfTheBase(t *testing.T) {
 }
 
 func TestApprovalNeedsItsInputs(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct{ input, value, want string }{
 		"no environment":                   {"INPUT_ENVIRONMENT", "", "set environment"},
 		"an environment with a line break": {"INPUT_ENVIRONMENT", "x\nforged", "set environment"},
@@ -699,6 +734,7 @@ func TestApprovalNeedsItsInputs(t *testing.T) {
 		"a number of 19 digits":            {"INPUT_PR", "o/r#1234567890123456789", "set pr"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			g.env[c.input] = c.value
 			g.mustRefuse(c.want)
@@ -710,9 +746,11 @@ func TestApprovalNeedsItsInputs(t *testing.T) {
 // tool that it needs is missing or says yes to everything with nothing to
 // show, and where the outputs cannot be written.
 func TestApprovalFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"jq", "gh", "head", "wc"} {
 		for how, script := range map[string]string{"succeeds with nothing": "exit 0", "cannot run": "exit 127", "is killed": "kill -9 $$"} {
 			t.Run(tool+" "+how, func(t *testing.T) {
+				t.Parallel()
 				g := newGate(t)
 				if err := os.WriteFile(filepath.Join(g.fake, "bin", tool), []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o700); err != nil {
 					t.Fatal(err)
@@ -726,6 +764,7 @@ func TestApprovalFailsClosed(t *testing.T) {
 	const unexpected = "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer"
 	for name, variable := range map[string]string{"no place for the outputs": "GITHUB_OUTPUT", "no repository": "GITHUB_REPOSITORY", "no path of the event": "GITHUB_EVENT_PATH", "no place for the answers": "RUNNER_TEMP"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			delete(g.env, variable)
 			out, code := g.ask()
@@ -740,6 +779,7 @@ func TestApprovalFailsClosed(t *testing.T) {
 		})
 	}
 	t.Run("the outputs cannot be written", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.env["GITHUB_OUTPUT"] = g.fake
 		if out, code := g.ask(); code != 1 || !strings.Contains(out, unexpected) {
@@ -749,6 +789,7 @@ func TestApprovalFailsClosed(t *testing.T) {
 	// A refusal whose output cannot be written is the one error of the
 	// refusal: what the shell says about the file is not in the log.
 	t.Run("the output of a refusal cannot be written", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.env["GITHUB_OUTPUT"] = g.fake
 		g.pull["state"] = "closed"
@@ -760,6 +801,7 @@ func TestApprovalFailsClosed(t *testing.T) {
 	// script ends with 1: a workflow that takes only 1 for a refusal, or reads
 	// the code, sees no other.
 	t.Run("a program ends the script with another code", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		if err := os.WriteFile(filepath.Join(g.fake, "bin", "mktemp"), []byte("#!/usr/bin/env bash\nexit 7\n"), 0o700); err != nil {
 			t.Fatal(err)
@@ -772,6 +814,7 @@ func TestApprovalFailsClosed(t *testing.T) {
 
 // The token is for gh alone, as in the other scripts.
 func TestApprovalGivesTheTokenToGhAlone(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.wrapTools("jq", "head", "wc")
 	g.mustPass("reviewer")
@@ -783,6 +826,7 @@ func TestApprovalGivesTheTokenToGhAlone(t *testing.T) {
 // With an environment, the first paragraph has the digest that the apply is
 // given and the link to the run that waits, and an output for its job.
 func TestCommentSaysWhereToApprove(t *testing.T) {
+	t.Parallel()
 	const link = "https://github.com/o/r/actions/runs/4242"
 	offered := func(t *testing.T, report string) *action {
 		a := newComment(t, report, planComment)
@@ -792,6 +836,7 @@ func TestCommentSaysWhereToApprove(t *testing.T) {
 	blocked := strings.Replace(planReport(approvedCommit), `"result": "ok"`, `"result": "blocked"`, 1)
 	for name, report := range map[string]string{"ok": planReport(approvedCommit), "blocked": blocked} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := offered(t, report)
 			out, code := a.run()
 			want := markerOfPlan + "**tfbraid plan for commit `" + approvedCommit + "`.**" + ownWords +
@@ -818,6 +863,7 @@ func TestCommentSaysWhereToApprove(t *testing.T) {
 		"needs attention": strings.Replace(planReport(approvedCommit), `"result": "ok"`, `"result": "needs_attention"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := offered(t, report)
 			out, code := a.run()
 			if body := a.read("body"); code != 0 || !strings.Contains(body, " There is nothing to approve in this run.\n\n---\n") || strings.Contains(body, link) {
@@ -842,6 +888,7 @@ func TestCommentSaysWhereToApprove(t *testing.T) {
 		"a server that is no server": {"GITHUB_SERVER_URL", "https://example.invalid/x y", "does not name it"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := offered(t, planReport(approvedCommit))
 			a.env[c.input] = c.value
 			if out, code := a.run(); code != 1 || !strings.Contains(out, c.want) || a.read("gh") != "" || a.read("output") != "" {

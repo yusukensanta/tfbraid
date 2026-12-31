@@ -35,6 +35,7 @@ func (a *action) arguments() []string {
 // coordinator, and who asks, and nothing else. What it did is in the log, in
 // the summary, and in the outputs, and no comment is written.
 func TestRunRecover(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "recover")
 	a.stub(0)
 	a.report(`{"schema_version": "1", "command": "recover", "result": "ok", "transaction": {"id": "` + recoveredTx + `", "status": "COMMITTED"}}`)
@@ -80,6 +81,7 @@ func TestRunRecover(t *testing.T) {
 // How a recover ended is in the log with what it found: the codes of the
 // findings, which are words of tfbraid, and nothing that a report worded.
 func TestRunRecoverSaysWhatItFound(t *testing.T) {
+	t.Parallel()
 	transaction := func(status string) string {
 		return `"transaction": {"id": "` + recoveredTx + `", "status": "` + status + `"}`
 	}
@@ -96,6 +98,7 @@ func TestRunRecoverSaysWhatItFound(t *testing.T) {
 		"findings of words":  {transaction("PARTIAL") + `, "findings": "worded"`, "needs_attention", 4, "result needs_attention, transaction " + recoveredTx + " PARTIAL"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "recover")
 			a.stub(c.code)
 			a.report(`{"schema_version": "1", "command": "recover", "result": "` + c.result + `", ` + c.fields + `}`)
@@ -116,6 +119,7 @@ func TestRunRecoverSaysWhatItFound(t *testing.T) {
 // before tfbraid is started, and is printed nowhere: it could be an option,
 // or a line that the runner takes for a command.
 func TestRunRecoverTakesOnlyTheIDOfATransaction(t *testing.T) {
+	t.Parallel()
 	for name, value := range map[string]string{
 		"an ID":                     recoveredTx,
 		"one letter":                "a",
@@ -170,6 +174,7 @@ func TestRunRecoverTakesOnlyTheIDOfATransaction(t *testing.T) {
 // event of a run that calls a workflow is that of the caller, and a recover
 // as a step behind an apply has the event of the apply.
 func TestRunRecoverNeedsAPersonToStartIt(t *testing.T) {
+	t.Parallel()
 	events := []string{
 		"workflow_dispatch", "", " ", "workflow_call", "merge_group", "schedule", "workflow_run", "issue_comment", "push", "pull_request",
 		"pull_request_target", "pull_request_review", "repository_dispatch", "deployment", "deployment_status", "check_suite", "release", "dynamic",
@@ -217,6 +222,7 @@ func TestRunRecoverNeedsAPersonToStartIt(t *testing.T) {
 // without looking, take a kept state, forget the base, or approve anything:
 // every input set, and the variables that such an input would have.
 func TestRunRecoverPassesNothingElse(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "recover")
 	a.stub(0)
 	for _, row := range inputsTable(t) {
@@ -296,6 +302,7 @@ func TestRunRecoverPassesNothingElse(t *testing.T) {
 // commit, so it takes the base as a landing does: the branch of origin, which
 // is fetched, or the whole ID of a commit, and nothing that may be old.
 func TestRunRecoverTakesTheBaseBranchAsItIsNow(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one")
 	const cannot = "could not fetch the base branch from origin, and a recover must not go by a commit of it that may be old"
@@ -347,6 +354,7 @@ func TestRunRecoverTakesTheBaseBranchAsItIsNow(t *testing.T) {
 // A recover makes a checkout of the commit that was applied: a shallow clone
 // does not have it, and the step says what to change.
 func TestRunRecoverRefusesAShallowClone(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two")
 	a := newAction(t, "recover")
@@ -363,6 +371,7 @@ func TestRunRecoverRefusesAShallowClone(t *testing.T) {
 // recover as for every command, and isolation is refused with it by the
 // first step.
 func TestRunRecoverAsksAboutTheDirectoryFirst(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "recover")
 	a.wrapTools("git")
 	out, code := a.run()
@@ -396,6 +405,7 @@ func TestRunRecoverAsksAboutTheDirectoryFirst(t *testing.T) {
 // it with the ID of the transaction, behind the environment of the applies,
 // and the job may read the repository and take the role, and nothing else.
 func TestRecoverExample(t *testing.T) {
+	t.Parallel()
 	w := handExample(t, "tfbraid recover")
 	want := map[string]any{"workflow_dispatch": map[string]any{"inputs": map[string]any{
 		"tx": map[string]any{"description": "ID of the transaction, as tfbraid status and the report of the apply show it", "required": true},
@@ -456,6 +466,7 @@ func TestRecoverExample(t *testing.T) {
 // list fail-on-blocked for it: the first step warns about the input, and the
 // script does not go by it. Whatever tfbraid ends with ends the step.
 func TestRunRecoverDoesNotUseFailOnBlocked(t *testing.T) {
+	t.Parallel()
 	for _, row := range inputsTable(t) {
 		if row.name == "fail-on-blocked" && (slices.Contains(row.commands, "recover") || !slices.Contains(row.commands, "apply")) {
 			t.Errorf("action/inputs.txt has fail-on-blocked for %v", row.commands)

@@ -30,6 +30,7 @@ func sh(t *testing.T, dir, script string) string {
 // GitHub keeps when the branch is gone. The landing goes on, and nothing is
 // said, where that is not possible: tfbraid says what it could not check.
 func TestRunLandFetchesTheHead(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	head := sh(t, remote, `git init -q -b main .
 git commit -q --allow-empty -m base
@@ -51,6 +52,7 @@ git update-ref refs/pull/7/head HEAD; git update-ref refs/pull/07/head HEAD; git
 		"a shallow clone":        {"git clone -q --depth 1 file://" + remote + " .", "o/r#7", false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "land")
 			dir := t.TempDir()
 			sh(t, dir, tt.clone)
@@ -73,6 +75,7 @@ git update-ref refs/pull/7/head HEAD; git update-ref refs/pull/07/head HEAD; git
 // A landing says who runs it, as an apply does: the input, or who started the
 // workflow, with a bot as an agent.
 func TestRunLandPassesTheActor(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string]struct{ input, started, want string }{
 		"the input":  {"agent:lander", "someone", " -actor agent:lander"},
 		"who merged": {"", "someone", " -actor human:someone"},
@@ -92,6 +95,7 @@ func TestRunLandPassesTheActor(t *testing.T) {
 
 // The two words of a person reach tfbraid when they are given, and only then.
 func TestRunLandPassesTheWordOfAPerson(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string]struct{ set, want string }{
 		"none":       {"", ""},
 		"unfinished": {"INPUT_UNFINISHED", " -unfinished"},
@@ -123,6 +127,7 @@ func TestRunLandPassesTheWordOfAPerson(t *testing.T) {
 // pass for merged: the action does not land from it, unless the base branch is
 // named.
 func TestRunLandRefusesTheCheckoutOfAPullRequest(t *testing.T) {
+	t.Parallel()
 	const refused = "this is the checkout of a pull request"
 	for name, tt := range map[string]struct {
 		ref, base string
@@ -137,6 +142,7 @@ func TestRunLandRefusesTheCheckoutOfAPullRequest(t *testing.T) {
 		"the base branch, as after the merge": {"refs/heads/main", "", "GITHUB_SHA", false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "land")
 			sh(t, a.dir, "git commit -q --allow-empty -m one")
 			a.env["GITHUB_REF"], a.env["INPUT_BASE"], a.env["GITHUB_SHA"] = tt.ref, tt.base, strings.Repeat("1", 40)
@@ -154,6 +160,7 @@ func TestRunLandRefusesTheCheckoutOfAPullRequest(t *testing.T) {
 // A job that is run again has the checkout of its first run. The landing
 // records the pushed branch as it is now, where that contains the checkout.
 func TestRunLandAgainRecordsTheBranchOfNow(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, "git init -q -b main .; git commit -q --allow-empty -m one; git commit -q --allow-empty -m two")
 	const named = " -base refs/remotes/origin/main"
@@ -172,6 +179,7 @@ func TestRunLandAgainRecordsTheBranchOfNow(t *testing.T) {
 		"a shallow clone":                   {"push", "2", "git fetch -q --depth 1", false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "land")
 			dir := t.TempDir()
 			sh(t, dir, "git clone -q file://"+remote+" .; "+tt.before)
@@ -189,6 +197,7 @@ func TestRunLandAgainRecordsTheBranchOfNow(t *testing.T) {
 // A landing that is refused says why it can be, where the step is told not to
 // fail for it.
 func TestRunSaysWhyALandingIsBlocked(t *testing.T) {
+	t.Parallel()
 	for command, want := range map[string]string{"land": "blocked: the change is not merged, or its apply is not finished", "apply": "blocked: another transaction is in the way"} {
 		a := newAction(t, command)
 		a.report(`{"schema_version": "1", "command": "` + command + `", "result": "blocked"}`)
@@ -212,6 +221,7 @@ func TestRunSaysWhyALandingIsBlocked(t *testing.T) {
 // branch can have moved
 // a submodule to where it cannot be fetched from: the commit is all it needs.
 func TestRunNamesTheBaseBranchInFull(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one && git branch release/1 && git tag origin/main && mkdir "$PWD-sub"
 git -C "$PWD-sub" init -q -b main && git -C "$PWD-sub" commit -q --allow-empty -m sub
@@ -256,6 +266,7 @@ git -c protocol.file.allow=always submodule --quiet add "$PWD-sub" sub && git co
 // record what the clone has, which may be old. No fetch changes FETCH_HEAD or
 // any ref but the one that is meant.
 func TestRunFetchesOnlyTheBranchOfOrigin(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one && git tag v1
 git commit -q --allow-empty -m two && git branch other && git branch abc1234 && git branch cafe && git branch release/1
@@ -325,6 +336,7 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 	}
 	for name, tt := range rows {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, tt.command)
 			dir := t.TempDir()
 			// As a job has it: one commit behind, and on no branch.
@@ -416,6 +428,7 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 // job has set: in other locales a range such as [a-f] or [A-Z] has more in it.
 // What the script starts keeps the locale of the job.
 func TestRunMatchesInTheLocaleC(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one`)
 	id := sh(t, remote, "git rev-parse HEAD")
@@ -474,6 +487,7 @@ func TestRunMatchesInTheLocaleC(t *testing.T) {
 // commit only, and origin has a commit more by now. origin/main is fetched
 // where the command does, and main is passed on as it is.
 func TestRunTakesTheBaseOfTheUsualJobs(t *testing.T) {
+	t.Parallel()
 	for _, depth := range []string{"", "--depth 1"} {
 		for _, event := range []string{"pull_request", "push"} {
 			for _, base := range []string{"main", "origin/main"} {
@@ -522,6 +536,7 @@ func TestRunTakesTheBaseOfTheUsualJobs(t *testing.T) {
 // The whole ID of a commit has the length of the IDs of the repository: with
 // another length it is a name that a ref can have.
 func TestRunTakesAWholeIDOfTheRepository(t *testing.T) {
+	t.Parallel()
 	for base, taken := range map[string]bool{strings.Repeat("a", 64): true, strings.Repeat("a", 40): false} {
 		a := newAction(t, "land")
 		dir := t.TempDir()
@@ -540,6 +555,7 @@ func TestRunTakesAWholeIDOfTheRepository(t *testing.T) {
 // nobody set the input: the tfbraid of the job can be one from before its own
 // default knew a bot, and would record the bot as a person.
 func TestRunAlwaysPassesTheActor(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"apply", "land", "recover", "rollback", "reconcile"} {
 		for started, want := range map[string]string{"dependabot[bot]": "agent:dependabot[bot]", "someone": "human:someone", "": "human:unknown"} {
 			a := newAction(t, command)
