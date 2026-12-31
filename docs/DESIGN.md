@@ -7798,8 +7798,9 @@ once, which costs a run and tells nothing new.
   transaction (13.7). The apply has ended and nobody renews the lease, so
   from that time on recover takes the transaction, and before it recover
   answers that there is nothing to recover yet. The apply reads the time from
-  the coordinator after its last renewal. If the coordinator does not answer
-  then, the action has no time, and the message of the finding names the
+  the coordinator after its last renewal, and waits 30 seconds for it at
+  most, also after an interrupt. If the coordinator does not answer
+  then, the action has no time, the log says so, and the message of the finding names the
   latest one, which the apply makes from its own clock and says so ("at the
   latest"). A `recover` for a QUARANTINED transaction has no time: it can run
   at once.

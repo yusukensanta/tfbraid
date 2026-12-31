@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -515,5 +516,74 @@ func TestWaitWithoutATimeThatCanBeWritten(t *testing.T) {
 	rep.Result, rep.Findings = report.Blocked, findings
 	if doc, err := json.Marshal(rep); err != nil || strings.Contains(string(doc), "not_before") {
 		t.Errorf("%v\n%s", err, doc)
+	}
+}
+
+// hangs is a coordinator whose registry is never read: Load waits until its
+// context ends, as a store does that has stopped answering.
+type hangs struct {
+	coord.Coordinator
+	asked chan context.Context
+}
+
+func (h hangs) Load(ctx context.Context) (reg registry.Registry, v coord.Version, err error) {
+	h.asked <- ctx
+	<-ctx.Done()
+	return reg, v, ctx.Err()
+}
+
+// The read of the end of the lease has a bound of its own. It runs with a
+// context that an interrupt does not end, at the end of an apply, and a store
+// that does not answer would keep the apply from ending: the action then has
+// no time, the log says so, and the apply goes on.
+func TestRecoverDoesNotWaitForAStoreThatHangs(t *testing.T) {
+	if recoverRead != 30*time.Second {
+		t.Errorf("the read has %v: the documents say 30 seconds", recoverRead)
+	}
+	defer func(d time.Duration) { recoverRead = d }(recoverRead)
+	recoverRead = 200 * time.Millisecond
+
+	var log strings.Builder
+	c := hangs{asked: make(chan context.Context, 1)}
+	opt := ApplyOptions{PlanOptions: PlanOptions{Coordinator: c, Log: &log}, Registry: registry.DefaultOptions()}
+	rep := report.New("apply", began)
+	rep.Findings = []report.Finding{
+		{Code: "STATE_NOT_COMMITTED", Blocking: true, NextActions: []report.Action{{Action: "recover", Command: recoverCommand("TX")}}},
+	}
+	// As the apply calls it: after a signal, with a context that nothing ends.
+	interrupted, cancel := context.WithCancel(ctx)
+	cancel()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		opt.recoverFrom(context.WithoutCancel(interrupted), &rep, "TX")
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the end of the apply waits on the store without a bound")
+	}
+	if waited := time.Since(start); waited < recoverRead {
+		t.Errorf("it gave up after %v, before its %v", waited, recoverRead)
+	}
+	asked := <-c.asked
+	if until, ok := asked.Deadline(); !ok || until.After(start.Add(recoverRead+5*time.Second)) {
+		t.Errorf("the store was asked with the deadline %v, %v", until, ok)
+	}
+	if got := rep.Findings[0].NextActions[0]; !got.NotBefore.IsZero() || got.Action != "recover" {
+		t.Errorf("%+v", got)
+	}
+	if !strings.Contains(log.String(), "does not say from when recover takes transaction TX: the coordinator could not be read") {
+		t.Errorf("%s", log.String())
+	}
+
+	// Without the finding the store is not asked at all.
+	plain := report.New("apply", began)
+	opt.recoverFrom(context.WithoutCancel(interrupted), &plain, "TX")
+	select {
+	case <-c.asked:
+		t.Error("the store was asked for a report that has no such finding")
+	default:
 	}
 }

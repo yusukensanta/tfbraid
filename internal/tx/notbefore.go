@@ -105,6 +105,12 @@ func givesUpAt(reg registry.Registry, refs []report.TxRef, id string) (time.Time
 	return last, named
 }
 
+// recoverRead is how long recoverFrom waits for the coordinator: as long as
+// the record of an attempt has (measured.record), which is written at the end
+// of a run as well, also after an interrupt, and is done without where the
+// store does not answer. It is a variable for the test.
+var recoverRead = 30 * time.Second
+
 // recoverFrom gives the next action recover of the finding STATE_NOT_COMMITTED
 // in rep the time from which recover takes the transaction id: the end of its
 // lease, as the coordinator has it (not_before of the report). The apply left
@@ -117,11 +123,17 @@ func givesUpAt(reg registry.Registry, refs []report.TxRef, id string) (time.Time
 // can have renewed the lease last at any moment of its last third. Where the
 // coordinator does not answer, or has the transaction otherwise, the action
 // gets no time, and the message of the finding still names the latest one.
+//
+// The read has recoverRead and no longer, whatever ctx allows: it is called
+// with a context that an interrupt does not end, and the end of an apply does
+// not wait on a store for a time that the report can do without.
 func (opt ApplyOptions) recoverFrom(ctx context.Context, rep *report.Report, id string) {
 	at := slices.IndexFunc(rep.Findings, func(f report.Finding) bool { return f.Code == "STATE_NOT_COMMITTED" })
 	if at < 0 {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, recoverRead)
+	defer cancel()
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
 		opt.logf("the report does not say from when recover takes transaction %s: the coordinator could not be read: %v", id, err)
