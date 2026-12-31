@@ -19,3 +19,6 @@ Note, 2026-12-27: the state bucket is the default only for the `s3` backend, wit
 `coordinator: auto`. For `local`, or no backend, it is a SQLite file, and
 for any other backend it is named. Google Cloud
 Storage and Azure Blob Storage are built (ADR 0012, ADR 0013), Postgres is not.
+
+Note, 2026-12-31: Postgres is built (ADR 0016). Its swaps wait for a row lock
+in place of trying again. Nothing derives it from a backend: it is named.
