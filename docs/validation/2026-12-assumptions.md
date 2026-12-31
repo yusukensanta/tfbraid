@@ -1729,6 +1729,142 @@ What stays: `trial-aws`, which only a person starts and approves; and the direct
 environments and the branches of the trials on GitHub are not in the repository, and the
 maintainer removes them.
 
+## The merge after a comment on GitHub
+
+31 December 2026, the trial of [issue 223](https://github.com/yusukensanta/tfbraid/issues/223):
+a comment that approves the apply and the merge, and the landing in the same run. Until
+then this was tested with a stand-in for GitHub only. This is what its runs show, read from
+the logs of the jobs and the API, and what they do not. It was without a cloud and without a
+secret, with OpenTofu, and in this repository, which is public.
+
+**What was set up.** Three workflows on `main` at commit 21cf550
+([pull request 274](https://github.com/yusukensanta/tfbraid/pull/274)), and
+`.tfbraid/approvers.json` with the owner of the repository as the only approver:
+
+| Workflow | What it was |
+|---|---|
+| `trial-comment-plan` | the example "Plan", for pull requests to the branch `trial-comment-base` that change `e2e/merge` |
+| `trial-comment-post` | the comment with the plan, with `approval-comment: "true"` and `merge-method: squash` |
+| `trial-comment-merge` | the example "Approve the merge with the comment", on `issue_comment`: the jobs `approval`, `apply`, `applied`, `merge`, and `land`, and two of the trial alone: `pause`, which waited three minutes before the merge for one pull request, and `record`, which printed what GitHub said and changed nothing |
+
+The action was pinned to commit 01bed5b, whose `action/` and `action.yml` are those of
+21cf550. What differed from the example: the base was `trial-comment-base` and never `main`;
+the coordinator and the state were files that each job handed to the next; and
+`self-approval: "true"` stood in the three steps that check, since one account pushed, opened
+the pull requests, and commented, in the browser. The job `record` asked once more without
+it. The owner made the environments `trial-comment-apply` and `trial-comment-land` before the
+first comment. The job `record` of every run printed their rules, each time the same: `main`
+is the only branch that may deploy, the only protection rule is `branch_policy`, and there
+are no required reviewers.
+
+The pull requests, all to `trial-comment-base`:
+[275](https://github.com/yusukensanta/tfbraid/pull/275) (case A, one commit),
+[276](https://github.com/yusukensanta/tfbraid/pull/276) (case B, two commits),
+[277](https://github.com/yusukensanta/tfbraid/pull/277) (case C, first try), and
+[279](https://github.com/yusukensanta/tfbraid/pull/279) (case C, second try).
+
+**The comment with the plan.** Runs
+[52876532926](https://github.com/yusukensanta/tfbraid/actions/runs/52876532926),
+[52876553840](https://github.com/yusukensanta/tfbraid/actions/runs/52876553840),
+[52876580503](https://github.com/yusukensanta/tfbraid/actions/runs/52876580503), and
+[52908017431](https://github.com/yusukensanta/tfbraid/actions/runs/52908017431) of
+`trial-comment-post`. Each comment has both lines in its first part, each in a block of its
+own: first the line that approves the apply and the merge, which ends in `and merge with
+method squash`, and then the line for the apply alone. Every line below was copied from
+there.
+
+| Case | Run of `trial-comment-merge` | What was written | What happened |
+|---|---|---|---|
+| A | none | the line of the merge, as a comment of `github-actions[bot]`, which `trial-comment-post` wrote on pull request 275 | no run started. The workflow has seven runs in all, one for each of the seven comments that a person wrote |
+| A | [52903560525](https://github.com/yusukensanta/tfbraid/actions/runs/52903560525) | an ordinary comment | every job skipped |
+| A | [52904157724](https://github.com/yusukensanta/tfbraid/actions/runs/52904157724) | the line of the merge with `rebase` in place of `squash` | the job `approval` failed with `method`: "the comment approves a merge with the method rebase, and this workflow merges with squash: nothing is applied or merged on an approval of another method". No other job ran but `record` |
+| A | [52904197846](https://github.com/yusukensanta/tfbraid/actions/runs/52904197846) | the line of the merge with ` please` after it | `approval` failed with `form`: "the comment is not an approval". No other job ran but `record` |
+| A | [52904220513](https://github.com/yusukensanta/tfbraid/actions/runs/52904220513) | the line of the apply alone | `approval`, `apply`, and `applied` succeeded, and the comment on the pull request says `tfbraid apply: ok`. `pause`, `merge`, and `land` were skipped. The pull request stayed open, and `trial-comment-base` stayed at 21cf550 |
+| B | [52904403090](https://github.com/yusukensanta/tfbraid/actions/runs/52904403090), first attempt | the line of the merge | every job succeeded. The pull request was merged by `github-actions[bot]` as commit 0434cb9, and the landing ended `ok`, with the transaction `LANDED` |
+| B | the same run, second attempt: "Re-run this job" on `merge` | nothing | `merge` succeeded in 9 seconds: it found the merge, said "pull request 276 is merged at the applied commit …, as commit 0434cb9…", and asked for none. `land` ran again and ended `ok` with the same transaction, `LANDED`. `trial-comment-base` got no commit from it |
+| C | [52910171304](https://github.com/yusukensanta/tfbraid/actions/runs/52910171304), first attempt | the line of the merge on pull request 279, and ` x` added to it by an edit while `pause` waited | `approval`, `apply`, and `applied` succeeded. `merge` failed with `approval`: "the approval by the comment that started this run does not stand when this job asks GitHub about it again (`edited` of command approval)", after the error of the check, "the comment was edited since it was written, and only a comment as it was written is an approval: write a new one". `land` was skipped, the pull request stayed open, and a comment of `github-actions[bot]` said that the change is applied and the pull request is not merged yet |
+| C | the same run, second attempt: "Re-run failed jobs" | nothing | `merge` failed with `again`: "this run was started again, and a second attempt only finds a merge that is there". `land` was skipped. The comment of the first attempt was replaced in place by one with this reason |
+
+**What the squash was.** Pull request 276 had two commits. The commit of the merge has one
+parent, and the base branch got one commit: `commits: 2`,
+`the_commit_of_the_merge.parents: 1`, `commits_that_the_base_branch_got: 1` in the job
+`record`. `main` was at 21cf550 before and after every run.
+
+**The times of case B,** in UTC. The comment was written at 04:52:26. `approval` ran from
+04:52:47 to 04:52:55, `apply` from 04:53:13 to 04:54:12, `applied` from 04:54:20 to
+04:54:28, `merge` from 04:54:44 to 04:55:02, and `land` from 04:55:10 to 04:56:03. So the
+pull request was merged two and a half minutes after the comment, and landed a minute
+later. The build of the action from source is in the time of `apply` and `land`, since the
+pinned commit has no release.
+
+**Deployments.** GitHub has four for `trial-comment-apply`, one for each run whose job
+`apply` started, and three for `trial-comment-land`, one for each start of `land`. All
+name `main`. No refusal in the job `approval` made one.
+
+**Without `self-approval`.** The step of `record` that asks as `command: approval` does by
+default was refused in every run, and only once for the reason that the input is there for:
+
+| Run | Refused with |
+|---|---|
+| A, the apply alone | `self`: "the approver started a plan of this commit: someone else has to approve" |
+| A, `rebase`, and A, ` please` | `method` and `form`, as the job `approval` |
+| B, first attempt, and the first try of C | `no-plan`: "GitHub has no plan of commit … for this pull request". The pull request was merged by then. The check takes the runs of the plan that name the pull request, and after the merge GitHub lists the run of that plan with no pull request (asked afterwards for the plan of 276) |
+| C, first attempt | `edited` |
+| the two second attempts | `again` |
+
+So a refusal with `self` is shown for the line of the apply alone. For the line of the
+merge, the check without `self-approval` was only asked after the merge or the edit, and
+refused for those reasons first.
+
+**The four points that [ADR 0011](../adr/0011-approval-by-comment.md#tried-on-github)
+named as not tried.**
+
+| Open | What the runs show |
+|---|---|
+| that the event of a job late in the run still has the comment | it has. `record`, the last job of the run, read the comment from its event as the line of the apply and the merge with `squash`, four minutes after the comment in the first attempt of B and 56 minutes after it in the second. In case C the event still had the line as it was written, after the edit: the event is not what tells that a comment changed, and the question to GitHub is. The job `merge` takes the comment from its event as well, and merged |
+| that the token of a job with `contents: write` and `actions: read` gets every answer of the check | it did. The log of the job `merge` names its permissions as `Actions: read`, `Contents: write`, `Metadata: read`, and `PullRequests: write`. With that token the check passed ("… approved commit … for pull request 276"), the pull request was merged, and in case C the refusal and the comment about it were written |
+| that the environment of the landing admits a run on `issue_comment` | it did. `land` names `trial-comment-land`, whose only branch is `main`, and ran in a run on `issue_comment`, whose ref is `refs/heads/main`. So did `apply` with `trial-comment-apply`. A pull request for another branch than the default one changes nothing in that: the ref of the run is the default branch |
+| how long the check takes before a merge | in B, the command started at 04:54:46, said that the approval stands at 04:54:52, and GitHub has the merge at 04:54:56: about 10 seconds. The step took 14 seconds, with what the command asks after the merge. In the first try of C: 05:19:17, 05:19:21, and 05:19:25, so about 8 seconds, and 11 for the step. The refusal of C came 2 seconds after the start of the command, and the second attempt of B found the merge in 3. These are a repository with few runs and a branch with one push, where every list is one page |
+
+**The first try of case C came too late, and is no result for the case.** In run
+[52907007002](https://github.com/yusukensanta/tfbraid/actions/runs/52907007002), for pull
+request 277, `pause` waited from 05:16:04 to 05:19:08 and the job `merge` began at
+05:19:15. GitHub has the comment as it was written: its times of creation and of the last
+change are the same, in the job `record` and when asked afterwards. So no edit came before
+the merge, the approval stood, and the pull request was merged into `trial-comment-base` as
+commit 45195a3 and landed. That is what the example does with a comment that nobody
+changed, and it harmed nothing. The case was done again with pull request 279.
+
+**Not shown:**
+
+- A private repository, where the plan of GitHub decides which rules an environment has,
+  and GitHub Enterprise Server.
+- A merge by a comment with the methods `merge` and `rebase`. The methods ran in the trial
+  of ADR 0010, after the approval of an environment.
+- A base branch with rules, or with a required review. `trial-comment-base` had none.
+- Required reviewers on the two environments, which this way of approving does not use.
+- An approval by somebody else than who pushed, so without `self-approval`; somebody who is
+  not on the list; a fork; a comment through an app. They need a second account or a tool
+  that writes as the owner.
+- `job` as the refusal without `self-approval`, and `self` for the line of the merge: see
+  the table above.
+- Two comments that approve at the same time, and a comment for the apply alone while a
+  run for the merge is on its way.
+- A comment that is deleted before the merge, and an edit after the check has read the
+  comment for the second time.
+- A stop of a job by the runner: no job was cancelled, and none ran out of time.
+- A merge that GitHub refuses or holds back after the check passed, and a second attempt
+  after a first that failed for another reason than the approval.
+- The bash 3.2 of macOS: every job ran on `ubuntu-latest`.
+- A cloud role, Terraform, and a coordinator in a store: the coordinator was a file, which
+  only a trial with nothing to lose may hand from job to job.
+- How long the check takes where the lists are long.
+
+One more thing was seen, beside the questions. "Re-run this job" on `merge` left the
+artifacts of the first attempt in place: `land` of the second attempt downloaded
+`trial-applied` of the first. "Re-run all jobs" had taken them out of the list in the
+trial of ADR 0011.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
