@@ -1865,6 +1865,25 @@ artifacts of the first attempt in place: `land` of the second attempt downloaded
 `trial-applied` of the first. "Re-run all jobs" had taken them out of the list in the
 trial of ADR 0011.
 
+**The workflows of this trial are removed,** as those of the earlier trials were, and for
+the same reason: `trial-comment-merge` started for every comment in the repository, and
+had a job that may write contents. They were last in the repository at commit
+`21cf550eeb9e7e96f694a352cc8d1e64cf61bce9`, and
+`git show 21cf550eeb9e7e96f694a352cc8d1e64cf61bce9:<path>` prints each as it was.
+
+| Removed | What it was |
+|---|---|
+| `.github/workflows/trial-comment-plan.yml` | the plan of a pull request to the branch `trial-comment-base` |
+| `.github/workflows/trial-comment-post.yml` | the comment with the plan and the two lines; for pull request 275 also the line of the merge as a comment of the job |
+| `.github/workflows/trial-comment-merge.yml` | the approval by a comment, the apply, the merge, and the landing, with the jobs `pause` and `record` |
+| `.tfbraid/approvers.json` | the list of approvers that the trial asked for: the owner of the repository |
+
+Nothing else in the repository read them. The example that they ran is checked as before,
+on the page and against its copy in `action/testdata/examples`. The branches
+`trial-comment-base`, `trial-comment-a`, `trial-comment-b`, `trial-comment-c`, and
+`trial-comment-c2`, the two environments, and the open pull requests 275 and 279 are not
+in the repository, and the maintainer removes them.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
