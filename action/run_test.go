@@ -560,6 +560,9 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 		"digest": "${{ steps.run.outputs.digest || steps.comment.outputs.digest || steps.approval.outputs.digest }}",
 		// Only a rollback has one, and only the step that runs tfbraid.
 		"revert-commit": "${{ steps.run.outputs.revert-commit }}",
+		// A comment about a plan names the method, and so does an approval by
+		// a comment: the job that merges reads it from either.
+		"merge-method": "${{ steps.comment.outputs.merge-method || steps.approval.outputs.merge-method }}",
 	} {
 		if action.Outputs[name].Value != want {
 			t.Errorf("the output %s is %q, want %q", name, action.Outputs[name].Value, want)
@@ -573,5 +576,65 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 		if want := "${{ steps.run.outputs." + name + " || steps.comment.outputs." + name + " }}"; action.Outputs[name].Value != want {
 			t.Errorf("the output %s is %q, want %q", name, action.Outputs[name].Value, want)
 		}
+	}
+}
+
+// The step that runs a command has every input that the table gives to the
+// command (action/inputs.txt), under the name that the script reads, and with
+// the value of the input: an input that a step leaves out is empty for the
+// script, whatever the workflow gives. The commands comment, approval, and
+// merge have a step each, which is not told which command it is; the step
+// that runs tfbraid has the others, and its token only for a comment
+// (TestActionPassesTheTokenForTheCommentOnly).
+func TestEveryStepHasTheInputsOfItsCommands(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var action struct {
+		Runs struct {
+			Steps []struct {
+				ID, Run string
+				Env     map[string]string
+			}
+		}
+	}
+	if err := yaml.Unmarshal(data, &action); err != nil {
+		t.Fatal(err)
+	}
+	envs := map[string]map[string]string{}
+	for _, step := range action.Runs.Steps {
+		switch step.ID {
+		case "run", "comment", "approval", "merge":
+			if want := `exec "$GITHUB_ACTION_PATH/action/` + step.ID + `.sh"`; step.Run != want {
+				t.Errorf("the step %s runs %q, want %q", step.ID, step.Run, want)
+			}
+			envs[step.ID] = step.Env
+		}
+	}
+	if len(envs) != 4 {
+		t.Fatalf("action.yml has %d of the steps run, comment, approval, and merge", len(envs))
+	}
+	asked := 0
+	for _, row := range inputsTable(t) {
+		for _, command := range row.commands {
+			id, want := command, "${{ inputs."+row.name+" }}"
+			if envs[id] == nil {
+				id = "run"
+			}
+			switch {
+			case row.name == "command" && id != "run":
+				continue
+			case row.name == "github-token" && id == "run":
+				want = "${{ inputs.comment == 'true' && inputs.github-token || '' }}"
+			}
+			asked++
+			if got, ok := envs[id][row.variable]; !ok || got != want {
+				t.Errorf("the step %s, which runs %s, has %s as %q, want %q", id, command, row.variable, got, want)
+			}
+		}
+	}
+	if asked < 100 {
+		t.Errorf("the table gave %d inputs to commands: the test shows nothing", asked)
 	}
 }

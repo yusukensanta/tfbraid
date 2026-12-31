@@ -137,19 +137,6 @@ Upgrading from v0.5.0 or older, if a step gives the action `accept-loss` with
 `command: reconcile`: it is refused as before, and the message now says that
 `tfbraid reconcile -accept-loss` is by hand only, at a machine.
 
-Upgrading from v0.5.0 or older, if a rollback of a change that was not merged is landed
-with `-checked`, as `command: land` with `tx` does: where the transaction that was rolled
-back changed no file, the landing no longer has the note `NOT_MERGED` that said "git
-could not read the change". And the message for a shallow clone names the fetch as
-`git fetch --unshallow origin`, as its next action does.
-
-Upgrading from v0.5.0 or older, if you copied the job that pushes the commit of a
-rollback from [roll back by hand](github-actions.md#roll-back-by-hand): it has one line more, which
-refuses a `GITHUB_SERVER_URL` that is not the address of a server before git is given
-the token for it. Copy the job again. It takes `https://` with the name of a host and an
-optional port, and no path: for a server behind a path, or one named by an IPv6 address,
-the job fails and the commit is pushed by hand.
-
 Upgrading from v0.5.0 or older, if you copied the workflow of
 [comment and apply](github-actions.md#comment-and-apply): the step `pr` of its job
 `comment` has one variable and one check more. It posts nothing unless the run that it
@@ -200,7 +187,7 @@ has it. A merge after a review of an environment, in a run on `workflow_run` or
 `plan-workflow`, or `self-approval` with any value but `false`, which were ignored
 there, the step now ends with an error and merges nothing, since nothing is compared
 with them. Take them out of that step. A step `approval` after a
-review that is given `merge-method`, which was a warning, is refused: the method there
+review that is given `merge-method`, which was ignored, is refused: the method there
 comes from the comment of the plan.
 
 Upgrading from v0.5.0 or older, if a step with `command: merge` runs on another event

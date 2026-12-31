@@ -13,7 +13,9 @@ since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workfl
 says at which commit they were last there). Under "What the
 trial showed" is what is known from it, and what is still open. `apply_on: merge`
 is not built. The merge after an approval by a comment is under "Decided on 27 December
-2026": built, tested with the stand-in, and not tried on GitHub. A number in brackets is a source at the end, which was read.
+2026": built, tested with the stand-in, and tried on GitHub on 31 December 2026
+with the method squash ([docs/validation](../validation/2026-12-assumptions.md#the-merge-after-a-comment-on-github)
+has the record). A number in brackets is a source at the end, which was read.
 "Reasoned" marks what follows from those and was not tried.
 
 ## Context
@@ -379,8 +381,18 @@ so the command protects nothing there that the token of the job does not already
 away, and the gate is the environment. No example merges in such a run, and it was not
 tried.
 
-**Still open,** beside what is under "What the trial showed": the whole of this on
-GitHub. It is tested with the stand-in only.
+**Tried on GitHub** on 31 December 2026, after this was decided: a comment approved the
+apply and the merge with the method squash, and the run applied, merged, and landed; a
+comment that was edited after the apply stopped the merge with `approval`; and a second
+attempt found the merge that was there, or refused with `again` where there was none.
+[docs/validation](../validation/2026-12-assumptions.md#the-merge-after-a-comment-on-github) has the runs.
+
+**Still open,** beside what is under "What the trial showed": the methods merge and
+rebase after a comment, a base branch with rules, the refusals `apply-only` and `method`
+of the job that merges, which the job `approval` or the condition of the job came before
+in the trial, the refusal with `event`, a merge on `workflow_dispatch`, and a stop by the
+runner. They are tested
+with the stand-in only.
 
 ## `apply_on: merge`: an issue of its own
 

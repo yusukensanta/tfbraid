@@ -583,8 +583,9 @@ approval and the apply, ran on GitHub in
 the landing after it in [another](../../e2e/merge/README.md). A landing on a push and an
 [apply by hand](#apply-by-hand) ran in [a third](../../e2e/land/README.md), the landing without
 its environment. An [approval by a comment](#approve-with-a-comment) ran in
-[a fourth](../../e2e/approval-comment/README.md). All were without a cloud and with OpenTofu. **These were written and not run on GitHub:**
-[the merge after an approval by a comment](#approve-the-merge-with-the-comment),
+[a fourth](../../e2e/approval-comment/README.md), and
+[the merge after an approval by a comment](#approve-the-merge-with-the-comment) in
+[a fifth](../validation/2026-12-assumptions.md#the-merge-after-a-comment-on-github), with the method `squash`. All were without a cloud and with OpenTofu. **These were written and not run on GitHub:**
 [land](#land) by hand, [recover by hand](#recover-by-hand),
 [roll back by hand](#roll-back-by-hand),
 [reconcile](rollback-and-reconcile.md#reconcile),
@@ -1243,7 +1244,11 @@ the pull request say in what it differed.
 itself, and the transaction goes on blocking others: `tfbraid status` lists it.
 "Re-run failed jobs" on the page of the run is the way. A second attempt never
 merges, but it finds the merge that is there, and the landing follows. The
-workflow to [land](#land) by hand does it as well. "Re-run all jobs" does not
+workflow to [land](#land) by hand does it as well. Where the pull request is merged
+already, at the commit that was applied, the command says so and asks nothing about
+the comment, in a first attempt as well: so the job that merges needs the jobs of the
+approval and of the apply, as the example has it, and is never started by a comment
+alone ([#278](https://github.com/yusukensanta/tfbraid/issues/278)). "Re-run all jobs" does not
 help: the approval counts for one attempt.
 
 **A job that is skipped says nothing.** If the job `applied` fails, for example
@@ -1680,8 +1685,14 @@ jobs:
           pr: ${{ github.repository }}#${{ github.event.issue.number }}
 ```
 
-**This workflow was written and not run on GitHub.** The scripts are tested with a
-stand-in for `gh`; a trial is still to come.
+This ran on GitHub in [a trial](../validation/2026-12-assumptions.md#the-merge-after-a-comment-on-github), with the
+method `squash`, without a cloud, in a public repository, and with `self-approval: "true"`
+in the three steps that check, since one account pushed and approved. The comment
+approved, the run applied, merged, and landed; a line with another method and a line with
+a word more were refused before anything was applied; and a comment that was edited after
+the apply stopped the merge. **Not tried on GitHub:** the methods `merge` and `rebase`
+after a comment, a base branch with rules, an approver who did not push, and a private
+repository. The scripts are tested for these with a stand-in for `gh`.
 
 **What the job `merge` checks.** It does not take the word of the jobs before it. It
 asks GitHub everything that `command: approval` asks, as the answers are at that

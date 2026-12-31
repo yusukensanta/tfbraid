@@ -20,7 +20,7 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 | [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates in v0.2.0, strict mode in v0.3.0 |
 | [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
 | [v0.5.0](#v050-workflow-and-configuration) | configure by file, approve in the pull request, merge and land in the same run; start faster | the config file is in v0.1.0, the faster start of the action in v0.2.0, the approval and the merge in v0.5.0 |
-| [v0.6.0](#v060-one-answer-everywhere-and-more-of-the-action) | keep the coordinator in GCS or Azure Blob; recover, roll back, and land a rollback from the action; get the same answer from every command, with a next action for every finding that blocks | the coordinators in GCS and Azure Blob are in v0.5.0; the rest is built for v0.6.0, but for the merge after an approval by a comment, which is still to come |
+| [v0.6.0](#v060-one-answer-everywhere-and-more-of-the-action) | keep the coordinator in GCS or Azure Blob; recover, roll back, and land a rollback from the action; get the same answer from every command, with a next action for every finding that blocks | the coordinators in GCS and Azure Blob are in v0.5.0; the rest is built for v0.6.0, with the merge after an approval by a comment, which ran on GitHub in a trial |
 | [v0.7.0](#v070-more-clouds-and-observation) | use rules for GCP and Azure and a coordinator in Postgres; get a finding where a command ends with a plain error today; observe what plans read and refuse writes to what others hold | planned |
 | [v1.0.0](#v100-stable) | upgrade without changes to workflows, reports, or the coordinator | planned |
 
@@ -239,7 +239,13 @@ rolls back. The coordinators in GCS and Azure Blob came with v0.5.0.
       By design, people bring the revert commit of a change that was merged
       to the base branch, with a pull request, before the rollback lands
 - [x] A warning for an input that a command of the action does not use ([#222](https://github.com/yusukensanta/tfbraid/issues/222))
-- [ ] Merge and land after an approval by a comment ([#223](https://github.com/yusukensanta/tfbraid/issues/223))
+- [x] Merge and land after an approval by a comment ([#223](https://github.com/yusukensanta/tfbraid/issues/223)).
+      Built: a line of the comment approves the apply and the merge with
+      a method, and the job that merges asks GitHub about the comment
+      again. It ran on GitHub in a trial with the method squash
+      ([the record](docs/validation/2026-12-assumptions.md#the-merge-after-a-comment-on-github)); the methods merge and rebase after a
+      comment, a base branch with rules, and a private repository were
+      not tried
 - [x] Differences from outside counted in `export` ([#225](https://github.com/yusukensanta/tfbraid/issues/225))
 - [x] One path for what apply and rollback both do ([#226](https://github.com/yusukensanta/tfbraid/issues/226)).
       Built: one path for the checkout, the approval, the reservation, and
@@ -273,6 +279,7 @@ prediction: a proxy in the job that sees the provider's calls.
 - [ ] A next action says when it is worth trying again ([#270](https://github.com/yusukensanta/tfbraid/issues/270))
 - [ ] An approval is refused where the token of a job pushed to the branch, with ADR 0009 revised ([#271](https://github.com/yusukensanta/tfbraid/issues/271))
 - [ ] ADRs for the settings of a job from the base and for `land -checked` ([#272](https://github.com/yusukensanta/tfbraid/issues/272))
+- [ ] A merge after a comment checks the approval also where the pull request is merged already ([#278](https://github.com/yusukensanta/tfbraid/issues/278))
 - [ ] Proxy: record what a plan reads ([#47](https://github.com/yusukensanta/tfbraid/issues/47))
 - [ ] Proxy: refuse writes to what others hold ([#48](https://github.com/yusukensanta/tfbraid/issues/48))
 - [ ] OpenTelemetry traces ([#49](https://github.com/yusukensanta/tfbraid/issues/49))
