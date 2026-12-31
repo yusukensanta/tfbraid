@@ -1243,7 +1243,11 @@ the pull request say in what it differed.
 itself, and the transaction goes on blocking others: `tfbraid status` lists it.
 "Re-run failed jobs" on the page of the run is the way. A second attempt never
 merges, but it finds the merge that is there, and the landing follows. The
-workflow to [land](#land) by hand does it as well. "Re-run all jobs" does not
+workflow to [land](#land) by hand does it as well. Where the pull request is merged
+already, at the commit that was applied, the command says so and asks nothing about
+the comment, in a first attempt as well: so the job that merges needs the jobs of the
+approval and of the apply, as the example has it, and is never started by a comment
+alone ([#278](https://github.com/yusukensanta/tfbraid/issues/278)). "Re-run all jobs" does not
 help: the approval counts for one attempt.
 
 **A job that is skipped says nothing.** If the job `applied` fails, for example
