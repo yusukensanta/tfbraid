@@ -201,6 +201,14 @@ func TestWhatIsSent(t *testing.T) {
 	if h := c2.Requests()[0].Header; h.Get("X-Traces") != "2" || h.Get("X-General") != "" {
 		t.Errorf("%v", h)
 	}
+
+	// Of a list of attributes with an entry that cannot be read, none is sent.
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "team=a,broken")
+	c3, url := collector.Start(t)
+	finish(start(t, "land", url, &log), "01TX", "LANDED", "", 0)
+	if got := c3.Requests()[0].Resource; got["team"] != "" {
+		t.Errorf("%v", got)
+	}
 }
 
 func TestWhatATraceIsOf(t *testing.T) {
@@ -942,7 +950,7 @@ func TestAnswersThatAreOdd(t *testing.T) {
 	clearEnvironment(t)
 	for name, test := range map[string]struct{ answer, says string }{
 		"an early hint":      {"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", ""},
-		"endless headers":    {"HTTP/1.1 200 OK\r\n" + strings.Repeat("X: "+strings.Repeat("y", 1000)+"\r\n", 2000), "no answer that can be read"},
+		"endless headers":    {"HTTP/1.1 200 OK\r\n" + strings.Repeat("X: "+strings.Repeat("y", 1000)+"\r\n", 2000) + "Content-Length: 0\r\n\r\n", "no answer that can be read"},
 		"no HTTP":            {"SERVER-TEXT\r\n\r\n", "no answer that can be read"},
 		"a switch":           {"HTTP/1.1 101 Switching Protocols\r\n\r\n", "no answer that can be read"},
 		"no end of the body": {"HTTP/1.1 500 X\r\n\r\n" + strings.Repeat("SERVER-TEXT", 10000), "HTTP 500"},
