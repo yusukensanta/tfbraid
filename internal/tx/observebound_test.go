@@ -128,7 +128,7 @@ func TestObservedPlanHasABound(t *testing.T) {
 exec '`+f.bin+`' "$@"`)
 	start := time.Now()
 	_, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: wrapper, Observe: true})
-	if err == nil || !strings.Contains(err.Error(), "did not end within 2s") {
+	if err == nil || !strings.Contains(err.Error(), "did not end in the time") {
 		t.Errorf("%v", err)
 	}
 	if took := time.Since(start); took > 100*time.Second {

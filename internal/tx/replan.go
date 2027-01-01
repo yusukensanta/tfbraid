@@ -272,7 +272,7 @@ func (pl planner) plan(ctx context.Context, dir *engine.Dir, file string, opt en
 	defer cancel()
 	plan, err := planThenShow(bounded, dir, pl.head, file, opt)
 	if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
-		err = errtext.Errorf("proxy: observe: the plan did not end within %s, and was stopped: %w", observedPlanBound, err)
+		err = errtext.Errorf("proxy: observe: the plan did not end in the time that the certificates of the proxy are good for, and was stopped: %w", err)
 	}
 	return plan, err
 }
