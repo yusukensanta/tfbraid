@@ -63,11 +63,12 @@ func newWriteGuard(c coord.Coordinator, now func() time.Time, tx registry.Tx, ep
 		crossed: map[footprint.Key]footprint.Claim{}, unchecked: map[footprint.Key]footprint.Claim{},
 		refusedBy: map[string]report.TxRef{}, crossedWith: map[string]report.TxRef{},
 	}
-	g.hold(tx.Claims)
+	g.permit(tx.Claims)
 	return g
 }
 
-func (g *writeGuard) hold(claims []footprint.Claim) {
+// permit adds claims to what a write is sent on under.
+func (g *writeGuard) permit(claims []footprint.Claim) {
 	for _, c := range claims {
 		// A read keeps nobody from reading, and permits no write.
 		if c.Mode == footprint.Write || c.Mode == footprint.Change && g.held[c.Key] != footprint.Write {
@@ -160,7 +161,7 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 		}
 	} else {
 		g.added += len(need)
-		g.hold(need)
+		g.permit(need)
 	}
 	g.notClaimed += hidden
 	g.note(g.unpredicted, all)
