@@ -2255,3 +2255,14 @@ docs/releases/v0.7.0.md, and it is the latest release.
 
 Not checked: what the lines above leave out, and what "The checks before v0.7.0"
 names as not checked.
+
+## The advisories
+
+Two advisories are published. GHSA-whwm-f6c7-578g (low, 2026-12-31) is about v0.5.0 and older and is
+corrected in v0.6.0. GHSA-34x5-546x-m66x (moderate, 2027-01-01) is about v0.6.0 and older and is corrected
+in v0.7.0: a `credential_process` of AWS, and files that the settings of AWS name, could be taken from a
+pull request. Its conditions were tried with the released binaries of v0.5.0, v0.6.0, and v0.7.0 before it
+was published; a first draft named a condition that v0.6.0 refused already, and was corrected. What it
+names as remaining in v0.7.0 — a job that checks out a pull request for another event than `pull_request`
+has `HEAD` as its base — is in docs/usage/settings.md and is not corrected. The notes of v0.6.0 and v0.7.0
+link the advisories.
