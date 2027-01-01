@@ -1,6 +1,7 @@
 package trace
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,9 +10,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +24,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -110,6 +116,16 @@ func TestWhatSwitchesTracingOn(t *testing.T) {
 		{"a header that cannot be decoded", with("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "k=%zzHIDDEN"), "", "no list of headers"},
 		{"a header that is two lines", with("OTEL_EXPORTER_OTLP_HEADERS", "k=HIDDEN%0d%0aother"), "", "no list of headers"},
 		{"a header whose name is none", with("OTEL_EXPORTER_OTLP_HEADERS", "HIDDEN x=1"), "", "no list of headers"},
+		{"OTLP in capitals", with("OTEL_TRACES_EXPORTER", "OTLP"), "http://c:4318/v1/traces", ""},
+		{"JSON in capitals", with(protocol, "HTTP/JSON"), "http://c:4318/v1/traces", ""},
+		{"GZIP in capitals", with("OTEL_EXPORTER_OTLP_COMPRESSION", "GZIP"), "http://c:4318/v1/traces", ""},
+		{"another exporter", with("OTEL_TRACES_EXPORTER", "Zipkin,console"), "", ""},
+		{"a word that is no exporter", with("OTEL_TRACES_EXPORTER", "otpl"), "", "does not know"},
+		{"an unknown one beside otlp", with("OTEL_TRACES_EXPORTER", "otlp,otpl"), "http://c:4318/v1/traces", "does not know"},
+		{"another compression", with("OTEL_EXPORTER_OTLP_COMPRESSION", "zstd"), "http://c:4318/v1/traces", "not compressed"},
+		{"an escaped path", map[string]string{endpoint: "http://c/a%2Fb/"}, "http://c/a%2Fb/v1/traces", ""},
+		{"an attribute that is none", with("OTEL_RESOURCE_ATTRIBUTES", "a=1,HIDDEN"), "http://c:4318/v1/traces", "no attribute"},
+		{"headers that are tfbraid's", with("OTEL_EXPORTER_OTLP_HEADERS", "content-type=x,user-agent=y,host=z"), "http://c:4318/v1/traces", ""},
 		{"a certificate without a key", with("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", "HIDDEN"), "", "together"},
 	} {
 		var log lines
@@ -127,6 +143,18 @@ func TestWhatSwitchesTracingOn(t *testing.T) {
 	}
 }
 
+// A header that says how a request is sent is none for the environment to set.
+func TestHeadersThatAreRefused(t *testing.T) {
+	for _, name := range []string{"Connection", "Content-Encoding", "accept-encoding", "Expect", "Proxy-Authorization", "Proxy-Connection", "KEEP-ALIVE", "te", "Trailer", "Upgrade"} {
+		env := map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "http://c", "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "x=1," + name + "=HIDDEN"}
+		var log lines
+		if s := fromEnvironment(func(n string) string { return env[n] }, log.logf); s != nil || len(log.got) != 1 ||
+			!strings.Contains(log.all(), "OTEL_EXPORTER_OTLP_TRACES_HEADERS") || strings.Contains(log.all(), "HIDDEN") {
+			t.Errorf("%s: %q", name, log.got)
+		}
+	}
+}
+
 // What is sent is the JSON of OTLP, with the headers and the resource that the
 // environment names, and compressed if it says so. No other variable of
 // OpenTelemetry changes anything.
@@ -136,7 +164,7 @@ func TestWhatIsSent(t *testing.T) {
 		"OTEL_EXPORTER_OTLP_HEADERS":      "x-general=1",
 		"OTEL_EXPORTER_OTLP_COMPRESSION":  "gzip",
 		"OTEL_SERVICE_NAME":               "named",
-		"OTEL_RESOURCE_ATTRIBUTES":        "service.name=other,team=a%20b,broken",
+		"OTEL_RESOURCE_ATTRIBUTES":        "service.name=other,team=a%20b,odd=x%0ay",
 		"OTEL_EXPORTER_OTLP_TIMEOUT":      "1",
 		"OTEL_TRACES_SAMPLER":             "always_off",
 		"OTEL_EXPORTER_OTLP_INSECURE":     "false",
@@ -157,7 +185,7 @@ func TestWhatIsSent(t *testing.T) {
 		q.Header.Get("X-General") != "1" || q.Header.Get("User-Agent") != "tfbraid/v1" {
 		t.Errorf("%s %v", q.Path, q.Header)
 	}
-	if want := map[string]string{"service.name": "named", "service.version": "v1", "team": "a b"}; fmt.Sprint(q.Resource) != fmt.Sprint(want) {
+	if want := map[string]string{"service.name": "named", "service.version": "v1", "team": "a b", "odd": `x\ny`}; fmt.Sprint(q.Resource) != fmt.Sprint(want) {
 		t.Errorf("resource %v, want %v", q.Resource, want)
 	}
 	s := q.Spans[0]
@@ -234,17 +262,17 @@ func TestSpansOfResources(t *testing.T) {
 	ctx := With(context.Background(), r)
 	digest := func(key string) string { return fmt.Sprintf("D%d", len(key)) }
 	rs := Start(ctx, "apply").Resources(digest)
-	rs.Event("apply_start", "x.a", "x", "create")
-	rs.Event("apply_start", "x.b", "x", "delete")
-	rs.Event("apply_start", "x.c", "x", "text of an engine")
-	rs.Event("apply_complete", "x.a", "x", "create")
-	rs.Event("apply_errored", "x.b", "x", "delete")
-	rs.Event("apply_complete", "x.d", "x", "update") // whose start was not seen
-	rs.Event("apply_start", `module.m["alice@example.com"].aws_iam_user.u["bob.b[1]"]`, "aws_iam_user", "create")
-	rs.Event("apply_start", `aws_x.y[12]`, "aws_x", "create")
-	rs.Event("apply_start", `aws_x.y["12"]`, "aws_x", "update")
-	rs.Event("apply_start", `no address [`, "x", "forget")
-	rs.Event("apply_start", "x.e\u202e\n", "x", "read")
+	rs.Event("apply_start", "x.a", "create")
+	rs.Event("apply_start", "x.b", "delete")
+	rs.Event("apply_start", "x.c", "text of an engine")
+	rs.Event("apply_complete", "x.a", "create")
+	rs.Event("apply_errored", "x.b", "delete")
+	rs.Event("apply_complete", "x.d", "update") // whose start was not seen
+	rs.Event("apply_start", `module.m["alice@example.com"].aws_iam_user.u["bob.b[1]"]`, "create")
+	rs.Event("apply_start", `aws_x.y[12]`, "create")
+	rs.Event("apply_start", `aws_x.y["12"]`, "update")
+	rs.Event("apply_start", `no address [`, "forget")
+	rs.Event("apply_start", "x.e\u202e\n", "read")
 	rs.End() // what has no end has failed
 	Start(ctx, "commit").End()
 	finish(r, "01TX", "COMMITTED", "d", 0)
@@ -287,8 +315,8 @@ func TestBounds(t *testing.T) {
 		case 1:
 			address = long
 		}
-		rs.Event("apply_start", address, "x", "create")
-		rs.Event("apply_complete", address, "x", "create")
+		rs.Event("apply_start", address, "create")
+		rs.Event("apply_complete", address, "create")
 	}
 	rs.End()
 	before := time.Now()
@@ -533,16 +561,12 @@ func TestFilesOfTLS(t *testing.T) {
 	}
 }
 
-type panics struct{}
-
-func (panics) RoundTrip(*http.Request) (*http.Response, error) { panic("PANIC-VALUE") }
-
 // A failure of tfbraid's own while it sends does not become one of the command.
 func TestAPanicWhileSendingIsALine(t *testing.T) {
 	clearEnvironment(t)
 	var log lines
 	r := start(t, "land", "http://127.0.0.1:1", &log)
-	r.transport = panics{}
+	r.sending = func() { panic("PANIC-VALUE") }
 	finish(r, "01TX", "LANDED", "", 0)
 	if len(log.got) != 1 || !strings.Contains(log.all(), "the trace was not sent") || strings.Contains(log.all(), "PANIC") {
 		t.Errorf("%q", log.got)
@@ -623,5 +647,371 @@ func TestASignalEndsTheExport(t *testing.T) {
 				t.Errorf("%v after %s:\n%s", err, took, out.String())
 			}
 		})
+	}
+}
+
+// What a server sends never reaches the log of the process, which the packages
+// of Go write to by themselves: not what it sends before it was asked, not
+// what it sends after its answer on a connection that is kept, and with TLS as
+// without.
+func TestNothingOfTheEndpointIsLogged(t *testing.T) {
+	clearEnvironment(t)
+	var global lockedBuilder
+	output, flags := log.Writer(), log.Flags()
+	log.SetOutput(&global)
+	defer func() { log.SetOutput(output); log.SetFlags(flags) }()
+
+	pair, ca := certificateFor127(t)
+	const early = "SERVER-TEXT-BEFORE-THE-REQUEST\r\n"
+	const late = "SERVER-TEXT-AFTER-THE-ANSWER\r\n"
+	for name, test := range map[string]struct {
+		tls           bool
+		first, second string
+	}{
+		"on accept":                {false, early, ""},
+		"on accept, over TLS":      {true, early, ""},
+		"after the answer":         {false, "", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}" + late},
+		"after the answer, by TLS": {true, "", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}" + late},
+	} {
+		t.Run(name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			url := "http://" + listener.Addr().String()
+			if test.tls {
+				listener = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{pair}})
+				url = "https://" + listener.Addr().String()
+				t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", ca)
+			}
+			var served sync.WaitGroup
+			defer served.Wait()
+			defer listener.Close()
+			served.Go(func() {
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					served.Go(func() {
+						defer conn.Close()
+						conn.SetDeadline(time.Now().Add(10 * time.Second))
+						io.WriteString(conn, test.first)
+						buf := make([]byte, 64<<10)
+						if _, err := conn.Read(buf); err == nil {
+							io.WriteString(conn, test.second)
+						}
+						for {
+							if _, err := conn.Read(buf); err != nil {
+								return
+							}
+						}
+					})
+				}
+			})
+			global.Reset()
+			var own lines
+			for range 300 {
+				r := start(t, "land", url, &own)
+				finish(r, "01TX", "LANDED", "", 0)
+			}
+			if got := global.String(); got != "" {
+				t.Errorf("the log of the process, %d bytes:\n%.600s", len(got), got)
+			}
+			if strings.Contains(own.all(), "SERVER-TEXT") {
+				t.Errorf("%.600s", own.all())
+			}
+		})
+	}
+}
+
+func (l *lockedBuilder) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b.Reset()
+}
+
+type lockedBuilder struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuilder) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuilder) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// certificateFor127 makes a certificate of a server at 127.0.0.1, and a file
+// with it as the CA.
+func certificateFor127(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	return server.TLS.Certificates[0], pemFile(t, "CERTIFICATE", server.Certificate().Raw)
+}
+
+// The type of a resource is a plain word or withheld, and a key of an instance
+// is in neither it nor the address, whatever the address looks like.
+func TestAnAddressAndItsType(t *testing.T) {
+	for address, want := range map[string][2]string{
+		`aws_x.y`:                        {"aws_x.y", "aws_x"},
+		`data.aws_x-2.y["SECRET"]`:       {"data.aws_x-2.y[D]", "aws_x-2"},
+		`module.m["SECRET"].aws_x.y[0]`:  {"module.m[D].aws_x.y[0]", "aws_x"},
+		`module.m["SECRET"].x`:           {"module.m[D].x", withheld},
+		`module.m["SECRET"].x["SECRET"]`: {"module.m[D].x[D]", withheld},
+		`module.m.a b.y`:                 {"module.m.a b.y", withheld},
+		`x`:                              {"x", withheld},
+		`["SECRET"]`:                     {withheld, withheld},
+		`a.b["SECRET`:                    {withheld, withheld},
+	} {
+		got, typ := shown(address, func(string) string { return "D" })
+		if got != want[0] || typ != want[1] {
+			t.Errorf("%s: %q of type %q, want %q of type %q", address, got, typ, want[0], want[1])
+		}
+	}
+}
+
+// The IDs of the records are bounded and escaped like any other text, and the
+// trace is still that of the transaction.
+func TestAnIDFromARecordIsBounded(t *testing.T) {
+	clearEnvironment(t)
+	c, url := collector.Start(t)
+	var log lines
+	r := start(t, "rollback", url, &log)
+	long := "01\n" + strings.Repeat("x", 4<<10)
+	rep := report.New("rollback", time.Now())
+	rep.Transaction = &report.Transaction{ID: long, Status: "COMMITTED"}
+	rep.Rollback = &report.Rollback{Reverts: long}
+	r.Report(rep)
+	r.Finish(0)
+	spans := c.Take()
+	if len(spans) != 1 {
+		t.Fatalf("%q", log.got)
+	}
+	for _, key := range []string{"tfbraid.transaction.id", "tfbraid.rollback.reverts"} {
+		if got := spans[0].Attrs()[key]; len(got) != maxText || !strings.HasPrefix(got, `01\nxxx`) {
+			t.Errorf("%s: %d bytes, %.20q", key, len(got), got)
+		}
+	}
+	if spans[0].TraceID != TraceID(long) {
+		t.Errorf("trace %s", spans[0].TraceID)
+	}
+}
+
+// A file that is larger than a certificate can be is not read whole.
+func TestAFileThatIsTooLarge(t *testing.T) {
+	clearEnvironment(t)
+	name := filepath.Join(t.TempDir(), "large.pem")
+	f, err := os.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(f.Truncate(2<<30), f.Close()); err != nil {
+		t.Skip("no sparse file here:", err)
+	}
+	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", name)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	var log lines
+	r := New("land", "v", log.logf)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	r.Load(context.Background(), t.TempDir())
+	runtime.ReadMemStats(&after)
+	if read := after.TotalAlloc - before.TotalAlloc; r.tls != nil || len(log.got) != 1 || !strings.Contains(log.all(), "larger than 1 MiB") || read > 64<<20 {
+		t.Errorf("%d bytes allocated, %q", read, log.got)
+	}
+}
+
+// A file in the workspace of a job is the job's checkout, also where no
+// repository is there, and however the name leads to it.
+func TestFilesInTheWorkspace(t *testing.T) {
+	clearEnvironment(t)
+	workspace, outside := t.TempDir(), t.TempDir()
+	t.Setenv("GITHUB_WORKSPACE", workspace)
+	data, err := os.ReadFile(pemFile(t, "X", []byte("x")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Mkdir(filepath.Join(workspace, "sub"), 0o755), os.WriteFile(filepath.Join(workspace, "ca.pem"), data, 0o600),
+		os.WriteFile(filepath.Join(outside, "ca.pem"), data, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	separator := string(filepath.Separator)
+	names := map[string]string{
+		"in it":          filepath.Join(workspace, "ca.pem"),
+		"through ..":     workspace + separator + "sub" + separator + ".." + separator + "ca.pem",
+		"from elsewhere": outside + separator + ".." + separator + filepath.Base(workspace) + separator + "ca.pem",
+	}
+	if runtime.GOOS != "windows" {
+		link, directory := filepath.Join(outside, "link.pem"), filepath.Join(outside, "directory")
+		if err := errors.Join(os.Symlink(filepath.Join(workspace, "ca.pem"), link), os.Symlink(workspace, directory)); err != nil {
+			t.Fatal(err)
+		}
+		names["a link into it"], names["a link of a directory"] = link, filepath.Join(directory, "ca.pem")
+		out := filepath.Join(workspace, "out.pem")
+		if err := os.Symlink(filepath.Join(outside, "ca.pem"), out); err != nil {
+			t.Fatal(err)
+		}
+		names["a link out of it, which the checkout chose"] = out
+	}
+	for how, name := range names {
+		var log lines
+		s := &settings{ca: file{"THE_VARIABLE", name}}
+		if _, problem := s.tlsConfig(context.Background(), t.TempDir()); !strings.Contains(problem, "in the checkout") {
+			log.logf("%s", problem)
+			t.Errorf("%s: %q", how, log.all())
+		}
+	}
+	// Beside the workspace it is a file like any other.
+	s := &settings{ca: file{"THE_VARIABLE", filepath.Join(outside, "ca.pem")}}
+	if _, problem := s.tlsConfig(context.Background(), t.TempDir()); !strings.Contains(problem, "no certificate") {
+		t.Errorf("outside: %q", problem)
+	}
+}
+
+// served starts a server that counts its connections.
+func served(t *testing.T, secure bool, handler http.Handler) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	if secure {
+		server.EnableHTTP2 = true
+		server.StartTLS()
+		t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", pemFile(t, "CERTIFICATE", server.Certificate().Raw))
+	} else {
+		t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", "")
+		server.Start()
+	}
+	t.Cleanup(server.Close)
+	return server, &connections
+}
+
+// manyBatches sends three requests' worth of spans and returns the log.
+func manyBatches(t *testing.T, url string) string {
+	t.Helper()
+	var log lines
+	r := start(t, "apply", url, &log)
+	for range 2 * batch {
+		Start(With(context.Background(), r), "plan").End()
+	}
+	finish(r, "01TX", "COMMITTED", "d", 0)
+	return log.all()
+}
+
+// The batches go over one connection of HTTP/1.1, also to a server that
+// offers HTTP/2, and over a new one where the server ends the connection.
+func TestTheConnectionsOfAnExport(t *testing.T) {
+	clearEnvironment(t)
+	for _, secure := range []bool{false, true} {
+		for _, closing := range []bool{false, true} {
+			c := &collector.Collector{Answer: func(w http.ResponseWriter, _ int) {
+				if closing {
+					w.Header().Set("Connection", "close")
+				}
+				io.WriteString(w, "{}")
+			}}
+			server, connections := served(t, secure, c)
+			said := manyBatches(t, server.URL)
+			want := int32(1)
+			if closing {
+				want = 3
+			}
+			if got := c.Requests(); said != "" || len(got) != 3 || connections.Load() != want || got[0].Proto != "HTTP/1.1" {
+				t.Errorf("TLS %t, closing %t: %d requests over %d connections %q", secure, closing, len(got), connections.Load(), said)
+			}
+		}
+	}
+}
+
+// What a server answers is read to a bound, and answers of the 1xx kind do not
+// end the wait for the real one.
+func TestAnswersThatAreOdd(t *testing.T) {
+	clearEnvironment(t)
+	for name, test := range map[string]struct{ answer, says string }{
+		"an early hint":      {"HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", ""},
+		"endless headers":    {"HTTP/1.1 200 OK\r\n" + strings.Repeat("X: "+strings.Repeat("y", 1000)+"\r\n", 2000), "no answer that can be read"},
+		"no HTTP":            {"SERVER-TEXT\r\n\r\n", "no answer that can be read"},
+		"a switch":           {"HTTP/1.1 101 Switching Protocols\r\n\r\n", "no answer that can be read"},
+		"no end of the body": {"HTTP/1.1 500 X\r\n\r\n" + strings.Repeat("SERVER-TEXT", 10000), "HTTP 500"},
+	} {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			request, err := http.ReadRequest(bufio.NewReader(conn))
+			if err != nil {
+				return
+			}
+			io.Copy(io.Discard, request.Body)
+			io.WriteString(conn, test.answer)
+		}()
+		var log lines
+		finish(start(t, "land", "http://"+listener.Addr().String(), &log), "01TX", "LANDED", "", 0)
+		listener.Close()
+		<-done
+		if (test.says == "") != (len(log.got) == 0) || !strings.Contains(log.all(), test.says) || strings.Contains(log.all(), "SERVER-TEXT") {
+			t.Errorf("%s: %q", name, log.got)
+		}
+	}
+}
+
+// An https endpoint behind a proxy is reached through a tunnel, and TLS is to
+// the endpoint; an https proxy is spoken to with TLS. With a CA file, that
+// file alone is trusted, for the proxy too.
+func TestATunnelThroughAProxy(t *testing.T) {
+	clearEnvironment(t)
+	c := &collector.Collector{}
+	endpoint, _ := served(t, true, c)
+	ca := os.Getenv("OTEL_EXPORTER_OTLP_CERTIFICATE")
+	for _, secure := range []bool{false, true} {
+		var asked atomic.Value
+		proxy, _ := served(t, secure, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			asked.Store(r.Method + " " + r.Host + " " + r.Header.Get("Proxy-Authorization") + " key=" + r.Header.Get("X-Key"))
+			there, err := net.Dial("tcp", endpoint.Listener.Addr().String())
+			if err != nil {
+				w.WriteHeader(502)
+				return
+			}
+			defer there.Close()
+			here, buffered, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer here.Close()
+			io.WriteString(here, "HTTP/1.1 200 Connection established\r\n\r\n")
+			go io.Copy(there, buffered)
+			io.Copy(here, there)
+		}))
+		url := strings.Replace(proxy.URL, "://", "://user:pass@", 1)
+		// The certificate of a test server is for example.com too, which
+		// nothing here resolves.
+		out, err := helper("https://example.com:4318", "HTTPS_PROXY="+url, "OTEL_EXPORTER_OTLP_CERTIFICATE="+ca, "OTEL_EXPORTER_OTLP_HEADERS=x-key=1").CombinedOutput()
+		if err != nil || strings.Contains(string(out), "LOG ") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if got := c.Take(); len(got) != 1 || asked.Load() != "CONNECT example.com:4318 Basic dXNlcjpwYXNz key=" {
+			t.Errorf("TLS to the proxy %t: %d spans, the proxy was asked %v", secure, len(got), asked.Load())
+		}
 	}
 }

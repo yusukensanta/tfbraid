@@ -6,12 +6,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -109,13 +107,19 @@ func random(n int) string {
 func (r *Recorder) export(ctx context.Context, exitCode int) (taken, batches, rejected int, why string) {
 	resource, spans := r.build(exitCode)
 	batches = (len(spans) + batch - 1) / batch
-	client := r.client()
+	// One connection for all of them, as long as the endpoint keeps it.
+	var l *link
+	defer func() {
+		if l != nil {
+			l.close()
+		}
+	}()
 	for part := range slices.Chunk(spans, batch) {
 		body, err := json.Marshal(otlpRequest{[]otlpResourceSpans{{resource, []otlpScopeSpans{{otlpScope{"github.com/yusukensanta/tfbraid", r.version}, part}}}}})
 		if err != nil {
 			return taken, batches, rejected, "the trace could not be written"
 		}
-		n, why := r.post(ctx, client, body)
+		n, why := r.post(ctx, &l, body)
 		if why != "" {
 			return taken, batches, rejected, why
 		}
@@ -124,29 +128,11 @@ func (r *Recorder) export(ctx context.Context, exitCode int) (taken, batches, re
 	return taken, batches, rejected, ""
 }
 
-// client is an HTTP client for the one endpoint. It follows no redirect: one
-// would take the headers and the spans to a server that the job did not name.
-func (r *Recorder) client() *http.Client {
-	var transport http.RoundTripper = &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		TLSClientConfig:     r.tls,
-		ForceAttemptHTTP2:   true,
-		TLSHandshakeTimeout: Timeout,
-		// Go writes to the log, by itself, what a server sends on a
-		// connection that is idle.
-		DisableKeepAlives: true,
+// post sends one request, once, over *l, which it opens if it has to.
+func (r *Recorder) post(ctx context.Context, l **link, body []byte) (rejected int, why string) {
+	if r.sending != nil {
+		r.sending()
 	}
-	if r.transport != nil {
-		transport = r.transport
-	}
-	return &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-}
-
-// post sends one request, once.
-func (r *Recorder) post(ctx context.Context, client *http.Client, body []byte) (rejected int, why string) {
 	compressed := false
 	if r.settings.compress {
 		var b bytes.Buffer
@@ -167,20 +153,21 @@ func (r *Recorder) post(ctx context.Context, client *http.Client, body []byte) (
 	if compressed {
 		request.Header.Set("Content-Encoding", "gzip")
 	}
-	response, err := client.Do(request)
-	if err != nil {
-		var verification *tls.CertificateVerificationError
-		switch {
-		case ctx.Err() != nil:
-			return 0, ended(ctx)
-		case errors.As(err, &verification):
-			return 0, "the certificate of the endpoint is not trusted"
+	if *l == nil {
+		if *l, why = r.dial(ctx, request); why != "" {
+			return 0, why
 		}
-		return 0, "the endpoint could not be reached"
 	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return 0, fmt.Sprintf("the endpoint answered HTTP %d, and no redirect is followed", response.StatusCode)
+	status, data, again, why := (*l).exchange(ctx, request)
+	if !again {
+		(*l).close()
+		*l = nil
+	}
+	switch {
+	case why != "":
+		return 0, why
+	case status > 299:
+		return 0, fmt.Sprintf("the endpoint answered HTTP %d, and no redirect is followed", status)
 	}
 	// Only the number of the spans that were rejected is taken from the
 	// answer. One that cannot be read says nothing.
@@ -188,10 +175,6 @@ func (r *Recorder) post(ctx context.Context, client *http.Client, body []byte) (
 		PartialSuccess struct {
 			RejectedSpans json.Number `json:"rejectedSpans"` // a number, or one in quotes
 		} `json:"partialSuccess"`
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-	if err != nil && ctx.Err() != nil {
-		return 0, ended(ctx)
 	}
 	if json.Unmarshal(data, &answer) == nil {
 		if n, err := strconv.Atoi(answer.PartialSuccess.RejectedSpans.String()); err == nil && n > 0 {

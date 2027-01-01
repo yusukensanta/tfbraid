@@ -514,3 +514,22 @@ func TestAFileOfTLSThatACommandCannotUse(t *testing.T) {
 		t.Errorf("%d lines, %d requests\n%s", n, len(backend.Requests()), stderr.String())
 	}
 }
+
+// A repair of reconcile -apply is an apply, with the spans of one.
+func TestTheTraceOfARepair(t *testing.T) {
+	s := newTraceScene(t, twoResources)
+	// The base branch wants a resource that nothing has made.
+	s.sh(`git checkout -q main && echo 'resource "terraform_data" "m" {}' > m.tf && git add -A && git commit -q -m unapplied`)
+	backend := collect(t)
+	s.tfbraid(context.Background(), exitOK, "reconcile", "-apply", "-auto-approve")
+	spans := backend.Take()
+	root := stubNamed(t, spans, "tfbraid reconcile")
+	for _, name := range []string{"plan", "reserve", "apply", "commit"} {
+		if sp := stubNamed(t, spans, name); sp.ParentSpanID != root.SpanID || sp.TraceID != root.TraceID {
+			t.Errorf("%s: %+v", name, sp)
+		}
+	}
+	if a := stubNamed(t, spans, "resource").Attrs(); a["tfbraid.resource.address"] != "terraform_data.m" || a["tfbraid.resource.action"] != "create" {
+		t.Errorf("%v", a)
+	}
+}

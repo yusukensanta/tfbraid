@@ -134,7 +134,7 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 			}
 			seen[e.Address] = seen[e.Address].with(e.Type)
 			created.note(e)
-			spans.Event(e.Type, e.Address, typeOf(e.Address), e.Action)
+			spans.Event(e.Type, e.Address, e.Action)
 			log.record(context.WithoutCancel(ctx), e)
 			crash("apply:" + e.Type + ":" + e.Action)
 		})

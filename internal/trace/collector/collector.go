@@ -54,8 +54,9 @@ func byName(list []Attribute) map[string]string {
 
 // Request is one request as it arrived.
 type Request struct {
-	Path   string
-	Header http.Header
+	// URI is the path as it was written in the request.
+	Path, URI, Proto string
+	Header           http.Header
 	// Body is the JSON, decompressed.
 	Body     []byte
 	Resource map[string]string
@@ -90,7 +91,7 @@ func (c *Collector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ScopeSpans []struct{ Spans []Span }
 		}
 	}
-	got := Request{Path: r.URL.Path, Header: r.Header, Body: data}
+	got := Request{Path: r.URL.Path, URI: r.RequestURI, Proto: r.Proto, Header: r.Header, Body: data}
 	if err := json.Unmarshal(data, &doc); err == nil {
 		for _, rs := range doc.ResourceSpans {
 			got.Resource = byName(rs.Resource.Attributes)

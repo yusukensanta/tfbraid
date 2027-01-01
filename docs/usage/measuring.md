@@ -497,33 +497,41 @@ of the other.
 |---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | the `http` or `https` URL of the collector; `/v1/traces` is added to its path |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | the URL of traces, used as it is |
-| `OTEL_EXPORTER_OTLP_HEADERS` | `name=value,name=value`, a value percent-encoded |
-| `OTEL_EXPORTER_OTLP_CERTIFICATE` | a file of PEM certificates, trusted in place of the roots of the system |
+| `OTEL_EXPORTER_OTLP_HEADERS` | `name=value,name=value`, a value percent-encoded. Not `Connection`, `Content-Encoding`, `Accept-Encoding`, `Expect`, `Proxy-Authorization`, `Proxy-Connection`, `Keep-Alive`, `TE`, `Trailer`, or `Upgrade`; `Content-Type`, `User-Agent`, and `Host` are tfbraid's |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | a file of PEM certificates; it alone is then trusted, for the collector and for an `https` proxy |
 | `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `..._CLIENT_KEY` | the client certificate and its key, both or neither |
-| `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` compresses; anything else does not |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` or `none` (the default) |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | unset or `http/json`; with any other value nothing is sent |
 | `OTEL_SDK_DISABLED` | `true` switches tracing off |
 | `OTEL_TRACES_EXPORTER` | a list without `otlp`, such as `none`, switches tracing off |
-| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | the name of the service, `tfbraid` by default, and other attributes of it |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | the name of the service, `tfbraid` by default, and other attributes of it. Where one entry of the list cannot be read, none of the list is sent |
+
+The words of these values, such as `otlp`, `http/json`, and `gzip`, are matched
+without regard to case. A value of `OTEL_TRACES_EXPORTER` or of the compression
+that tfbraid does not know is one line of the log.
 
 The spans and the headers go through the proxy that `HTTP_PROXY`,
-`HTTPS_PROXY`, and `NO_PROXY` (or their lowercase forms) name; a loopback
-address is never reached through one. The roots of the system are those that
-`SSL_CERT_FILE` and `SSL_CERT_DIR` change.
+`HTTPS_PROXY`, and `NO_PROXY` (or their lowercase forms) name, which has to be
+an `http` or `https` proxy; a loopback address is never reached through one.
+Without `OTEL_EXPORTER_OTLP_CERTIFICATE` the roots of the system are trusted.
+`SSL_CERT_FILE` and `SSL_CERT_DIR` change these as for every TLS connection of
+tfbraid, and are not checked against the checkout.
 
 **Nothing is sent, and one line of the log says why,** if the endpoint is no
 `http` or `https` URL, has a user or a password in it, the list of headers
 cannot be read, or a file of TLS may not be used. The files have to be files of
 the job: not one that a repository tracks, nor one in the checkout or the
-workspace of the job, and it has to be readable. They are read before anything
-of the change runs; a command that ends before it reads its settings sends no
-trace where such a file is named.
+workspace of the job, and it has to be readable and at most 1 MiB. They are read
+before anything of the change runs. Where such a file is named, a command that
+ends before it reads its settings sends no trace and says nothing about it.
 
 **Time and failures.** The spans are sent once, after the report, within 5
-seconds in all, whatever the environment says. Nothing is tried again and no
-redirect is followed. A failure is one line of the log, which says how many of
-the requests were sent; the exit code and the report are as without tracing. A
-second interrupt ends the export at once. A command that is killed sends
+seconds in all, whatever the environment says, over HTTP/1.1 and one
+connection. Nothing is tried again and no redirect is followed. A failure is one
+line of the log, which says how many of the requests were sent; the exit code
+and the report are as without tracing. An interrupt or a signal to terminate
+that arrives during the export ends it at once; one that ended the command
+before leaves the export its 5 seconds. A command that is killed sends
 nothing.
 
 ### What is in a trace
@@ -543,21 +551,25 @@ the trace of the one that it undoes.
 
 | Span | What it covers |
 |---|---|
-| `tfbraid <command>` | the command: result, exit code, numbers of writes and findings, engine |
+| `tfbraid <command>` | the command: `tfbraid.result`, `tfbraid.exit_code`, `tfbraid.writes`, `tfbraid.findings`, `tfbraid.findings.blocking`, `tfbraid.engine.name`, `tfbraid.engine.version`, `tfbraid.resources.omitted`, `tfbraid.rollback.reverts` |
 | `plan` | the plan, which an apply and a rollback make again |
 | `reserve` | the reservation, with the time in the queue |
 | `apply` | the engine applying the plan |
-| `resource` | one resource of it: address, type, action |
+| `resource` | one resource of it: `tfbraid.resource.address`, `tfbraid.resource.type`, `tfbraid.resource.action` |
 | `commit` | writing the state to the backend |
 
-`land`, `recover`, and `reconcile` without `-apply` have the span of the command
-only.
+Every span has `tfbraid.command`, and `tfbraid.transaction.id` where the report
+of the command names a transaction. `land`, `recover`, and `reconcile` without
+`-apply` have the span of the command only.
 
 A span holds no attribute value and no ID of a resource, and no text that the
 engine printed. An address has its modules, type, and name, and a number of
 `count`; a key that is a string, such as `["alice@example.com"]`, is replaced by
-a keyed digest of it, `[hmac:…]`. The names of modules and resources are sent as
-they are. At most 10,000 resources have a span, and
+a keyed digest of it, `[hmac:…]`, the same for the same key on every resource
+of every command that has the same coordinator. The names of modules and
+resources are sent as they are. `(withheld)` stands for an address that cannot
+be read, for a type that is no plain word, and for a key where there is no
+digest key. At most 10,000 resources have a span, and
 `tfbraid.resources.omitted` counts the others.
 
 ### What a trace is not

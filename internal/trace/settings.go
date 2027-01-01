@@ -5,11 +5,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -37,6 +37,18 @@ type pair struct{ key, value string }
 
 const prefix, traces = "OTEL_EXPORTER_OTLP_", "OTEL_EXPORTER_OTLP_TRACES_"
 
+// maxFile bounds a file of TLS.
+const maxFile = 1 << 20
+
+// exporters are the names that OTEL_TRACES_EXPORTER can have.
+var exporters = []string{"otlp", "console", "logging", "zipkin", "jaeger", "none"}
+
+// notAHeader are the names that OTEL_EXPORTER_OTLP_HEADERS may not have: they
+// say how a request goes over the connection, or what a proxy is told.
+// Content-Type, User-Agent, Host, Content-Length, and Transfer-Encoding are
+// those of tfbraid whatever the list says.
+var notAHeader = []string{"Connection", "Content-Encoding", "Accept-Encoding", "Expect", "Proxy-Authorization", "Proxy-Connection", "Keep-Alive", "TE", "Trailer", "Upgrade"}
+
 // fromEnvironment reads the standard variables of OpenTelemetry. It returns
 // nil where they ask for no traces, and, with one line of the log, where they
 // ask in a way that tfbraid does not do. No value is repeated: a header and an
@@ -61,10 +73,21 @@ func fromEnvironment(getenv func(string) string, logf func(string, ...any)) *set
 	if endpoint == "" {
 		return nil
 	}
-	if list := get("OTEL_TRACES_EXPORTER"); list != "" && !slices.Contains(strings.Split(strings.ReplaceAll(list, " ", ""), ","), "otlp") {
-		return nil
+	if list := get("OTEL_TRACES_EXPORTER"); list != "" {
+		var named []string
+		for e := range strings.SplitSeq(strings.ToLower(list), ",") {
+			if e = strings.TrimSpace(e); e != "" {
+				named = append(named, e)
+			}
+		}
+		if slices.ContainsFunc(named, func(e string) bool { return !slices.Contains(exporters, e) }) {
+			logf("warning: OTEL_TRACES_EXPORTER names an exporter that tfbraid does not know; of those it knows, otlp alone sends")
+		}
+		if !slices.Contains(named, "otlp") {
+			return nil
+		}
 	}
-	if name, protocol := of("PROTOCOL"); protocol != "" && protocol != "http/json" {
+	if name, protocol := of("PROTOCOL"); protocol != "" && !strings.EqualFold(protocol, "http/json") {
 		return off("%s asks for another protocol, and tfbraid sends OTLP as JSON over HTTP only (http/json)", name)
 	}
 	u, err := url.Parse(endpoint)
@@ -76,12 +99,20 @@ func fromEnvironment(getenv func(string) string, logf func(string, ...any)) *set
 	}
 	if variable == prefix+"ENDPOINT" {
 		// The base of all signals.
-		u.Path, u.RawPath = strings.TrimSuffix(u.Path, "/")+"/v1/traces", ""
+		// An escape in it, such as %2F, stays.
+		raw := strings.TrimSuffix(u.EscapedPath(), "/") + "/v1/traces"
+		if u.Path, err = url.PathUnescape(raw); err != nil {
+			return off("%s is no http or https URL", variable)
+		}
+		u.RawPath = raw
 	}
 	s := &settings{endpoint: u, headers: http.Header{}, service: get("OTEL_SERVICE_NAME")}
 	name, list := of("HEADERS")
 	headers, ok := pairs(list)
 	for _, h := range headers {
+		if slices.ContainsFunc(notAHeader, func(name string) bool { return strings.EqualFold(name, h.key) }) {
+			return off("%s names a header that says how the request is sent, and that is not for it to say", name)
+		}
 		if !token(h.key) || strings.ContainsFunc(h.value, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
 			ok = false
 			break
@@ -93,8 +124,14 @@ func fromEnvironment(getenv func(string) string, logf func(string, ...any)) *set
 		// collector was to know the job by.
 		return off("%s is no list of headers, as name=value,name=value with a value percent-encoded", name)
 	}
-	_, compression := of("COMPRESSION")
-	s.compress = compression == "gzip"
+	variable, compression := of("COMPRESSION")
+	switch strings.ToLower(compression) {
+	case "gzip":
+		s.compress = true
+	case "", "none":
+	default:
+		logf("warning: the trace is not compressed: %s is neither gzip nor none", variable)
+	}
 	for _, f := range []struct {
 		to   *file
 		name string
@@ -104,9 +141,12 @@ func fromEnvironment(getenv func(string) string, logf func(string, ...any)) *set
 	if (s.certificate.name == "") != (s.key.name == "") {
 		return off("a client certificate and its key are given together, or neither: %s and %s", s.certificate.variable, s.key.variable)
 	}
-	// An attribute that cannot be read is left out: none of them decides where
-	// anything goes.
-	s.attributes, _ = pairs(get("OTEL_RESOURCE_ATTRIBUTES"))
+	// A value that cannot be read as a whole is none, as the specification of
+	// OpenTelemetry has it: nothing of it decides where anything goes.
+	if s.attributes, ok = pairs(get("OTEL_RESOURCE_ATTRIBUTES")); !ok {
+		s.attributes = nil
+		logf("warning: no attribute of OTEL_RESOURCE_ATTRIBUTES is sent: it is no list of name=value,name=value with a value percent-encoded")
+	}
 	return s
 }
 
@@ -160,7 +200,15 @@ func (s *settings) tlsConfig(ctx context.Context, dir string) (_ *tls.Config, pr
 		if in, err := inCheckout(ctx, name, dir); err != nil || in {
 			return nil, "the file of " + f.variable + " is in the checkout, or cannot be told to be outside of it"
 		}
-		data, err := regular.ReadPath(name)
+		var data []byte
+		in, err := regular.FollowedPath(name)
+		if err == nil {
+			defer in.Close()
+			data, err = io.ReadAll(io.LimitReader(in, maxFile+1))
+		}
+		if len(data) > maxFile {
+			return nil, "the file of " + f.variable + " is larger than 1 MiB"
+		}
 		if err != nil {
 			return nil, "the file of " + f.variable + " cannot be read"
 		}
@@ -209,7 +257,7 @@ func inCheckout(ctx context.Context, name, dir string) (bool, error) {
 			return false, err
 		}
 	}
-	if workspace := os.Getenv("GITHUB_WORKSPACE"); runtime.GOOS != "windows" && isDirectory(workspace) {
+	if workspace := os.Getenv("GITHUB_WORKSPACE"); isDirectory(workspace) {
 		tops = append(tops, workspace)
 	}
 	real, links, err := config.Way(name)

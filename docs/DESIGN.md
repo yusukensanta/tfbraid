@@ -478,7 +478,12 @@ read, is in [measuring.md](usage/measuring.md#tracing).
 - *Without the SDK of OpenTelemetry.* tfbraid writes OTLP as JSON over HTTP with
   the standard library. The SDK's exporter would link gRPC into a program that
   holds the credentials of a cloud, and would decide itself which redirects to
-  follow, which files to read, and what to log.
+  follow, which files to read, and what to log. Nor is the exchange left to the
+  Transport of `net/http`, which writes to the log what a server says unasked,
+  and over HTTP/2 sends a refused request again: tfbraid writes the request and
+  reads its answer itself, over HTTP/1.1 (`internal/trace/http.go`). It reads
+  only after it has written, at most 1 MiB for an answer, and logs nothing of
+  it. The proxy of the environment, `http` or `https`, is the one that Go finds.
 - *Switched on by the environment of the job alone*, with
   `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. There
   is no field in `.tfbraid/config.yaml`: a file of the repository must not name a
@@ -489,12 +494,14 @@ read, is in [measuring.md](usage/measuring.md#tracing).
   that the environment names are refused if a repository tracks them, or they
   are in the checkout of the command or the workspace of the job, by the rule
   that holds for the files of a coordinator (13.6) and one more for the
-  checkout. One that cannot be read switches tracing off; the roots of the
+  checkout. Each is at most 1 MiB. With a CA file, it alone is trusted, for an
+  `https` proxy too. One that cannot be read switches tracing off; the roots of the
   system do not stand in for a CA. They are read before anything of the change
   runs.
-- *One trace across processes, with nothing new stored.* The trace ID is the
-  first 16 bytes of a SHA-256 of the transaction ID, and the span ID of a parent
-  that nobody sends is the next 8. Each command (`plan`, `apply`, `land`,
+- *One trace across processes, with nothing new stored.* A SHA-256 of
+  `"tfbraid trace v1\n" + kind + "\n" + id`, where kind is `transaction` or
+  `plan`, gives the trace ID (the first 16 bytes) and the span ID of a parent
+  that nobody sends (the next 8). Each command (`plan`, `apply`, `land`,
   `rollback`, `recover`, `reconcile`) makes its spans as children of it. A
   backend shows the commands side by side under a parent that it never got, and
   some say that the root span is missing. Since both IDs can be computed from
@@ -517,14 +524,16 @@ read, is in [measuring.md](usage/measuring.md#tracing).
 - *No data in them* (13.10). No attribute value or ID of a resource, no name of
   a credential, and no text that an engine printed. A key of an instance that is
   a string is replaced by a keyed digest of it, made with the digest key of the
-  coordinator: a backend is often somebody else's, and keeps what it gets. An
-  address is at most 1 KiB, without control characters, and at most 10,000
-  resources have a span.
+  coordinator, the same for the same key: a backend is often somebody else's,
+  and keeps what it gets. `(withheld)` stands for an address that cannot be
+  read, for a type that is no plain word, and for a key without the digest key.
+  Every text of a change or of a record is at most 1 KiB and without control
+  characters, and at most 10,000 resources have a span.
 - *The export is bounded and never a result.* The spans are kept in memory and
   sent after the report, when the stores are closed: the command and its steps
-  first, then the resources, 512 to a request, within 5 seconds in all, without
-  a retry and without following a redirect. An interrupt or a signal to
-  terminate ends it. A failure is one line of the log in the words of tfbraid,
+  first, then the resources, 512 to a request over one connection, within 5
+  seconds in all, without a retry and without following a redirect. An interrupt
+  or a signal to terminate that arrives during it ends it. A failure is one line of the log in the words of tfbraid,
   with how many requests were sent; of what the endpoint answered only the
   status and the number of rejected spans are repeated. It changes no exit code
   and no report. A command that panics or is killed sends nothing.

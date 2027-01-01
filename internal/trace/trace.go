@@ -21,7 +21,6 @@ package trace
 import (
 	"context"
 	"crypto/tls"
-	"net/http"
 	"os"
 	"os/signal"
 	"slices"
@@ -59,8 +58,8 @@ type Recorder struct {
 	command, version string
 	logf             func(format string, args ...any)
 	settings         *settings
-	tls              *tls.Config       // nil until Load where files are named
-	transport        http.RoundTripper // nil but in tests
+	tls              *tls.Config // nil until Load where files are named
+	sending          func()      // nil but in tests
 
 	mu                 sync.Mutex
 	root               *Span
@@ -186,7 +185,7 @@ func (s *Span) Resources(digest func(string) string) *Resources {
 
 // Event takes an event of the engine: apply_start, apply_complete, or
 // apply_errored, of the resource at address. It is called by one goroutine.
-func (rs *Resources) Event(event, address, resourceType, action string) {
+func (rs *Resources) Event(event, address, action string) {
 	if rs.parent == nil {
 		return
 	}
@@ -196,7 +195,7 @@ func (rs *Resources) Event(event, address, resourceType, action string) {
 	key := [2]string{address, action}
 	open := rs.open[key]
 	if event == "apply_start" || len(open) == 0 {
-		open = append(open, rs.start(address, resourceType, action))
+		open = append(open, rs.start(address, action))
 		rs.open[key] = open
 		if event == "apply_start" {
 			return
@@ -210,7 +209,7 @@ func (rs *Resources) Event(event, address, resourceType, action string) {
 	s.End()
 }
 
-func (rs *Resources) start(address, resourceType, action string) *Span {
+func (rs *Resources) start(address, action string) *Span {
 	r := rs.parent.r
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -219,19 +218,29 @@ func (rs *Resources) start(address, resourceType, action string) *Span {
 		return nil
 	}
 	r.resources++
+	address, resourceType := shown(address, rs.digest)
 	return r.child(rs.parent, "resource",
-		text("tfbraid.resource.address", shown(address, rs.digest)),
-		text("tfbraid.resource.type", bounded(resourceType)),
+		text("tfbraid.resource.address", address),
+		text("tfbraid.resource.type", resourceType),
 		text("tfbraid.resource.action", action))
 }
 
 // shown is an address as a span has it: the modules, the type, and the name,
 // and for each key that is a string what stands for it. A key that is a
-// number, as of count, is kept.
-func shown(address string, digest func(string) string) string {
+// number, as of count, is kept. The type is the word before the name, and is
+// withheld if it is no plain one.
+func shown(address string, digest func(string) string) (_, resourceType string) {
 	tokens, err := footprint.SplitAddress(address)
 	if err != nil {
-		return "(withheld)"
+		return withheld, withheld
+	}
+	resourceType = withheld
+	named := tokens
+	if n := len(named); n > 0 && strings.HasPrefix(named[n-1], "[") {
+		named = named[:n-1]
+	}
+	if n := len(named); n > 1 && plain(named[n-2]) {
+		resourceType = bounded(named[n-2])
 	}
 	var b strings.Builder
 	for i, t := range tokens {
@@ -251,7 +260,15 @@ func shown(address string, digest func(string) string) string {
 			break
 		}
 	}
-	return bounded(b.String())
+	return bounded(b.String()), resourceType
+}
+
+const withheld = "(withheld)"
+
+func plain(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
+	})
 }
 
 // bounded writes a text of a change as the log does, without a control
@@ -341,13 +358,14 @@ func (r *Recorder) build(exitCode int) (otlpResource, []otlpSpan) {
 	attributes := map[string]string{"service.name": "tfbraid", "service.version": r.version}
 	order := []string{"service.name", "service.version"}
 	for _, a := range r.settings.attributes {
-		if _, ok := attributes[a.key]; !ok {
-			order = append(order, a.key)
+		key := bounded(a.key)
+		if _, ok := attributes[key]; !ok {
+			order = append(order, key)
 		}
-		attributes[a.key] = a.value
+		attributes[key] = bounded(a.value)
 	}
 	if r.settings.service != "" {
-		attributes["service.name"] = r.settings.service
+		attributes["service.name"] = bounded(r.settings.service)
 	}
 	for _, key := range order {
 		resource.Attributes = append(resource.Attributes, text(key, attributes[key]))
@@ -357,7 +375,7 @@ func (r *Recorder) build(exitCode int) (otlpResource, []otlpSpan) {
 	traceID, parent := random(16), ""
 	var links []otlpLink
 	if t := rep.Transaction; t != nil {
-		common = append(common, text("tfbraid.transaction.id", t.ID))
+		common = append(common, text("tfbraid.transaction.id", bounded(t.ID)))
 		var from *otlpLink
 		switch {
 		case t.Status != "PLANNED" && t.ID != "":
@@ -395,7 +413,7 @@ func (r *Recorder) build(exitCode int) (otlpResource, []otlpSpan) {
 		rootAttrs = append(rootAttrs, number("tfbraid.resources.omitted", r.omitted))
 	}
 	if back := rep.Rollback; back != nil && back.Reverts != "" {
-		rootAttrs = append(rootAttrs, text("tfbraid.rollback.reverts", back.Reverts))
+		rootAttrs = append(rootAttrs, text("tfbraid.rollback.reverts", bounded(back.Reverts)))
 		links = append(links, parentOf(ofTransaction, back.Reverts))
 	}
 	// Exit code 1 is an error, whatever the report says: it could not be
