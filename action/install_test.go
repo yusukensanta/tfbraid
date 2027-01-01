@@ -412,8 +412,12 @@ func TestInstallNoRelease(t *testing.T) {
 			if !strings.Contains(out, "building from source") || len(obeyed(out)) != 0 {
 				t.Errorf("want one plain line, got\n%s", out)
 			}
-			if calls := r.calls(); strings.Contains(calls, "curl") || strings.Contains(calls, "gh ") {
-				t.Errorf("calls\n%s", calls)
+			// By the start of a line: a name that mktemp made can have "gh " or
+			// "curl" in it, and the calls of git name such a directory.
+			for _, line := range strings.Split(r.calls(), "\n") {
+				if strings.HasPrefix(line, "curl") || strings.HasPrefix(line, "gh ") {
+					t.Errorf("calls\n%s", r.calls())
+				}
 			}
 			if got := r.trace(); got != "" {
 				t.Errorf("the binary ran: %q", got)
