@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
 
@@ -42,11 +43,17 @@ func withProxyOptions(t *testing.T, options proxy.Options) {
 
 type deadListener struct{ net.Listener }
 
-func (deadListener) Accept() (net.Conn, error) { return nil, errors.New("the listener broke") }
+// Accept closes the listener, so that whatever connects is refused and does not
+// wait on one that nobody accepts from.
+func (d deadListener) Accept() (net.Conn, error) {
+	d.Close()
+	return nil, errors.New("the listener broke")
+}
 
 // A proxy that cannot start, or that stops while the plan is made, refuses the
 // plan: it is not made without observation.
 func TestPlanWithAProxyThatFails(t *testing.T) {
+	ctx := boundedTest(t)
 	f := newFixture(t, ".", "", data("a", `input = "1"`))
 	f.branch("change", data("a", `input = "2"`))
 	for want, listen := range map[string]func() (net.Listener, error){
@@ -74,6 +81,7 @@ func TestEngineKeepsTheEnvironmentOfTheJob(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the engine is wrapped in a shell script")
 	}
+	ctx := boundedTest(t)
 	f := newFixture(t, ".", "", data("a", `input = "1"`))
 	f.branch("change", data("a", `input = "2"`))
 	dir := t.TempDir()
@@ -131,7 +139,7 @@ exec '` + f.bin + `' "$@"
 	// What the engine, a program of Go, makes of it for the places where a job
 	// gets its credentials: none of them goes through a proxy. Asked in a
 	// process of its own, which reads the environment anew.
-	child := exec.Command(os.Args[0], "-test.run=^TestDirectPlaces$")
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDirectPlaces$", "-test.timeout=1m")
 	child.Env = append(os.Environ(), "TFBRAID_TEST_DIRECT=1")
 	for name, value := range observed {
 		child.Env = append(child.Env, name+"="+value)
@@ -206,6 +214,7 @@ func TestProxyPasswordStaysWithItsPlan(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the engine is wrapped in a shell script")
 	}
+	ctx := boundedTest(t)
 	f := newFixture(t, ".", "", data("a", `input = "1"`))
 	f.branch("change", data("a", `input = "2"`))
 	record := filepath.Join(t.TempDir(), "record")
@@ -316,9 +325,10 @@ func observing(t *testing.T, transport http.RoundTripper) (*observation, *http.C
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(o.proxy.Certificate())
 	roots.AddCert(server.Certificate())
+	boundedTest(t)
 	through := &http.Transport{Proxy: http.ProxyURL(at), TLSClientConfig: &tls.Config{RootCAs: roots}}
 	t.Cleanup(through.CloseIdleConnections)
-	return o, &http.Client{Transport: through}, log, opt.logf
+	return o, &http.Client{Transport: through, Timeout: time.Minute}, log, opt.logf
 }
 
 type answering func(*http.Request) (*http.Response, error)

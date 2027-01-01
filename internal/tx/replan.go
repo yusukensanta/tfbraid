@@ -14,6 +14,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
@@ -262,11 +263,18 @@ func (pl planner) plan(ctx context.Context, dir *engine.Dir, file string, opt en
 	}
 	// Only the plan goes through the proxy: show needs none of it, and what an
 	// engine is given is given to what it starts.
-	show := dir
-	if dir == pl.observed {
-		show = pl.head
+	if dir != pl.observed {
+		return planAndShow(ctx, dir, file, opt)
 	}
-	return planThenShow(ctx, dir, show, file, opt)
+	// The plan behind the proxy ends: after this, no certificate of the run is
+	// good, and no call of it could succeed.
+	bounded, cancel := context.WithTimeout(ctx, observedPlanBound)
+	defer cancel()
+	plan, err := planThenShow(bounded, dir, pl.head, file, opt)
+	if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+		err = errtext.Errorf("proxy: observe: the plan did not end within %s, and was stopped: %w", observedPlanBound, err)
+	}
+	return plan, err
 }
 
 // union returns the strings of both lists, sorted and once each.

@@ -3196,6 +3196,11 @@ objects read by data sources and refresh.
   reads it; entries that are addresses cover no name.
 - **A proxy that fails.** If it cannot start, or stops while the plan is made,
   the command ends with an error: the base branch asked for observation.
+- **Bounds.** A tunnel opens, the answer of a proxy of the job included, within
+  30 seconds; a server begins its answer within 5 minutes; a client sends the
+  body of a decoded call within 30 seconds; and the observed plan as a whole
+  ends within 12 hours, as long as its certificates are good, or is stopped and
+  refused.
 - **Which hosts.** Those whose calls are decoded: S3, IAM, EC2, and STS of AWS,
   each by the whole form of its names, S3 first, since the name of a bucket can
   be anything. Every other connection is passed on as a tunnel that the proxy

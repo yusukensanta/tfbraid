@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type stand func(*http.Request) (*http.Response, error)
@@ -33,7 +34,7 @@ func client(t *testing.T, proxyURL string, roots []byte) *http.Client {
 	pool.AppendCertsFromPEM(roots)
 	transport := &http.Transport{Proxy: http.ProxyURL(at), TLSClientConfig: &tls.Config{RootCAs: pool}}
 	t.Cleanup(transport.CloseIdleConnections)
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: transport, Timeout: time.Minute}
 }
 
 func start(t *testing.T, opt Options) *Proxy {

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Whether a plan is observed is what the base branch says: a change cannot
@@ -48,7 +49,11 @@ git checkout -q off`)
 		var stdout bytes.Buffer
 		var stderr lockedBuffer
 		args := []string{"plan", "-dir", dir, "-engine", bin, "-base", c.base, "-head", c.head, "-json"}
-		if code := run(context.Background(), args, &stdout, &stderr); code != exitOK {
+		// An engine that does not end is interrupted, and the test fails.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		code := run(ctx, args, &stdout, &stderr)
+		cancel()
+		if code != exitOK {
 			t.Fatalf("%v: exit code %d\n%s%s", args, code, stdout.String(), stderr.String())
 		}
 		if got := strings.Contains(stderr.String(), "proxy: observe:"); got != c.observed {

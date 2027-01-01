@@ -29,6 +29,10 @@ import (
 // for them here.
 var proxyOptions = func() proxy.Options { return proxy.Options{} }
 
+// observedPlanBound is how long the plan that goes through the proxy may take.
+// A test shortens it.
+var observedPlanBound = proxy.Lifetime
+
 // caFile is the file in the private workspace of a run with the certificates
 // that the engine of the plan trusts.
 const caFile = "proxy-ca.pem"

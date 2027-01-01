@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/proxy"
@@ -26,12 +27,13 @@ func TestApplyWithoutAnApprovalIsObserved(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the engine is wrapped in a shell script")
 	}
+	ctx := boundedTest(t)
 	f := newFixture(t, ".", "", data("a", `input = "1"`))
 	f.branch("change", data("a", `input = "2"`))
 	wrapper := filepath.Join(t.TempDir(), "engine")
 	script := `#!/bin/sh
 case "$*" in
-"plan "*-refresh=true*) TFBRAID_TEST_PROVIDER=1 '` + os.Args[0] + `' -test.run='^TestReadAsAProvider$' >&2 || exit 1 ;;
+"plan "*-refresh=true*) TFBRAID_TEST_PROVIDER=1 '` + os.Args[0] + `' -test.run='^TestReadAsAProvider$' -test.timeout=1m >&2 || exit 1 ;;
 esac
 exec '` + f.bin + `' "$@"
 `
@@ -96,6 +98,6 @@ func TestReadAsAProvider(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(bundle)
-	c := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(at), TLSClientConfig: &tls.Config{RootCAs: roots}}}
+	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(at), TLSClientConfig: &tls.Config{RootCAs: roots}}}
 	get(t, c, "https://iam.amazonaws.com/?Action=GetRole&RoleName=app")
 }

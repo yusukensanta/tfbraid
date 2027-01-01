@@ -53,15 +53,23 @@ const (
 	maxID = 2048
 	// maxLeaves bounds the certificates that are kept for hosts.
 	maxLeaves = 256
-	// lifetime is how long the certificates of a run are good. It is twice the
-	// longest job on a runner that GitHub hosts; a plan that runs longer fails
-	// with a certificate error.
-	lifetime = 12 * time.Hour
+	// Lifetime is how long the certificates of a run are good, and so how long
+	// an observed plan may take. It is twice the longest job on a runner that
+	// GitHub hosts.
+	Lifetime = 12 * time.Hour
 )
 
 // formDeadline is how long a client has to send the body of a call that is
 // decoded. A test shortens it.
 var formDeadline = 30 * time.Second
+
+// How long the proxy waits for a tunnel to open, the answer of a proxy of the
+// job to CONNECT included, and for a server to begin its answer to a call that
+// was sent on. A test shortens them.
+var (
+	tunnelDeadline = 30 * time.Second
+	answerDeadline = 5 * time.Minute
+)
 
 // Options says how the proxy reaches the servers. The zero value goes by the
 // environment of this process.
@@ -151,6 +159,7 @@ func Start(opt Options) (*Proxy, error) {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.DisableCompression = true // the answer goes on as it came
 		t.ForceAttemptHTTP2 = false
+		t.ResponseHeaderTimeout = answerDeadline
 		p.opt.Transport = t
 	}
 	var roots *x509.CertPool // nil: those of the system
@@ -297,7 +306,7 @@ func (p *Proxy) makeCA() error {
 	}
 	template := &x509.Certificate{
 		SerialNumber: serial(), Subject: pkix.Name{CommonName: "tfbraid proxy, one run"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(lifetime),
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(Lifetime),
 		// Good for the names of AWS alone, whoever holds it.
 		PermittedDNSDomainsCritical: true, PermittedDNSDomains: []string{".amazonaws.com", ".amazonaws.com.cn", ".api.aws"},
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
@@ -372,7 +381,10 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		if server, err = p.opt.Dial(r.Context(), r.Host); err != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), tunnelDeadline)
+		server, err = p.opt.Dial(ctx, r.Host)
+		cancel()
+		if err != nil {
 			p.mu.Lock()
 			p.seen.Failures.Tunnel++
 			p.mu.Unlock()

@@ -202,6 +202,7 @@ func inEmulator(t *testing.T, path string) {
 // with a reservation that writes the object, though the two share no address
 // (DESIGN.md 13.5, layer 2). With the AWS provider against moto.
 func TestObserveDataSourceRead(t *testing.T) {
+	ctx := boundedTest(t)
 	engineBinary(t)
 	emulatedAWS(t)
 	name := "tfbraid-observe-" + strings.ToLower(newID(time.Now()))
@@ -390,6 +391,7 @@ resource "aws_iam_user" "hidden" {
 
 // Without "proxy: observe" no proxy is started.
 func TestNoProxyWithoutObserve(t *testing.T) {
+	ctx := boundedTest(t)
 	f := newFixture(t, ".", "", data("a", `input = "1"`))
 	f.branch("change", data("a", `input = "2"`))
 	old := proxyOptions

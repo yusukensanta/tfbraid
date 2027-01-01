@@ -105,7 +105,9 @@ func TestBundleReplacesTheSystemRoots(t *testing.T) {
 	if err := os.WriteFile(bundle, start(t, Options{}).Certificate(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(os.Args[0], "-test.run=^TestBundleReplacesTheSystemRoots$", "-test.v")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBundleReplacesTheSystemRoots$", "-test.v", "-test.timeout=1m")
 	child.Env = append(os.Environ(), "SSL_CERT_FILE="+system, "SSL_CERT_DIR="+dir+"/none",
 		"PROXY_TEST_SERVER="+server.Listener.Addr().String(), "PROXY_TEST_BUNDLE="+bundle)
 	if out, err := child.CombinedOutput(); err != nil {
@@ -464,4 +466,59 @@ func TestPanicAndBrokenAnswerAreCounted(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
+}
+
+// A tunnel that does not open, and a server that does not begin its answer, are
+// not waited for for ever.
+func TestWaitsOfTheProxyAreBounded(t *testing.T) {
+	oldTunnel, oldAnswer := tunnelDeadline, answerDeadline
+	tunnelDeadline, answerDeadline = 200*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { tunnelDeadline, answerDeadline = oldTunnel, oldAnswer })
+	p := start(t, Options{Resolve: outside, Dial: func(ctx context.Context, _ string) (net.Conn, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Second):
+			return nil, errors.New("the dial had no end")
+		}
+	}})
+	start := time.Now()
+	if status := connect(t, p, "example.com:443"); status != http.StatusBadGateway || time.Since(start) > 5*time.Second {
+		t.Errorf("a tunnel: status %d after %s", status, time.Since(start))
+	}
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	q := proxyTo(t, server)
+	c := client(t, q.URL(), q.Certificate())
+	c.Timeout = 10 * time.Second
+	answer, err := c.Get("https://iam.amazonaws.com/")
+	if err != nil {
+		t.Fatalf("a server that does not answer: %v", err)
+	}
+	answer.Body.Close()
+	if answer.StatusCode != http.StatusBadGateway || q.Seen().Failures.Timeout != 1 {
+		t.Errorf("status %d, %+v", answer.StatusCode, q.Seen().Failures)
+	}
+}
+
+// proxyTo is a proxy whose own transport, bounds and all, leads to a server.
+func proxyTo(t *testing.T, server *httptest.Server) *Proxy {
+	t.Helper()
+	own := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	p := start(t, Options{Bundle: own})
+	transport := p.opt.Transport.(*http.Transport)
+	transport.Proxy = nil
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	return p
 }
