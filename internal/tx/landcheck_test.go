@@ -9,10 +9,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"os/exec"
+	"runtime"
 )
 
 // The tests of this file are about what a landing asks first (issue 90): that
@@ -1348,6 +1351,179 @@ func TestLandWithCheckedMovesARecordOnlyToWhatItChecked(t *testing.T) {
 	}
 }
 
+// branchGone deletes the branch of the pull request, and the commits that no
+// ref has then.
+const branchGone = "git branch -q -D pr; git reflog expire --expire=now --all; git gc -q --prune=now"
+
+// After a squash or a rebase whose branch was deleted, the clone of a landing
+// lacks the commits of the change that a rollback undid, and rule 2 of
+// Checked could not tell (issue 261). The commits are fetched from origin by
+// their ID, which GitHub answers while refs/pull/N/head has them. The landing
+// is then refused like any other of a change that was merged since. Where
+// origin does not give them, the note stays, and says so.
+func TestLandWithCheckedFetchesTheChangeThatARollbackUndid(t *testing.T) {
+	rollback := func(s *landScene) registry.Tx {
+		return registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: s.base, HeadSHA: s.base}
+	}
+	// scene is origin after the merge, with the branch deleted and the head
+	// kept under the ref of the pull request, and a clone of its branches.
+	scene := func(t *testing.T, merge, clone string) (s *landScene, c coord.Coordinator, dir string) {
+		s, c = newLandScene(t), logOf(t)
+		applied(t, c, s.tx("A"))
+		applied(t, c, rollback(s))
+		s.script(merge + "\ngit update-ref refs/pull/7/head pr\n" + branchGone + "\necho later > later; git add -A; git commit -q -m later")
+		dir = filepath.Join(t.TempDir(), "clone")
+		gitScript(t, s.repo, "git clone -q "+clone+" file://"+s.repo+" "+dir)
+		if out := gitScript(t, dir, "git cat-file -e "+s.head+"^{commit} 2>/dev/null || echo missing"); out != "missing" {
+			t.Fatalf("the clone has the head of the change: %s", out)
+		}
+		return s, c, dir
+	}
+	refs := func(dir string) string {
+		return gitScript(t, dir, "git for-each-ref; git rev-parse HEAD; ls .git/FETCH_HEAD 2>/dev/null || true")
+	}
+	for _, how := range []string{"squash", "rebase"} {
+		t.Run(how, func(t *testing.T) {
+			s, c, dir := scene(t, mergeScripts[how], "")
+			// Origin has moved on and has tags, and the clone is set up to
+			// fetch and to remove all that it can.
+			s.script("git tag v1; echo more > more; git add -A; git commit -q -m more; git tag -a -m v2 v2; git branch new")
+			gitScript(t, dir, `git tag mine; git update-ref refs/remotes/origin/gone HEAD
+git config fetch.prune true; git config fetch.pruneTags true; git config fetch.recurseSubmodules yes
+git config remote.origin.tagOpt --tags; git config --add remote.origin.fetch '+refs/pull/*:refs/remotes/pull/*'`)
+			before := refs(dir)
+			var log strings.Builder
+			opt := LandOptions{Dir: dir, TxID: "RB", SkipOutputs: true, Checked: true, Base: "origin/main", Log: &log}
+			f := refusedLanding(t, c, opt, "NOT_MERGED")
+			for _, text := range []string{"rollback of transaction A", "has all of that change: it was merged since", "Nothing was landed", "keeps its reservation"} {
+				if !strings.Contains(f.Message, text) {
+					t.Errorf("the message lacks %q: %s", text, f.Message)
+				}
+			}
+			if !strings.Contains(log.String(), "does not have commit "+s.head) || !strings.Contains(log.String(), "fetching it from origin by its ID") {
+				t.Errorf("the log does not say what was fetched: %s", log.String())
+			}
+			// The fetch added objects, and nothing else: no ref, no tag, no
+			// FETCH_HEAD.
+			if after := refs(dir); after != before {
+				t.Errorf("the refs of the clone changed:\n%s\nbefore:\n%s", after, before)
+			}
+			// The same landing again fetches nothing: the commits are there.
+			log.Reset()
+			refusedLanding(t, c, opt, "NOT_MERGED")
+			if strings.Contains(log.String(), "fetching") {
+				t.Errorf("fetched again: %s", log.String())
+			}
+			// Without Checked nothing is fetched, and it lands as before.
+			s, c, dir = scene(t, mergeScripts[how], "")
+			log.Reset()
+			rep, err := Land(ctx, LandOptions{Dir: dir, TxID: "RB", SkipOutputs: true, Base: "origin/main", Coordinator: c, Log: &log})
+			if err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 || strings.Contains(log.String(), "fetching") {
+				t.Errorf("without -checked: %+v, %v; log %s", rep, err, log.String())
+			}
+			if out := gitScript(t, dir, "git cat-file -e "+s.head+"^{commit} 2>/dev/null || echo missing"); out != "missing" {
+				t.Errorf("without -checked the head was fetched: %s", out)
+			}
+		})
+	}
+
+	// A change that was not merged, and whose commits the clone lacks: they
+	// are fetched, the base branch has nothing of the change, and the
+	// rollback lands with nothing to say.
+	t.Run("not merged", func(t *testing.T) {
+		_, c, dir := scene(t, "true", "")
+		rep, err := Land(ctx, LandOptions{Dir: dir, TxID: "RB", SkipOutputs: true, Checked: true, Base: "origin/main", Coordinator: c})
+		if err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || len(rep.Findings) != 0 {
+			t.Errorf("%+v, %v", rep, err)
+		}
+	})
+
+	// Where the commits cannot be fetched, the landing is not refused, and
+	// the note says what was tried or why nothing was.
+	note := func(t *testing.T, c coord.Coordinator, dir string, said ...string) string {
+		t.Helper()
+		var log strings.Builder
+		f := landedNote(t, c, LandOptions{Dir: dir, TxID: "RB", SkipOutputs: true, Checked: true, Base: "HEAD", Log: &log}, "NOT_MERGED")
+		for _, text := range append(said, "could not be checked: this clone does not have the commits of that change", "The landing is not refused for this") {
+			if !strings.Contains(f.Message, text) {
+				t.Errorf("the message lacks %q: %s", text, f.Message)
+			}
+		}
+		if strings.Contains(f.Message, "merged since") || len(f.NextActions) != 0 {
+			t.Errorf("%s, next actions %+v", f.Message, f.NextActions)
+		}
+		return log.String()
+	}
+	t.Run("origin has the commits no more", func(t *testing.T) {
+		s, c, dir := scene(t, mergeScripts["squash"], "")
+		s.script("git update-ref -d refs/pull/7/head; git reflog expire --expire=now --all; git gc -q --prune=now")
+		log := note(t, c, dir, "origin did not give commit "+s.head+" by its ID", `"git fetch origin `+s.head+`"`, "What git said is in the log of this run")
+		if !strings.Contains(log, "origin did not give commit "+s.head+": git fetch: ") {
+			t.Errorf("the log lacks what git said: %s", log)
+		}
+	})
+	t.Run("no origin", func(t *testing.T) {
+		_, c, dir := scene(t, mergeScripts["squash"], "")
+		gitScript(t, dir, "git remote remove origin")
+		if log := note(t, c, dir, "it has no remote that is called origin"); strings.Contains(log, "fetching") {
+			t.Errorf("fetched: %s", log)
+		}
+	})
+	t.Run("a shallow clone", func(t *testing.T) {
+		// Deep enough for the base commit of the rollback, and cut there.
+		s, c, dir := scene(t, mergeScripts["squash"], "--depth 3")
+		if log := note(t, c, dir, "they are not fetched into a shallow clone", "git fetch --unshallow origin"); strings.Contains(log, "fetching") {
+			t.Errorf("fetched: %s", log)
+		}
+		if out := gitScript(t, dir, "git cat-file -e "+s.head+"^{commit} 2>/dev/null || echo missing"); out != "missing" {
+			t.Errorf("the head was fetched into a shallow clone: %s", out)
+		}
+	})
+	// The time is for the fetches of both commits together, and not for each.
+	t.Run("one time for both commits", func(t *testing.T) {
+		s, c := newLandScene(t), logOf(t)
+		// The base of the change, too, is a commit that no branch has.
+		s.script("git checkout -q -b gone main; git commit -q --allow-empty -m gone; git checkout -q main")
+		undone := s.tx("A")
+		undone.BaseSHA = s.git("rev-parse gone")
+		applied(t, c, undone)
+		applied(t, c, rollback(s))
+		s.script("git update-ref refs/pull/7/head pr; git update-ref refs/pull/8/head gone; git branch -q -D gone\n" + branchGone)
+		dir := filepath.Join(t.TempDir(), "clone")
+		gitScript(t, s.repo, "git clone -q file://"+s.repo+" "+dir)
+		// Each fetch alone ends in the time, and the two do not.
+		defer func(d time.Duration) { undoneFetchTime = d }(undoneFetchTime)
+		undoneFetchTime = 5 * time.Second
+		gitScript(t, dir, `git config remote.origin.uploadpack 'sleep 3; git-upload-pack'`)
+		note(t, c, dir, "the fetch of commit "+s.head+" from origin by its ID did not end within the two minutes")
+	})
+	t.Run("a fetch that does not end", func(t *testing.T) {
+		defer func(d, h time.Duration) { undoneFetchTime, heldOutput = d, h }(undoneFetchTime, heldOutput)
+		undoneFetchTime, heldOutput = 500*time.Millisecond, 100*time.Millisecond
+		s, c, dir := scene(t, mergeScripts["squash"], "")
+		// The program that serves the fetch waits, and leaves a file with its
+		// process ID, which says afterwards that it was ended.
+		pid := filepath.Join(t.TempDir(), "pid")
+		gitScript(t, dir, `git config remote.origin.uploadpack 'echo $$ > `+pid+`; exec sleep 600 #'; git config remote.origin.url `+s.repo)
+		start := time.Now()
+		note(t, c, dir, "the fetch of commit "+s.head+" from origin by its ID did not end within the two minutes")
+		if took := time.Since(start); took > 20*time.Second {
+			t.Errorf("the landing took %s", took)
+		}
+		id, err := os.ReadFile(pid)
+		if err != nil {
+			t.Fatalf("the program of the fetch was not started: %v", err)
+		}
+		for range 50 {
+			if gitScript(t, dir, "kill -0 "+strings.TrimSpace(string(id))+" 2>/dev/null && echo runs || echo ended") == "ended" {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Errorf("process %s, which the fetch started, still runs", strings.TrimSpace(string(id)))
+	})
+}
+
 // A rollback that applied the base branch as it was undid a change that was
 // not merged. With Checked it does not land on a commit that has that change:
 // the pull request was merged since, and the base branch says what the
@@ -1408,8 +1584,9 @@ func TestLandWithCheckedRefusesARollbackWhoseChangeWasMergedSince(t *testing.T) 
 		known, single bool
 		after, said   string
 	}{
-		"not merged":                  {true, false, "", ""},
-		"merged, a clone without":     {true, true, mergeScripts["squash"], "this clone does not have the commits of that change"},
+		"not merged": {true, false, "", ""},
+		// The branch is deleted, and origin has its commits no more.
+		"merged, a clone without":     {true, true, mergeScripts["squash"] + "\n" + branchGone, "this clone does not have the commits of that change, as after the branch of its pull request was deleted, and origin did not give commit"},
 		"merged, no such transaction": {false, false, mergeScripts["squash"], "the coordinator does not have transaction A"},
 		// Another commit made one of the two edits of the change: that is no
 		// merge of it, and nothing of "was merged since" would be true.
@@ -1628,4 +1805,230 @@ func TestMergeOfSaysWhereTheCommitOfARollbackIs(t *testing.T) {
 			t.Errorf("%s: %d, %s, %v", name, answer, why, err)
 		}
 	}
+}
+
+// undoneScene is a rollback of a change that was squashed since, with the
+// branch of its pull request deleted: origin, with what the coordinator has
+// of the two, and a clone of its branches that lacks the head of the change.
+// a alters the transaction of the change before it is recorded.
+func undoneScene(t *testing.T, clone string, a func(*landScene, *registry.Tx)) (s *landScene, c coord.Coordinator, dir string) {
+	t.Helper()
+	s, c = newLandScene(t), logOf(t)
+	undone := s.tx("A")
+	if a != nil {
+		a(s, &undone)
+	}
+	applied(t, c, undone)
+	applied(t, c, registry.Tx{ID: "RB", Kind: "rollback", Reverts: "A", BaseSHA: s.base, HeadSHA: s.base})
+	s.script(mergeScripts["squash"] + "\ngit update-ref refs/pull/7/head pr\n" + branchGone)
+	dir = filepath.Join(t.TempDir(), "clone")
+	gitScript(t, s.repo, "git clone -q "+clone+" file://"+s.repo+" "+dir)
+	return s, c, dir
+}
+
+// hasObject says whether the clone has the object, and git fetches none for it.
+func hasObject(t *testing.T, dir, id string) bool {
+	t.Helper()
+	return gitScript(t, dir, "GIT_NO_LAZY_FETCH=1 git cat-file -e "+id+" 2>/dev/null && echo yes || echo no") == "yes"
+}
+
+// What a landing with Checked fetches, how, and what it says where it gets
+// nothing.
+func TestLandWithCheckedFetchOfAnUndoneChange(t *testing.T) {
+	opt := func(dir string, log *strings.Builder) LandOptions {
+		return LandOptions{Dir: dir, TxID: "RB", SkipOutputs: true, Checked: true, Base: "origin/main", Log: log}
+	}
+	note := func(t *testing.T, c coord.Coordinator, dir string, said ...string) (message, logged string) {
+		t.Helper()
+		var log strings.Builder
+		f := landedNote(t, c, opt(dir, &log), "NOT_MERGED")
+		for _, text := range said {
+			if !strings.Contains(f.Message, text) {
+				t.Errorf("the message lacks %q: %s", text, f.Message)
+			}
+		}
+		return f.Message, log.String()
+	}
+
+	// In a repository of SHA-1, 64 hex digits are the name of a ref to git.
+	// The coordinator can name it: nothing of that ref is fetched.
+	t.Run("an ID of another length", func(t *testing.T) {
+		name := strings.Repeat("ab", 32)
+		s, c, dir := undoneScene(t, "", func(_ *landScene, undone *registry.Tx) { undone.HeadSHA = name })
+		s.script("git checkout -q --orphan foreign; echo foreign > foreign; git add -A; git commit -q -m foreign; git branch " + name + "; git checkout -q -f main")
+		foreign := s.git("rev-parse foreign")
+		_, log := note(t, c, dir, "names a commit by an ID of another length", "neither looked for nor fetched")
+		if strings.Contains(log, "fetching") || hasObject(t, dir, foreign) {
+			t.Errorf("fetched: %s", log)
+		}
+	})
+
+	// The command, and what is in its environment, as git gets them. The
+	// options -c are for versions of git that the test may not have.
+	t.Run("the command", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the program is a script of sh")
+		}
+		s, c, dir := undoneScene(t, "", nil)
+		real, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		calls := filepath.Join(bin, "calls")
+		script := "#!/bin/sh\necho \"prompt=${GIT_TERMINAL_PROMPT-unset} lazy=${GIT_NO_LAZY_FETCH-unset} $*\" >> '" + calls + "'\nexec '" + real + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_TERMINAL_PROMPT", "1")
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		var log strings.Builder
+		refusedLanding(t, c, opt(dir, &log), "NOT_MERGED")
+		out, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fetches, asked int
+		for line := range strings.SplitSeq(string(out), "\n") {
+			switch {
+			case strings.Contains(line, " fetch "):
+				fetches++
+				want := " -C " + dir + " -c remote.origin.followRemoteHEAD=never -c gc.auto=0 -c maintenance.auto=false " +
+					"fetch --quiet --no-tags --no-recurse-submodules --refmap= --no-write-fetch-head origin " + s.head
+				if !strings.HasPrefix(line, "prompt=0 ") || !strings.HasSuffix(line, want) {
+					t.Errorf("the fetch is %q, want prompt=0 and %q", line, want)
+				}
+			case strings.HasSuffix(line, "cat-file -e "+s.head+"^{commit}"):
+				asked++
+				if !strings.Contains(line, " lazy=1 ") {
+					t.Errorf("git may fetch by itself for %q", line)
+				}
+			}
+		}
+		if fetches != 1 || asked < 2 {
+			t.Errorf("%d fetches, asked %d times:\n%s", fetches, asked, out)
+		}
+	})
+
+	// What a fetch leaves running, as a kept connection of ssh, holds the
+	// pipe of its errors: the landing does not wait for it.
+	t.Run("a process that the fetch leaves behind", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the programs are of sh")
+		}
+		defer func(h time.Duration) { heldOutput = h }(heldOutput)
+		heldOutput = 100 * time.Millisecond
+		s, c, dir := undoneScene(t, "", nil)
+		pid := filepath.Join(t.TempDir(), "pid")
+		gitScript(t, dir, `git config remote.origin.uploadpack 'sleep 60 </dev/null >/dev/null & echo $! > `+pid+`; git-upload-pack'; git config remote.origin.url `+s.repo)
+		t.Cleanup(func() { gitScript(t, dir, "kill $(cat "+pid+") 2>/dev/null || true") })
+		start := time.Now()
+		var log strings.Builder
+		refusedLanding(t, c, opt(dir, &log), "NOT_MERGED")
+		if took := time.Since(start); took > 30*time.Second {
+			t.Errorf("the landing took %s", took)
+		}
+	})
+
+	for name, gone := range map[string]string{"only the head can be had": "base", "only the base can be had": "head"} {
+		t.Run(name, func(t *testing.T) {
+			var base string
+			s, c, dir := undoneScene(t, "--single-branch", func(s *landScene, undone *registry.Tx) {
+				s.script("git checkout -q -b other main; git commit -q --allow-empty -m other; git checkout -q main")
+				base = s.git("rev-parse other")
+				undone.BaseSHA = base
+			})
+			s.script("git update-ref refs/pull/8/head other; git branch -q -D other")
+			lost, kept, ref := base, s.head, "refs/pull/8/head"
+			if gone == "head" {
+				lost, kept, ref = s.head, base, "refs/pull/7/head"
+			}
+			s.script("git update-ref -d " + ref + "; git reflog expire --expire=now --all; git gc -q --prune=now")
+			if hasObject(t, dir, lost) || hasObject(t, dir, kept) {
+				t.Fatal("the clone has a commit of the change before the landing")
+			}
+			note(t, c, dir, "origin did not give commit "+lost+" by its ID", "as for a failure of the network or of DNS")
+			if hasObject(t, dir, lost) {
+				t.Errorf("the clone has the commit that origin lost")
+			}
+			if gone == "head" && !hasObject(t, dir, kept) {
+				t.Errorf("the base was not fetched")
+			}
+		})
+	}
+
+	t.Run("an ID of no commit", func(t *testing.T) {
+		var blob string
+		_, c, dir := undoneScene(t, "--single-branch", func(s *landScene, undone *registry.Tx) {
+			blob = gitScript(t, s.repo, "echo only-on-origin | git hash-object -w --stdin")
+			gitScript(t, s.repo, "git update-ref refs/blobs/one "+blob)
+			undone.HeadSHA = blob
+		})
+		message, _ := note(t, c, dir, "from origin ended well and brought no commit of that ID", blob)
+		if strings.Contains(message, "in the log") {
+			t.Errorf("the message points at the log: %s", message)
+		}
+	})
+
+	// git names the URL of origin in what it prints.
+	for name, how := range map[string]string{
+		"a query in the URL of origin": `git config remote.origin.url 'http://user:hunter2@127.0.0.1:1/r.git?sig=zzsignature'`,
+		"a URL that the server prints": `git config remote.origin.uploadpack 'echo "cannot reach https://user:hunter2@host.invalid/r?sig=zzsignature" >&2; exit 1 #'
+git config remote.origin.url "$(git config remote.origin.url | sed s,file://,,)"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("NO_PROXY", "127.0.0.1")
+			t.Setenv("no_proxy", "127.0.0.1")
+			_, c, dir := undoneScene(t, "", nil)
+			gitScript(t, dir, how)
+			_, log := note(t, c, dir, "origin did not give commit")
+			if !strings.Contains(log, "git fetch: ") || !strings.Contains(log, "://") || strings.Contains(log, "hunter2") || strings.Contains(log, "zzsignature") {
+				t.Errorf("the log: %s", log)
+			}
+		})
+	}
+
+	// The last attempt of the change ran on the base branch with the change,
+	// and added nothing: the change is that of the attempt before, whose
+	// commits the journal alone has (changeOf).
+	t.Run("the commits of an earlier attempt", func(t *testing.T) {
+		s, c, dir := undoneScene(t, "", func(_ *landScene, undone *registry.Tx) { undone.HeadSHA = undone.BaseSHA })
+		value := fmt.Sprintf(`{"epoch": 1, "base": %q, "head": %q}`, s.base, s.head)
+		if err := c.AppendEvent(ctx, "A", coord.Event{Type: eventApprovalChecked, IDKey: "approval", IDValue: value}); err != nil {
+			t.Fatal(err)
+		}
+		if hasObject(t, dir, s.head) {
+			t.Fatal("the clone has the head")
+		}
+		var log strings.Builder
+		f := refusedLanding(t, c, opt(dir, &log), "NOT_MERGED")
+		if !strings.Contains(f.Message, "it was merged since") || !strings.Contains(log.String(), "fetching it from origin by its ID") {
+			t.Errorf("%s; log %s", f.Message, log.String())
+		}
+	})
+
+	// git in a partial clone fetches what it is asked for and lacks, unless it
+	// is told not to, which git 2.45 and newer can be.
+	t.Run("a partial clone", func(t *testing.T) {
+		var major, minor int
+		version := gitScript(t, t.TempDir(), "git version")
+		if _, err := fmt.Sscanf(version, "git version %d.%d", &major, &minor); err != nil {
+			t.Fatalf("%q: %v", version, err)
+		}
+		if major < 2 || major == 2 && minor < 45 {
+			t.Skipf("%s fetches a missing object by itself: GIT_NO_LAZY_FETCH is of git 2.45", version)
+		}
+		s, c, dir := undoneScene(t, "", nil)
+		s.script("git config uploadpack.allowFilter true; git config uploadpack.allowAnySHA1InWant true")
+		dir = filepath.Join(t.TempDir(), "partial")
+		gitScript(t, s.repo, "git clone -q --filter=blob:none file://"+s.repo+" "+dir)
+		if hasObject(t, dir, s.head) {
+			t.Fatal("the clone has the head")
+		}
+		var log strings.Builder
+		refusedLanding(t, c, opt(dir, &log), "NOT_MERGED")
+		if !strings.Contains(log.String(), "fetching it from origin by its ID") {
+			t.Errorf("git fetched the commit by itself: %s", log.String())
+		}
+	})
 }

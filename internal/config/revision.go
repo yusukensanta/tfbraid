@@ -104,6 +104,11 @@ func resolve(ctx context.Context, dir, rev string) (id string, another bool, err
 	return id, !strings.EqualFold(id, rev), nil
 }
 
+// OfThisRepository is ofThisRepository, for an ID that was read from a store.
+func OfThisRepository(ctx context.Context, dir, id string) bool {
+	return ofThisRepository(ctx, dir, id)
+}
+
 // ofThisRepository reports whether name is the whole ID of an object by the
 // length that the IDs of this repository have. Git takes such a name for the
 // object before any ref, in capitals as well. One of the other length is a

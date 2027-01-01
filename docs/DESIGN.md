@@ -696,6 +696,22 @@ changes to one resource the old base also hides that they do not merge. So:
   covers what landed before the job began; a fetch that fails is a warning,
   because the check is what protects.
 
+  *Narrowed on 31 December 2026* (issue 261,
+  [ADR 0015](adr/0015-land-checked.md)): tfbraid makes one fetch of commits
+  itself. `land -checked` fetches the commits of a change that a rollback
+  undid, from origin and by their ID, where the clone lacks them (13.7,
+  "Landing"). It adds objects and writes no ref, so no name stands for another
+  commit after it. Everything else here stays: no plan fetches, and `-base`
+  stands for what the clone has.
+
+  A partial clone is another matter: there git itself fetches an object that a
+  command needs and the clone lacks. For the question whether a commit of that
+  change is there, tfbraid tells git not to (`GIT_NO_LAZY_FETCH`), which git
+  2.45 and newer do, so that the commit goes through the fetch above. An older
+  git ignores that and fetches by itself, without the bounds of that fetch.
+  The trees and files that git reads later in a partial clone are fetched by
+  git as they were before.
+
 Limits:
 - A landing without a recorded commit cannot be checked and is passed over:
   one that an older tfbraid made, one outside a git checkout, and the releases
@@ -5068,20 +5084,66 @@ What `land` does with the transaction that it is given:
        with a message that called it a merge (found by a second review). It
        is not refused now.
 
+       *The commits of the change are fetched* (decided on 31 December
+       2026, issue 261). After a squash or a rebase whose branch was deleted,
+       no branch has the commits of the change, and the clone of the landing
+       lacks them. The first form of this rule could not tell there, and
+       that is the landing by the book: the pull request closed, its branch
+       deleted. Now the landing fetches the base commit and the head commit
+       of the other transaction from origin, each by its ID, where the clone
+       lacks it. Where the last attempt of that transaction added nothing,
+       the change is that of an earlier attempt, and the commits that the
+       journal has of those are fetched as well. GitHub gives a commit by its
+       ID while a ref has it, and it
+       keeps the head of a pull request under `refs/pull/N/head` after the
+       branch is gone. With the commits in the clone the two questions are
+       asked as above, and a squash or a rebase of the change is refused
+       like a merge commit. It is the one fetch of commits that tfbraid
+       makes itself (13.1, "tfbraid does not fetch"), and it is made here
+       because nobody else can make it in time: what is missing refuses
+       nothing, so no caller is told to fetch before the reservation is
+       gone, and the IDs are in the coordinator, which the script of the
+       action does not read. The fetch only adds objects. It writes no ref,
+       no tag, and no `FETCH_HEAD`, fetches nothing that the clone is set up
+       to fetch along, and git asks nothing at a terminal. It takes the
+       options of git 2.29; what it is for needs git 2.40, as a rollback
+       does. An ID names one commit, whatever origin answers, but only an ID
+       of the length that the IDs of the repository have: one of 64 digits
+       is the name of a ref in a repository of SHA-1, and is not fetched. It
+       is made only with `-checked`, only for such a rollback, and only for a
+       commit that the clone lacks. All that one landing fetches ends after
+       two minutes, with what it started. On Windows git alone is ended then:
+       a program that it started, such as `git-remote-https` or `ssh`, can
+       live on, and `ssh` can still ask at the console. Nothing is fetched
+       into a shallow clone, where one commit could bring a long history
+       along, or without a remote that is called origin. In a partial clone,
+       what 13.1 says holds.
+
        What the rule cannot tell is not refused, and the report says so:
        `NOT_MERGED` as a note that does not block, with what was missing.
        That is a part of the change only; a clone without the commits of
-       that change, as after a squash or a rebase whose branch was deleted;
-       a coordinator that does not have the transaction; a base commit of
-       the rollback that had a part of the change already; and lines of the
-       change that were changed again, for which git gives a conflict and no
-       answer. Refusing there would refuse every such rollback whose pull
-       request was closed and its branch deleted, which is what a person is
-       told to do. So the rule is effective only for a merge that the clone
-       can see whole: a merge commit, a fast-forward, or a squash or rebase
-       whose branch still exists, and only while no later commit changed the
-       same lines. The order that protects is for people: close the pull
-       request, then land. The note is in the report, in the summary of the
+       that change where origin did not give them, or where they were not
+       fetched; a coordinator that does not have the transaction; a base
+       commit of the rollback that had a part of the change already; and
+       lines of the change that were changed again, for which git gives a
+       conflict and no answer. Origin does not give a commit that it has on
+       no ref any more, as on a server that keeps no ref of a pull request,
+       or for a change that had no pull request and whose branch was
+       deleted; nor where it gives no commit by its ID, or wants credentials
+       that the clone does not have; and it gives nothing where it is not
+       reached, as for a failure of the network or of DNS. The note then
+       names the commit and says that origin did not give it, and what git
+       said is in the log, without the parts of a URL that can hold a
+       credential. Where the fetch did not end in time, or brought no commit
+       of that ID, the note says that instead.
+       Refusing there would refuse a rollback for what a server keeps, and
+       a rollback of a change whose branch was deleted is what a person is
+       told to do. So the rule is effective for a merge that the clone can
+       see whole or can fetch: a merge commit, a fast-forward, or a squash
+       or rebase whose commits a ref of origin still has, and only while no
+       later commit changed the same lines. The order that protects where
+       it is not is for people: close the pull request, then land. The note
+       is in the report, in the summary of the
        step, and its code is in the last line of the log of the action, so a
        job that reads none of them still leaves it where a person finds it.
      - *A second landing moves the record only where a first would land.* A
@@ -7049,6 +7111,7 @@ Limits of the rates:
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | A name that is not who it says | The actor of a transaction, and of a recovery, is what `-actor` or the environment of the job said. It is a record for people, and nothing is allowed or refused by it. Who may do what is decided by the roles of the store and of the backend; what was approved is in `approval_checked`. Left: tfbraid authenticates nobody |
 | Forged reservations | Coordinator prefix writable only by the apply role |
+| A landing job asks origin for a commit that somebody chose | `land -checked` of a rollback fetches the commits of the change that was rolled back by the IDs that the coordinator has (13.7, "Landing"). Who may write the coordinator chooses which IDs the job asks origin for, with the credentials of that job. Only a whole ID of a commit is asked for, only from origin, and it adds objects and no ref. No program of a fetched commit runs: nothing of it is checked out. Give the right to write the coordinator to the role of the applies alone |
 
 **Running the engine apart.** `tfbraid plan -isolate` (`internal/isolate`)
 starts each engine of a private workspace in namespaces of its own. tfbraid
@@ -8378,9 +8441,13 @@ needs no merge, and it records the commit that `base` names. Whether the
 pull request of that change was merged since is refused only where the
 clone sees the whole change in the base branch, and is a note of the report
 where it cannot tell (13.7): with `fetch-depth: 0` the clone has the
-branches of origin and not `refs/pull/*`, so a squash or a rebase whose
-branch was deleted is not seen. Closing the pull request before the landing
-is what protects. A rollback of a
+branches of origin and not `refs/pull/*`, so after a squash or a rebase
+whose branch was deleted it lacks the commits of the change. tfbraid then
+fetches them from origin by their ID, with the credentials that the checkout
+left in the clone, and GitHub gives them while `refs/pull/N/head` has them.
+The script fetches nothing for this, and has no input for it. Where origin
+does not give them, and where a later commit changed the same lines, closing
+the pull request before the landing is what protects. A rollback of a
 change that was merged applied the revert commit, and lands when the base
 branch has that commit or one since that makes the same change. That the
 revert gets to the base branch by a pull request that people merge is the
