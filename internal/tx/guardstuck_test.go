@@ -65,7 +65,7 @@ func TestTwoAppliesThatRefuseEachOther(t *testing.T) {
 	}
 	// The first has ended: the second, which ends after it, sees that.
 	now = moveTo(t, c, x, registry.Partial)
-	if got, want := actionsOf(t, b, now), []string{"ask_human tfbraid rollback " + x, "ask_human tfbraid rollback " + y}; !slices.Equal(got, want) {
+	if got, want := actionsOf(t, b, now), []string{"ask_human", "ask_human tfbraid rollback " + y}; !slices.Equal(got, want) {
 		t.Errorf("while the other is PARTIAL: %q", got)
 	}
 	// A retry of the first is refused for the same write, and does not wait.
@@ -74,7 +74,7 @@ func TestTwoAppliesThatRefuseEachOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := actionsOf(t, a, reg), []string{"ask_human tfbraid rollback " + y, "ask_human tfbraid rollback " + x}; !slices.Equal(got, want) {
+	if got, want := actionsOf(t, a, reg), []string{"ask_human", "ask_human tfbraid rollback " + x}; !slices.Equal(got, want) {
 		t.Errorf("both PARTIAL: %q", got)
 	}
 }
@@ -253,22 +253,37 @@ func TestTheProxyOfAnApplyIsStartedOnlyWhereAsked(t *testing.T) {
 	}
 }
 
-// What is part of an object is written under the claim of that object only where
-// it is held alone: a route of a table that others add to as well is claimed.
-func TestGuardAskForAPartOfWhatItOnlyAddsTo(t *testing.T) {
+// A hold of the whole is not a hold of a part: the part is claimed, so that
+// whoever holds it refuses the write. Only where the reservation holds the
+// whole alone is the claim not listed as unpredicted.
+func TestAPartIsClaimedByItsOwnKey(t *testing.T) {
+	route := proxy.Target{Type: "aws_route", Attributes: []string{"route_table_id", "destination_cidr_block"},
+		Values: []string{"rtb-1", "10.0.0.0/8"}, Parts: []proxy.Target{{Type: "aws_route_table", ID: "rtb-1"}}}
+	write := func(g *writeGuard) bool {
+		return g.Write(httptest.NewRequest("POST", "https://ec2.us-east-1.amazonaws.com/", nil),
+			proxy.Call{Service: "EC2", Targets: []proxy.Target{route}})
+	}
 	for _, mode := range []footprint.Mode{footprint.Write, footprint.Change} {
 		c := guardStore(t)
-		table := builtinPolicy(t).Written("aws", "aws_route_table", "rtb-1", false, mode, "EC2")
-		mine := holds(t, c, true, table...)
+		mine := holds(t, c, true, builtinPolicy(t).Written("aws", "aws_route_table", "rtb-1", false, mode, "EC2")...)
 		g := guardOf(t, c, true, mine)
 		before := len(footprintOf(t, c, mine))
-		route := proxy.Target{Type: "aws_route", Attributes: []string{"route_table_id", "destination_cidr_block"},
-			Values: []string{"rtb-1", "10.0.0.0/8"}, Parts: []proxy.Target{{Type: "aws_route_table", ID: "rtb-1"}}}
-		if g.Write(httptest.NewRequest("POST", "https://ec2.us-east-1.amazonaws.com/", nil), proxy.Call{Service: "EC2", Targets: []proxy.Target{route}}) {
-			t.Fatal("refused")
+		if write(g) || len(footprintOf(t, c, mine)) != before+1 {
+			t.Fatalf("the table held %s: not claimed", mode)
 		}
-		if added := len(footprintOf(t, c, mine)) > before; added != (mode == footprint.Change) {
-			t.Errorf("the table held %s: claimed %t", mode, added)
+		findings, _ := g.findings(registry.Registry{}, verify.Shown{}, nil)
+		if listed := len(findings) == 1; listed != (mode == footprint.Change) {
+			t.Errorf("the table held %s: %+v", mode, findings)
 		}
+	}
+	// Another holds the part: a hold of the whole does not permit its write.
+	c := guardStore(t)
+	part := builtinPolicy(t).WrittenTogether("aws", route.Type, route.Attributes, route.Values, footprint.Write, "EC2")
+	holds(t, c, true, part...)
+	mine := holds(t, c, true, builtinPolicy(t).Written("aws", "aws_route_table", "rtb-2", false, footprint.Write, "EC2")...)
+	g := guardOf(t, c, true, mine)
+	g.Created("aws_route_table", "rtb-1")
+	if !write(g) {
+		t.Error("a route that another holds was sent, since the apply holds or made its table")
 	}
 }

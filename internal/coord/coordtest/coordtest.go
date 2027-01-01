@@ -270,7 +270,7 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 				defer wg.Done()
 				var blockers []registry.Blocker
 				_, err := coord.Update(ctx, c, func(reg registry.Registry) (next registry.Registry, err error) {
-					next, blockers, err = registry.Extend(reg, fmt.Sprintf("T%d", i), 1, []footprint.Claim{claim}, t0)
+					next, blockers, err = registry.Extend(reg, fmt.Sprintf("T%d", i), 1, []footprint.Claim{claim}, false, t0)
 					return next, err
 				})
 				if err != nil {

@@ -27,7 +27,7 @@ func applying(t *testing.T, ids ...string) Registry {
 func TestExtendAddsAClaimThatNobodyHolds(t *testing.T) {
 	reg := applying(t, "a", "b")
 	claim := []footprint.Claim{realClaim("app", footprint.Write)}
-	next, blockers, err := Extend(reg, "a", 1, claim, t0)
+	next, blockers, err := Extend(reg, "a", 1, claim, false, t0)
 	if err != nil || len(blockers) != 0 || len(mustFind(t, next, "a").Claims) != 2 {
 		t.Fatalf("%v %v %+v", err, blockers, next)
 	}
@@ -40,26 +40,26 @@ func TestExtendAddsAClaimThatNobodyHolds(t *testing.T) {
 	if _, d := reserve(t, next, taken, t0, Blocked); len(d.Blockers) != 1 || d.Blockers[0].TxID != "a" {
 		t.Errorf("a reservation: %+v", d)
 	}
-	same, blockers, err := Extend(next, "b", 1, claim, t0)
+	same, blockers, err := Extend(next, "b", 1, claim, false, t0)
 	if err != nil || len(blockers) != 1 || blockers[0].TxID != "a" || len(mustFind(t, same, "b").Claims) != 1 {
 		t.Errorf("a second claim: %v %+v", err, blockers)
 	}
 	// Asked again, nothing is added twice, and nothing is to store.
-	again, blockers, err := Extend(next, "a", 1, claim, t0)
+	again, blockers, err := Extend(next, "a", 1, claim, false, t0)
 	if err != nil || len(blockers) != 0 || len(mustFind(t, again, "a").Claims) != 2 {
 		t.Errorf("twice: %v %+v %+v", err, blockers, again)
 	}
 	// Two that share an object both hold it, and a third that would write it
 	// alone does not get it.
-	shared, _, err := Extend(reg, "a", 1, []footprint.Claim{realClaim("p", footprint.Change)}, t0)
+	shared, _, err := Extend(reg, "a", 1, []footprint.Claim{realClaim("p", footprint.Change)}, false, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shared, blockers, err = Extend(shared, "b", 1, []footprint.Claim{realClaim("p", footprint.Change)}, t0)
+	shared, blockers, err = Extend(shared, "b", 1, []footprint.Claim{realClaim("p", footprint.Change)}, false, t0)
 	if err != nil || len(blockers) != 0 || len(mustFind(t, shared, "b").Claims) != 2 {
 		t.Errorf("shared: %v %+v", err, blockers)
 	}
-	if _, blockers, _ = Extend(shared, "b", 1, []footprint.Claim{realClaim("p", footprint.Write)}, t0); len(blockers) != 1 {
+	if _, blockers, _ = Extend(shared, "b", 1, []footprint.Claim{realClaim("p", footprint.Write)}, false, t0); len(blockers) != 1 {
 		t.Errorf("a write of what another shares: %+v", blockers)
 	}
 }
@@ -83,7 +83,7 @@ func TestExtendIsForTheHolderWhileItApplies(t *testing.T) {
 		"the lease ran out": {reg, "a", 1, t0.Add(opt.Lease + time.Second), ErrTransition},
 		"no such one":       {reg, "x", 1, t0, ErrNotFound},
 	} {
-		next, blockers, err := Extend(c.reg, c.id, c.epoch, claim, c.at)
+		next, blockers, err := Extend(c.reg, c.id, c.epoch, claim, false, c.at)
 		if !errors.Is(err, c.want) || len(blockers) != 0 {
 			t.Errorf("%s: %v %+v", name, err, blockers)
 		}
@@ -97,13 +97,13 @@ func TestExtendIsForTheHolderWhileItApplies(t *testing.T) {
 // the claim and the call leaves it held like any other, and a retry keeps it.
 func TestAClaimOfAnApplyIsHeldLikeTheOthers(t *testing.T) {
 	claim := []footprint.Claim{realClaim("app", footprint.Write)}
-	reg, _, err := Extend(applying(t, "a"), "a", 1, claim, t0)
+	reg, _, err := Extend(applying(t, "a"), "a", 1, claim, false, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	held := func(reg Registry, when time.Time) {
 		t.Helper()
-		if blockers, err := Conflicting(reg, "other", claim); err != nil || len(blockers) != 1 {
+		if blockers, err := Conflicting(reg, "other", claim, false); err != nil || len(blockers) != 1 {
 			t.Errorf("%s: %v %+v", mustFind(t, reg, "a").Status, err, blockers)
 		}
 	}
@@ -124,12 +124,12 @@ func TestExtendRefusesWhatLandedSinceTheStateWasRead(t *testing.T) {
 	claim := []footprint.Claim{realClaim("app", footprint.Write)}
 	for _, mode := range []footprint.Mode{footprint.Write, footprint.Change, footprint.Read} {
 		reg := applying(t, "early", "a")
-		reg, _, err := Extend(reg, "a", 1, []footprint.Claim{realClaim("app", mode)}, t0)
+		reg, _, err := Extend(reg, "a", 1, []footprint.Claim{realClaim("app", mode)}, false, t0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		reg = advance(t, reg, "a", t0, Applied, Committed, Landed)
-		next, blockers, err := Extend(reg, "early", 1, claim, t0)
+		next, blockers, err := Extend(reg, "early", 1, claim, false, t0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,14 +138,14 @@ func TestExtendRefusesWhatLandedSinceTheStateWasRead(t *testing.T) {
 		}
 		reg, _ = reserve(t, reg, newTx("late", reg.Seq, write("late")), t0, Granted)
 		reg = advance(t, reg, "late", t0, Applying)
-		if _, blockers, err := Extend(reg, "late", 1, claim, t0); err != nil || len(blockers) != 0 {
+		if _, blockers, err := Extend(reg, "late", 1, claim, false, t0); err != nil || len(blockers) != 0 {
 			t.Errorf("landed %s before the read: %v %+v", mode, err, blockers)
 		}
 	}
 	// What the registry has forgotten cannot be looked at.
 	reg := applying(t, "a")
 	reg.Floor = mustFind(t, reg, "a").SnapshotSeq + 1
-	if _, _, err := Extend(reg, "a", 1, claim, t0); !errors.Is(err, errForgotten) {
+	if _, _, err := Extend(reg, "a", 1, claim, false, t0); !errors.Is(err, errForgotten) {
 		t.Errorf("%v", err)
 	}
 }

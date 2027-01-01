@@ -616,10 +616,13 @@ func dependents(reg registry.Registry, x registry.Tx, probe *footprint.Footprint
 	// What the apply of x wrote without its plan saying so is in no record of a
 	// write: the footprint alone has it (13.5, layer 3).
 	unpredicted, err := footprint.New(slices.DeleteFunc(slices.Clone(x.Claims), func(c footprint.Claim) bool {
-		return !strings.HasPrefix(c.Reason, verify.ObservedWrite)
+		// A write alone: what was claimed to add to a parent leaves what others
+		// did with it.
+		return c.Mode != footprint.Write || !strings.HasPrefix(c.Reason, verify.ObservedWrite)
 	}))
 	if err != nil {
-		return nil, fmt.Errorf("transaction %s: %w", x.ID, err)
+		// Not the error: it names the key, which has an ID.
+		return nil, fmt.Errorf("transaction %s: a claim of its footprint cannot be read", x.ID)
 	}
 	later, touched := map[string]bool{}, map[string][]string{}
 	for _, tx := range reg.Txs {

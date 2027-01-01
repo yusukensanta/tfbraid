@@ -1557,11 +1557,11 @@ nothing, and its owner meets the claim when it reserves.
 were not predicted. With `enforce`, two applies that each write what the other
 holds are both refused and both end PARTIAL, and neither moves by itself. The
 finding of a refusal waits only for a holder that can still end by itself. Where
-the holder is PARTIAL when the report is made, it says `ask_human` with the
-rollback of either; a report made before says `wait`, and a wait for a PARTIAL
-holder does not end it: the retry is refused again and then says so. A person
-gets out by rolling one of the two back and landing that, or, where only one of
-them is stuck, by finishing and landing the holder.
+a holder is PARTIAL when the report is made, it says `ask_human`: one of two
+ways, that the holder is finished and landed, or that this transaction is rolled
+back. No command of a report acts on another transaction. A report made before
+says `wait`. A consumer that then finds the holder PARTIAL stops waiting and runs
+the command, which is not queued for it, and the new report says `ask_human`.
 So a transaction holds nothing while it waits, and no two of them can wait for
 each other. The retry of a PARTIAL transaction and the rollback of one that is
 not landed are the exceptions: what they start from is held already. Such a one
@@ -3353,17 +3353,26 @@ or `enforce`, the engine of an apply goes through the proxy too, as that of the
 observed plan does; with `observe` it does not, and the apply is as with `off`. The proxy decodes write calls to S3, IAM, and EC2 (STS has
 none) and asks whether the reservation covers what each writes: a key of the
 object held in a mode as strong as the write needs, or `w` of what it is part of.
-- **Which objects a call writes** is a table by action (`internal/proxy`), kept
-  in step with the built-in policy: the object acted on (`w`), and what contains
-  it where the rule of the resource's type says so (`c`), with the pair that an
-  attachment or a route is. Every other ID in the call only refers to an object,
-  as the subnet of a new instance, and is neither claimed nor reported. An action
-  that is not in the table is unknown. So a change to the built-in `touches` of a
-  type needs a look at the table.
-- A covered call is sent on with no question to the coordinator. A call that is
-  not covered, decodable, and in the table is claimed first, as 13.2 says, unless
-  an object is named by a sensitive value or the bound is reached. An object that
-  the apply itself created is its own.
+- **The world of the proxy is closed.** A table (`internal/proxy`) has, for each
+  action of IAM and EC2 that tfbraid knows, every parameter: which name what is
+  written, which only refer to an object, as the subnet of a new instance, and
+  which are plain values. A request with any other parameter, with one name
+  twice, or with an ID that cannot be a key is unknown as a whole. An action is
+  in the table only where each object that it writes can be keyed as layer 1
+  keys it, natural keys and pairs included. "Writes nothing that is there" is
+  said by an entry on purpose. For S3 the same holds of the names in the query.
+  A test has a case for every entry, and another fails where the built-in policy
+  has a type of these services that is neither guarded nor listed as not guarded
+  (`docs/usage/proxy.md`).
+- **What permits a write** is a claim on that object's own key, `w`, or `c` for a
+  write that adds to it, and nothing else: holding a table does not permit a
+  write of a route that another holds. An object that the apply itself created
+  needs none. Where a repository replaces a rule, the keys are made by its rule.
+- A write that is not permitted, and is known, is claimed first, as 13.2 says,
+  unless an object is named by a sensitive value or the bound is reached. In
+  strict mode a claim to add is a claim to write, as a reservation makes it. It
+  is reported as unpredicted, except a part of something that the reservation
+  holds alone or that the apply made, which no plan could name.
 - `observe-writes`: every call is sent on. One that was not predicted is reported as
   `UNPREDICTED_CALL`, which does not block. Where a rule of the policy file could
   have told the plan, it is missing or incomplete; a generated name cannot be
@@ -3371,12 +3380,21 @@ object held in a mode as strong as the write needs, or `w` of what it is part of
   claimed, its other objects included, the finding names that transaction, and it
   says that two transactions wrote one object. **Reconcile, after both have
   landed, is the repair.**
-- `enforce`: a call that another transaction holds, or of which that cannot be
+- `enforce`: a call that writes what another transaction holds, or has written
+  and landed since the state was read, or of which that cannot be
   checked because the coordinator does not answer or the transaction is no longer
   held, is not sent. The provider gets a refusal with fixed text, which the SDK
   does not send again, and the apply ends as the engine ends it, as a rule
   PARTIAL. The finding is `REAL_RESOURCE` and names the holder. It says to wait
   and retry, or `ask_human` for a PARTIAL holder (13.2).
+- **A coordinator that fails.** After a failure, `enforce` refuses the writes
+  that follow, and `observe-writes` sends them on unchecked, for 10 seconds
+  without asking, so that an apply is not held up write after write. The log
+  tells no answer from a transaction that was taken over or is no longer
+  APPLYING.
+- **`NO_PROXY` of the job that covers AWS** keeps every write from the proxy:
+  `enforce` refuses before anything is applied, and `observe-writes` reports that
+  nothing was seen.
 - **Never refused.** A write call that cannot be decoded is sent on and counted
   as unknown, in both modes: among them one with two actions, or with an ID that
   no key can hold. Calls to other services are not looked at: `enforce` is a
@@ -3385,7 +3403,10 @@ object held in a mode as strong as the write needs, or `w` of what it is part of
   claimed, since a key would store the value. The finding says how many, and
   where it lists such an object, it is by a keyed digest.
 - **Rollback.** What was claimed here is in no record of a write, so the
-  dependents of a rollback (13.8) are looked for by these claims too.
+  dependents of a rollback (13.8) are looked for by these claims too, by those in
+  mode `w`. A claim whose call was refused by AWS or never sent can so name a
+  dependent that is none, and what was not claimed (sensitive, over the bound,
+  unknown) is not looked for.
 - **Bounds.** One attempt of an apply adds at most 1000 claims; a retry counts
   anew. After that the coordinator is not asked any more: `enforce` refuses
   further writes that were not predicted, and `observe-writes` sends them on unclaimed

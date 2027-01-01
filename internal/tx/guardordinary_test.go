@@ -94,9 +94,16 @@ func provide(ctx context.Context, t *testing.T, g proxy.Guard, calls []call) (st
 	return statuses
 }
 
-// An ordinary apply, whose calls name a shared parent that others read, adds no
-// claim and no finding: a parameter that refers to an object does not write it.
-func TestOrdinaryAppliesAddNothing(t *testing.T) {
+// An ordinary apply, whose calls name a shared parent that others read, is not
+// refused and reports nothing: a parameter that refers to an object does not
+// write it. What it adds is the one claim that no plan makes, of a route of a
+// table that the apply made or that the plan holds as a whole: the swap still
+// decides it.
+func TestOrdinaryAppliesAddOnlyTheChildrenOfWhatTheyHold(t *testing.T) {
+	adds := map[string]string{
+		"a table with a route in a shared VPC":     "real:aws/aws_route/route_table_id=rtb-new,destination_cidr_block=10.0.0.0%2F8",
+		"a route of a table that lists its routes": "real:aws/aws_route/route_table_id=rtb-1,destination_cidr_block=10.0.0.0%2F8",
+	}
 	type values = map[string]any
 	one := func(form string) call { return call{host: ec2Host, form: form} }
 	iam := func(form string) call { return call{host: iamHost, form: form} }
@@ -245,8 +252,12 @@ func TestOrdinaryAppliesAddNothing(t *testing.T) {
 				}
 			}
 			findings, refused := g.findings(registry.Registry{}, verify.Shown{}, nil)
-			if after := footprintOf(t, db, mine); refused || len(findings) != 0 || len(after) != len(before) {
-				t.Errorf("refused %v, findings %+v, added %+v", refused, findings, after[min(len(before), len(after)):])
+			var added []string
+			for _, claim := range footprintOf(t, db, mine)[len(before):] {
+				added = append(added, string(claim.Key))
+			}
+			if refused || len(findings) != 0 || strings.Join(added, " ") != adds[name] {
+				t.Errorf("refused %v, findings %+v, added %q", refused, findings, added)
 			}
 		})
 	}

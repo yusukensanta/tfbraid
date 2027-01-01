@@ -107,7 +107,8 @@ With `observe-writes` or `enforce`, the engine of the apply goes through the
 proxy as well. A write to S3, IAM, or
 EC2 that the plan predicted is sent on as it is. One that it did not predict is
 claimed in the coordinator before it is sent, where the proxy can tell what the
-call writes, and is reported. An ID that a call only refers to, such as the
+call writes, and is reported, except a part of something that the plan holds as a
+whole or that the apply made. An ID that a call only refers to, such as the
 subnet of a new instance, is not a write.
 
 - `UNPREDICTED_CALL` does not block and does not change the exit code. Where a
@@ -122,6 +123,12 @@ subnet of a new instance, is not a write.
 - `REAL_RESOURCE`, in `enforce`: the call was refused and the object is not
   changed. The transaction is then PARTIAL as a rule. Do what the next actions of
   the finding say.
+- With `NO_PROXY` of the job covering AWS no write is seen: `enforce` refuses to
+  apply, and `observe-writes` says so in the report.
+- After the coordinator fails to answer, `enforce` refuses the writes that
+  follow for 10 seconds without asking again, and `observe-writes` sends them on
+  unchecked. The log says whether the coordinator did not answer, or the
+  transaction is no longer held.
 
 `enforce` refuses as well where it cannot ask the coordinator, or where this
 attempt of the apply has already added 1000 claims. An object that is named by a
@@ -131,30 +138,61 @@ keyed digest.
 ### When two applies refuse each other
 
 With `enforce`, two applies can each need what the other holds. Both are refused
-and both end PARTIAL, and waiting ends neither. A finding whose holder is PARTIAL
-says `ask_human` and gives the command that rolls back either transaction: roll
-one back, land that, and retry the other. A report that was made while the holder
-still applied says `wait`. If the holder then ends PARTIAL, stop waiting and
-retry once: the next report says what to do.
+and both end PARTIAL, and waiting ends neither. Where a holder is PARTIAL the
+finding says `ask_human`, and there are two ways, one of them: the holder is
+finished and landed, or this transaction is rolled back, with the command of the
+finding. No command of the report acts on another transaction.
+
+A report that was made while the holder still applied says `wait`. If a
+transaction in `after_tx` is PARTIAL (`tfbraid status` says), stop waiting and
+run the command: the new report says `ask_human`. The run does not queue for it,
+also with `-wait`.
 
 ### What is not guarded
 
-**`enforce` is not a complete guard.** These are sent on, and the log counts
-those of S3, IAM, and EC2 that it could not decode:
+**`enforce` is not a complete guard.** The proxy knows a list of actions of IAM
+and EC2, and of each every parameter. A write call is sent on, never refused, and
+counted in the log as one that could not be decoded where:
 
-- Everything that does not go through the proxy: the list above.
-- Actions that are not in the table of the proxy, among them: releasing or
-  changing an association by its association ID (`DisassociateRouteTable`,
-  `DisassociateAddress`), `AssociateAddress`, attaching volumes and network
-  interfaces, deleting flow logs, service-linked roles, and OpenID Connect and
-  SAML providers.
-- Objects that a call names in nested parameters, such as the network interfaces
-  and tags of `RunInstances`.
-- A call that names its object by a name where the table has the ID, such as
-  `DeleteSecurityGroup` with `GroupName`, and the deletion of many S3 objects in
-  one call.
-- Forms larger than 1 MB, calls whose parameters are only in the URL of a `POST`,
-  calls that name two actions, and IDs that no key can hold, such as `*`.
+- its action is not on the list, or it has a parameter that the list does not
+  name for it, such as a new one of the provider;
+- a value it would claim has no key: an unknown prefix of an ID in `CreateTags`,
+  an ID that is `*` or has control characters;
+- it names two actions, or one parameter twice, has a form over 1 MB, or has its
+  parameters only in the URL of a `POST`;
+- on S3, its query has a name that is not a setting of a bucket or of an object,
+  or it is a `POST` on a bucket, such as the deletion of many objects.
+
+Among the actions that are not on the list are these: `CreateSecurityGroup`,
+`ModifySecurityGroupRules` and the updates of rule descriptions, revoking a rule
+by what it permits instead of by its ID, the entries of a network ACL, the
+membership of users in groups, login profiles and access keys, renaming a user or
+a group, `ModifyVpcEndpoint`, and everything by an association ID.
+
+So the resources of these types are not guarded, or only where a call of theirs
+writes something else that is: `aws_iam_openid_connect_provider`,
+`aws_iam_saml_provider`, `aws_iam_server_certificate`,
+`aws_iam_group_membership`, `aws_iam_user_group_membership`,
+`aws_iam_access_key`, `aws_iam_user_login_profile`, `aws_iam_user_ssh_key`,
+`aws_iam_service_specific_credential`, `aws_iam_signing_certificate`,
+`aws_s3_directory_bucket`, `aws_s3_bucket_metadata_configuration`,
+`aws_egress_only_internet_gateway`, `aws_vpc_endpoint_policy`,
+`aws_vpc_ipv4_cidr_block_association`, `aws_vpc_ipv6_cidr_block_association`,
+`aws_vpc_peering_connection`, `aws_vpn_gateway`, `aws_vpn_gateway_attachment`,
+`aws_vpc_dhcp_options_association`, `aws_main_route_table_association`,
+`aws_vpn_gateway_route_propagation`,
+`aws_vpc_endpoint_route_table_association`, `aws_network_acl_rule`,
+`aws_network_acl_association`, `aws_default_network_acl`,
+`aws_network_interface_sg_attachment`, `aws_ebs_snapshot`,
+`aws_launch_template`, and `aws_key_pair`.
+
+A call that does not go through the proxy is not seen at all: everything in the
+list above. Services other than S3, IAM, and EC2 are not looked at.
+
+What is guarded is guarded by its own key. A write of a part of something, such
+as a route of a table or an attachment of a role, claims the part, also where the
+transaction holds the whole. Where your `.tfbraid/policy.yaml` replaces a
+built-in rule, the proxy claims by your rule.
 
 ## Who can use the proxy
 

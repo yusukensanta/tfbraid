@@ -23,7 +23,11 @@ var errForgotten = errors.New("what has landed since the state was read is not a
 // claims, other than the transaction id, and those that wrote such a thing and
 // landed after the state of that transaction was read: Reserve calls its plan
 // stale for them. A ticket in the queue holds nothing and is not looked at.
-func Conflicting(reg Registry, id string, claims []footprint.Claim) ([]Blocker, error) {
+func Conflicting(reg Registry, id string, claims []footprint.Claim, strict bool) ([]Blocker, error) {
+	claims, err := asReserved(reg, id, claims, strict)
+	if err != nil {
+		return nil, err
+	}
 	mine, err := footprint.New(claims)
 	if err != nil {
 		return nil, err
@@ -58,11 +62,29 @@ func Conflicting(reg Registry, id string, claims []footprint.Claim) ([]Blocker, 
 	return out, nil
 }
 
+// asReserved returns claims as Reserve would keep them for the transaction id:
+// in strict mode, stored or asked for by the caller, a shared change that the
+// transaction does not hold as one already is an exclusive write.
+func asReserved(reg Registry, id string, claims []footprint.Claim, strict bool) ([]footprint.Claim, error) {
+	mode, err := reg.Mode()
+	if err != nil {
+		return nil, err
+	}
+	if !strict && mode != Strict {
+		return claims, nil
+	}
+	var held []footprint.Claim
+	if i := reg.index(id); i >= 0 {
+		held = reg.Txs[i].Claims
+	}
+	return exclusive(claims, held), nil
+}
+
 // Extend adds claims to the footprint of the transaction id, which is APPLYING
 // and held at epoch. If another transaction holds something in conflict with one
 // of them, nothing is added, and that transaction is among the blockers. The
 // registry is returned as it was given where nothing is added.
-func Extend(reg Registry, id string, epoch int64, claims []footprint.Claim, now time.Time) (Registry, []Blocker, error) {
+func Extend(reg Registry, id string, epoch int64, claims []footprint.Claim, strict bool, now time.Time) (Registry, []Blocker, error) {
 	// A lease that ran out is looked at first: its holder is not sure to be
 	// the only one any more, and claims nothing further.
 	current := Expire(reg, now)
@@ -77,7 +99,11 @@ func Extend(reg Registry, id string, epoch int64, claims []footprint.Claim, now 
 	if tx.Status != Applying {
 		return reg, nil, fmt.Errorf("claim for %s in %s: %w", id, tx.Status, ErrTransition)
 	}
-	blockers, err := Conflicting(current, id, claims)
+	claims, err := asReserved(current, id, claims, strict)
+	if err != nil {
+		return reg, nil, err
+	}
+	blockers, err := Conflicting(current, id, claims, false)
 	if err != nil || len(blockers) > 0 {
 		return reg, blockers, err
 	}

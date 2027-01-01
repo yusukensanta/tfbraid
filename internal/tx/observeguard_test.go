@@ -169,8 +169,8 @@ func inEC2(t *testing.T, element, action string, values ...string) string {
 }
 
 // An ordinary apply of the aws provider into a VPC, a subnet, and a group that
-// another transaction reads: enforce refuses nothing, claims nothing further,
-// and reports nothing.
+// another transaction reads: enforce refuses nothing and reports nothing. The
+// one claim that it adds is of the route of the new table.
 func TestObserveAnOrdinaryApply(t *testing.T) {
 	ctx := boundedTest(t)
 	engineBinary(t)
@@ -273,12 +273,18 @@ resource "aws_iam_instance_profile" "new" {
 		t.Fatal(err)
 	}
 	tx, _ := reg.Find(rep.Transaction.ID)
+	var added []string
 	for _, c := range tx.Claims {
 		if strings.HasPrefix(c.Reason, verify.ObservedWrite) {
-			t.Errorf("added: %s %s %s", c.Key, c.Mode, c.Reason)
+			added = append(added, string(c.Key))
 		}
 	}
-	if !strings.Contains(log.String(), "write calls of the apply were seen") {
-		t.Errorf("the apply was not guarded:\n%s", log.String())
+	if len(added) != 1 || !strings.HasPrefix(added[0], "real:aws/aws_route/route_table_id=rtb-") {
+		t.Errorf("added: %q", added)
+	}
+	// Every call of this apply is one that the proxy knows: a provider that
+	// comes to send a parameter which the table does not name shows here.
+	if !strings.Contains(log.String(), "write calls of the apply were seen, of which 0 could not be decoded") {
+		t.Errorf("not every write of the apply was decoded:\n%s", log.String())
 	}
 }

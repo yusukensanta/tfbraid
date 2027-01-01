@@ -9,6 +9,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -378,6 +379,15 @@ func (opt ApplyOptions) guardApply(tmp string, reserved registry.Registry, id st
 	watch, err := opt.startProxy(tmp, applyCAFile, guard)
 	if err != nil {
 		return nil, nil, fmt.Errorf("the proxy of the apply: %w", err)
+	}
+	guard.strict, guard.logf = opt.Strict, opt.logf
+	if watch.hidden {
+		if opt.Enforce {
+			watch.proxy.Close()
+			return nil, nil, errtext.Errorf("proxy: enforce: NO_PROXY of the job keeps calls to AWS from the proxy, so no write can be " +
+				"guarded: take the entry that covers AWS out of NO_PROXY, or set another value of proxy")
+		}
+		guard.blind = "NO_PROXY of the job keeps calls to AWS from the proxy"
 	}
 	return watch, guard, nil
 }

@@ -1156,6 +1156,13 @@ func TestDependentsOfAnUnpredictedWrite(t *testing.T) {
 	if err != nil || len(deps) != 1 || deps[0].tx.ID != "R" || len(deps[0].addresses) != 0 {
 		t.Fatalf("%v %+v", err, deps)
 	}
+	// A claim to add to a parent leaves what others did with it.
+	added := policy.Written("aws", "aws_iam_role", "unpredicted-role", true, footprint.Change, "IAM")
+	under := registry.Tx{ID: "X", Kind: "change", Status: registry.Committed, SnapshotSeq: 1, Claims: added}
+	writer := registry.Tx{ID: "W", Kind: "change", Status: registry.Committed, Claims: wrote}
+	if deps, err := dependents(registry.Registry{Txs: []registry.Tx{under, writer}}, under, probe, "SELF"); err != nil || len(deps) != 0 {
+		t.Errorf("%v %+v", err, deps)
+	}
 	// A claim of a plan on a real object says nothing here, as before.
 	for i := range x.Claims {
 		x.Claims[i].Reason = "the plan"

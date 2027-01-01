@@ -2,6 +2,7 @@ package tx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -31,9 +32,16 @@ const maxClaimsOfApply = 1000
 // maxListedKeys bounds the keys that the guard keeps for each finding.
 const maxListedKeys = 100
 
-// guardDeadline is how long a write waits for the coordinator. A test shortens
-// it.
-var guardDeadline = 30 * time.Second
+// maxOwnObjects bounds the objects that the apply is known to have made.
+const maxOwnObjects = 10000
+
+// guardDeadline is how long a write waits for the coordinator, and
+// guardCooldown how long after it failed the writes that follow are taken not
+// to be checkable, without asking again. A test shortens them.
+var (
+	guardDeadline = 30 * time.Second
+	guardCooldown = 10 * time.Second
+)
 
 type writeGuard struct {
 	coordinator coord.Coordinator
@@ -43,6 +51,11 @@ type writeGuard struct {
 	enforce     bool
 	policy      *verify.Policy
 	sensitive   sensitiveValues
+	// strict is "mode: strict" of the configuration (13.9).
+	strict bool
+	logf   func(string, ...any)
+	// blind says why no write of the apply is seen, or is empty.
+	blind string
 
 	mu sync.Mutex // one write is looked at at a time
 	// held is the footprint, each key with its strongest mode.
@@ -54,9 +67,12 @@ type writeGuard struct {
 	unpredicted, refused, crossed, unchecked map[footprint.Key]footprint.Claim
 	refusedBy, crossedWith                   map[string]report.TxRef
 	refusedUnchecked                         bool
+	// downUntil is the end of the cooldown, and said what the log has had.
+	downUntil time.Time
+	said      string
 	// more counts the claims that no finding lists, since it has enough.
 	notClaimed, more int
-	full             bool
+	full, unkeyed    bool
 }
 
 func newWriteGuard(c coord.Coordinator, now func() time.Time, tx registry.Tx, epoch int64, enforce bool, policy *verify.Policy, sensitive sensitiveValues) *writeGuard {
@@ -100,9 +116,7 @@ func (g *writeGuard) claimsOf(service string, t proxy.Target) (claims []footprin
 	}
 	// The proxy decodes the calls of AWS alone, whose provider is aws.
 	if t.ID != "" {
-		for _, typ := range append([]string{t.Type}, t.Also...) {
-			claims = append(claims, g.policy.Written("aws", typ, t.ID, t.Name, mode, service)...)
-		}
+		claims = append(claims, g.policy.Written("aws", t.Type, t.ID, t.Name, mode, service)...)
 	}
 	if len(t.Attributes) > 0 {
 		claims = append(claims, g.policy.WrittenTogether("aws", t.Type, t.Attributes, t.Values, mode, service)...)
@@ -110,19 +124,20 @@ func (g *writeGuard) claimsOf(service string, t proxy.Target) (claims []footprin
 	return claims
 }
 
-// made reports whether a target is an object that this apply made, or is made
-// of one: nobody else can have known it.
+// made reports whether a target is an object that this apply made: nobody else
+// can have known it.
 func (g *writeGuard) made(t proxy.Target) bool {
-	ofOwn := func(typ string) bool { return t.ID != "" && g.own[typ+"\x00"+t.ID] }
-	return ofOwn(t.Type) || slices.ContainsFunc(t.Also, ofOwn) || slices.ContainsFunc(t.Parts, g.made)
+	return t.ID != "" && g.own[t.Type+"\x00"+t.ID]
 }
 
-// predicted reports whether the footprint has a write of a target: the object
-// itself, or one of those that it is part of, held alone.
-func (g *writeGuard) predicted(service string, t proxy.Target, claims []footprint.Claim) bool {
-	return g.covers(claims) || slices.ContainsFunc(t.Parts, func(part proxy.Target) bool {
+// couldNotBePlanned reports whether no plan could have named a target that has
+// parts: the apply made one of them, or the reservation holds one alone, which
+// is all that a plan that writes inside it says. Such a target is claimed like
+// any other, and refused like any other; it is only not listed as unpredicted.
+func (g *writeGuard) couldNotBePlanned(service string, t proxy.Target) bool {
+	return slices.ContainsFunc(t.Parts, func(part proxy.Target) bool {
 		part.Child = false
-		return g.covers(g.claimsOf(service, part))
+		return g.made(part) || g.covers(g.claimsOf(service, part))
 	})
 }
 
@@ -130,7 +145,10 @@ func (g *writeGuard) predicted(service string, t proxy.Target, claims []footprin
 func (g *writeGuard) Created(typ, id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.own[typ+"\x00"+id] = true
+	// Beyond the bound an object is claimed like any other.
+	if len(g.own) < maxOwnObjects {
+		g.own[typ+"\x00"+id] = true
+	}
 }
 
 // Write is proxy.Guard.
@@ -138,19 +156,43 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// need are the claims to add; secret those that are only checked, since
-	// their key would store a sensitive value.
+	// their key would store a sensitive value; and quiet those of need that are
+	// not listed as unpredicted.
 	var need, secret []footprint.Claim
-	hidden := 0
+	quiet := map[footprint.Key]bool{}
+	hidden, unkeyed := 0, false
 	for _, t := range call.Targets {
+		if g.held[footprint.All] == footprint.Write || g.made(t) {
+			continue
+		}
 		claims := g.claimsOf(call.Service, t)
-		if len(claims) == 0 || g.made(t) || g.predicted(call.Service, t, claims) {
+		if len(claims) == 0 {
+			unkeyed = true
+			continue
+		}
+		// The object's own key, and no other, permits its write.
+		if g.covers(claims) {
 			continue
 		}
 		if slices.ContainsFunc(append([]string{t.ID}, t.Values...), func(id string) bool { _, marked := g.sensitive.names(id); return marked }) {
 			secret, hidden = append(secret, claims...), hidden+1
 			continue
 		}
+		if g.couldNotBePlanned(call.Service, t) {
+			for _, c := range claims {
+				quiet[c.Key] = true
+			}
+		}
 		need = append(need, claims...)
+	}
+	// A policy that gives a type no single name gives its object no key, and
+	// nothing can be checked of it.
+	if unkeyed {
+		g.refusedUnchecked = g.refusedUnchecked || g.enforce
+		g.unkeyed = true
+		if g.enforce {
+			return true
+		}
 	}
 	if len(need)+len(secret) == 0 {
 		return false
@@ -160,15 +202,17 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 		// The coordinator is not asked any more: nothing further is claimed.
 		return g.beyond(all)
 	}
+	if g.now().Before(g.downUntil) {
+		return g.notChecked(all)
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), guardDeadline)
 	defer cancel()
 	g.full = g.added+len(need) > maxClaimsOfApply
 	blockers, err := g.claim(ctx, need, secret, g.full)
 	switch {
 	case err != nil:
-		g.note(g.unchecked, all)
-		g.refusedUnchecked = g.refusedUnchecked || g.enforce
-		return g.enforce
+		g.failed(err)
+		return g.notChecked(all)
 	case len(blockers) > 0:
 		into, by := g.crossed, g.crossedWith
 		if g.enforce {
@@ -176,17 +220,46 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 		}
 		g.note(into, all)
 		for _, b := range blockers {
-			by[b.TxID] = report.TxRef{Tx: b.TxID, Status: string(b.Status), PRRef: b.PRRef}
+			// A PARTIAL holder decides what the report advises, so it is kept.
+			if len(by) < maxListedKeys || b.Status == registry.Partial {
+				by[b.TxID] = report.TxRef{Tx: b.TxID, Status: string(b.Status), PRRef: b.PRRef}
+			}
 		}
 		return g.enforce
 	case g.full:
 		return g.beyond(all)
 	}
+	g.said = ""
 	g.added += len(need)
 	g.permit(need)
 	g.notClaimed += hidden
-	g.note(g.unpredicted, all)
+	g.note(g.unpredicted, slices.DeleteFunc(all, func(c footprint.Claim) bool { return quiet[c.Key] }))
 	return false
+}
+
+// notChecked is the answer to a write of which it cannot be told who holds the
+// object.
+func (g *writeGuard) notChecked(claims []footprint.Claim) (refuse bool) {
+	g.note(g.unchecked, claims)
+	g.refusedUnchecked = g.refusedUnchecked || g.enforce
+	return g.enforce
+}
+
+// failed starts the cooldown, and says once in the log what kind of failure it
+// was.
+func (g *writeGuard) failed(err error) {
+	g.downUntil = g.now().Add(guardCooldown)
+	why := "the coordinator did not answer"
+	switch {
+	case errors.Is(err, registry.ErrStaleEpoch):
+		why = "the transaction was taken over: its epoch is another"
+	case errors.Is(err, registry.ErrTransition), errors.Is(err, registry.ErrNotFound):
+		why = "the transaction is no longer APPLYING"
+	}
+	if why != g.said && g.logf != nil {
+		g.logf("warning: proxy: a write that the plan did not predict could not be claimed: %s", why)
+	}
+	g.said = why
 }
 
 // beyond is the answer to a write that was not predicted, after the apply has
@@ -215,7 +288,7 @@ func (g *writeGuard) claim(ctx context.Context, need, secret []footprint.Claim, 
 		if err != nil {
 			return nil, err
 		}
-		blockers, err := registry.Conflicting(registry.Expire(reg, g.now()), g.id, check)
+		blockers, err := registry.Conflicting(registry.Expire(reg, g.now()), g.id, check, g.strict)
 		if err != nil || len(blockers) > 0 {
 			return blockers, err
 		}
@@ -225,7 +298,7 @@ func (g *writeGuard) claim(ctx context.Context, need, secret []footprint.Claim, 
 	}
 	var blockers []registry.Blocker
 	_, err := coord.Update(ctx, g.coordinator, func(reg registry.Registry) (next registry.Registry, err error) {
-		next, blockers, err = registry.Extend(reg, g.id, g.epoch, need, g.now())
+		next, blockers, err = registry.Extend(reg, g.id, g.epoch, need, g.strict, g.now())
 		return next, err
 	})
 	if err == nil && len(blockers) == 0 {
@@ -250,25 +323,21 @@ const ruleHint = " Where a rule of " + policyFile + " for the type could have to
 
 // refusedActions say how to go on after a refusal. A holder that moves by
 // itself is waited for. One that is PARTIAL does not: it can be waiting for
-// what this transaction holds, and then neither ends until a person rolls one
-// of the two back, or lands the holder.
+// what this transaction holds. A person then chooses one of two ways out, that
+// the holder is finished and landed, or that this transaction is rolled back.
+// No command acts on another transaction.
 func (g *writeGuard) refusedActions(by []report.TxRef, retry []string) []report.Action {
-	again := report.Action{Action: "retry", Command: retry}
-	undo := func(id string) report.Action {
-		return report.Action{Action: "ask_human", Command: []string{"tfbraid", "rollback", id}}
-	}
-	var stuck []report.Action
-	for _, ref := range by {
-		if ref.Status == string(registry.Partial) {
-			stuck = append(stuck, undo(ref.Tx))
+	if slices.ContainsFunc(by, func(ref report.TxRef) bool { return ref.Status == string(registry.Partial) }) {
+		// A rollback is not rolled back: it is run again.
+		own := []string{"tfbraid", "rollback", g.id}
+		if len(retry) > 1 && retry[1] == "rollback" {
+			own = retry
 		}
-	}
-	if len(stuck) > 0 {
-		return append(stuck, undo(g.id))
+		return []report.Action{{Action: "ask_human"}, {Action: "ask_human", Command: own}}
 	}
 	// What has landed is not waited for.
 	holding := slices.DeleteFunc(slices.Clone(by), func(ref report.TxRef) bool { return ref.Status == string(registry.Landed) })
-	return append(afterHolders(holding, nil, nil), again)
+	return append(afterHolders(holding, nil, nil), report.Action{Action: "retry", Command: retry})
 }
 
 // findings are what the report of the apply says of the writes, and whether one
@@ -298,6 +367,9 @@ func (g *writeGuard) findings(now registry.Registry, shown verify.Shown, retry [
 	}
 	reconcile := []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "reconcile"}}}
 	var notes []string
+	if g.unkeyed {
+		notes = append(notes, "Some writes have no key under the policy, so nobody could be asked who holds their objects.")
+	}
 	if g.notClaimed > 0 {
 		notes = append(notes, fmt.Sprintf("%d of the objects are named by a sensitive value and were checked and not claimed.", g.notClaimed))
 	}
@@ -314,7 +386,14 @@ func (g *writeGuard) findings(now registry.Registry, shown verify.Shown, retry [
 			Code: "REAL_RESOURCE", Blocking: true, Keys: keys(g.refused), ConflictsWith: by, NextActions: g.refusedActions(by, retry),
 			Message: with("tfbraid refused calls of the apply that write what another transaction holds, or has written since the state was " +
 				"read, and which the plan had not predicted. What the apply did before them is done. A transaction that is PARTIAL " +
-				"does not move by itself: do not wait for it." + ruleHint),
+				"does not move by itself: do not wait for it. Where a holder is PARTIAL there are two ways, one of them: the holder " +
+				"is finished and landed, or this transaction is rolled back." + ruleHint),
+		})
+	}
+	if g.blind != "" {
+		out = append(out, report.Finding{
+			Code: "UNPREDICTED_CALL", NextActions: []report.Action{{Action: "ask_human"}},
+			Message: "No write of the apply was seen, so none was claimed or checked: " + g.blind + ".",
 		})
 	}
 	if g.refusedUnchecked {
@@ -337,7 +416,7 @@ func (g *writeGuard) findings(now registry.Registry, shown verify.Shown, retry [
 				"was read, and its plan had not predicted it. Reconcile after both have landed repairs the state.",
 		})
 	}
-	if !g.refusedUnchecked && len(g.unchecked) > 0 {
+	if !g.refusedUnchecked && (len(g.unchecked) > 0 || g.unkeyed && len(g.unpredicted) == 0) {
 		out = append(out, report.Finding{
 			Code: "UNPREDICTED_CALL", Keys: keys(g.unchecked), NextActions: reconcile,
 			Message: with("The apply wrote objects that its plan had not predicted, and the coordinator could not be asked who holds them."),
