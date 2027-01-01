@@ -44,6 +44,7 @@ const waits = "tfbraid: the rollback is planned, and nothing is reserved or appl
 // plans and answers blocked: the step does not fail for that, and the digest,
 // the result, the report, and the summary are there for whoever approves.
 func TestRunRollbackPlansWithoutADigest(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "rollback")
 	a.stub(3)
 	a.report(planned)
@@ -93,6 +94,7 @@ func TestRunRollbackPlansWithoutADigest(t *testing.T) {
 // tfbraid applies the plan if it is that one. The digest goes on as it was
 // given, and how long to queue with it.
 func TestRunRollbackAppliesTheDigest(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "rollback")
 	a.stub(0)
 	a.report(`{"schema_version": "1", "command": "rollback", "result": "ok",
@@ -130,6 +132,7 @@ func TestRunRollbackAppliesTheDigest(t *testing.T) {
 // among them. The input decides for all of them where it is given, and no
 // other exit code is ever taken away.
 func TestRunRollbackFailsForWhatIsNoPlanToApprove(t *testing.T) {
+	t.Parallel()
 	changed := strings.Replace(planned, approvedDigest, "sha256:"+strings.Repeat("e", 64), 1)
 	for name, c := range map[string]struct {
 		digest, report, input string
@@ -177,6 +180,7 @@ func TestRunRollbackFailsForWhatIsNoPlanToApprove(t *testing.T) {
 		"another plan, a word that is no": {approvedDigest, changed, "no", 3, 0, "tfbraid: blocked by PLAN_CHANGED; see the report"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "rollback")
 			a.stub(c.exit)
 			a.report(c.report)
@@ -211,6 +215,7 @@ func TestRunRollbackFailsForWhatIsNoPlanToApprove(t *testing.T) {
 // is told by the result, the status, and every finding that blocks, whatever
 // its code is.
 func TestRunRollbackTellsThePlanByAllOfIt(t *testing.T) {
+	t.Parallel()
 	script, err := os.ReadFile("run.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -243,9 +248,11 @@ done
 // script still writes the outputs and the summary itself, once. Hardening,
 // not a boundary: the test says nothing of a file that is found another way.
 func TestRunRecoverAndRollbackWithholdTheFilesOfTheRunner(t *testing.T) {
+	t.Parallel()
 	files := []string{"GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE"}
 	for command, report := range map[string]string{"recover": "", "rollback": planned, "rollback with a digest": ""} {
 		t.Run(command, func(t *testing.T) {
+			t.Parallel()
 			command, withDigest := strings.CutSuffix(command, " with a digest")
 			a := newAction(t, command)
 			exit := 0
@@ -316,6 +323,7 @@ func TestRunRecoverAndRollbackWithholdTheFilesOfTheRunner(t *testing.T) {
 // The ID of the transaction is taken as for a recover: only in the form that
 // tfbraid asks of one, as one argument, and printed nowhere.
 func TestRunRollbackTakesOnlyTheIDOfATransaction(t *testing.T) {
+	t.Parallel()
 	for name, value := range map[string]string{
 		"an ID":                     rolledBackTx,
 		"one letter":                "a",
@@ -370,6 +378,7 @@ func TestRunRollbackTakesOnlyTheIDOfATransaction(t *testing.T) {
 // -digest. Anything else ends the step before tfbraid is started, and is
 // printed nowhere. Nothing at all is no digest: the run then plans.
 func TestRunRollbackTakesOnlyADigest(t *testing.T) {
+	t.Parallel()
 	// The form of the outputs and that of the input are one.
 	script, err := os.ReadFile("run.sh")
 	if err != nil {
@@ -439,6 +448,7 @@ func TestRunRollbackTakesOnlyADigest(t *testing.T) {
 // API, as a recover is: workflow_dispatch is the one event that the action
 // runs it on, with a digest and without.
 func TestRunRollbackNeedsAPersonToStartIt(t *testing.T) {
+	t.Parallel()
 	events := []string{
 		"workflow_dispatch", "", " ", "workflow_call", "merge_group", "schedule", "workflow_run", "issue_comment", "push", "pull_request",
 		"pull_request_target", "pull_request_review", "repository_dispatch", "deployment", "deployment_status", "check_suite", "release", "dynamic",
@@ -482,6 +492,7 @@ func TestRunRollbackNeedsAPersonToStartIt(t *testing.T) {
 // of its plan, accept a loss, keep a state, or take an engine that was not
 // tested: every input set, and the variables that such an input would have.
 func TestRunRollbackPassesNothingElse(t *testing.T) {
+	t.Parallel()
 	hostile := []string{
 		"ACCEPT_LOSS", "KEEP_STATE", "ALLOW_UNTESTED_ENGINE", "RELEASE", "STATE", "SHOW", "FORGET_BASE", "APPROVE", "AUTOAPPROVE", "YES", "FORCE", "LEASE", "HEAD",
 	}
@@ -613,6 +624,7 @@ func TestRunRollbackPassesNothingElse(t *testing.T) {
 // base as a landing and a recover do: the branch of origin, which is fetched,
 // or the whole ID of a commit, and nothing that may be old.
 func TestRunRollbackTakesTheBaseBranchAsItIsNow(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one")
 	const cannot = "could not fetch the base branch from origin, and a rollback must not apply a commit of it that may be old"
@@ -666,6 +678,7 @@ func TestRunRollbackTakesTheBaseBranchAsItIsNow(t *testing.T) {
 // A rollback takes the change of the transaction out of the base branch: a
 // shallow clone does not have its commits, and the step says what to change.
 func TestRunRollbackRefusesAShallowClone(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two")
 	a := newAction(t, "rollback")
@@ -681,6 +694,7 @@ func TestRunRollbackRefusesAShallowClone(t *testing.T) {
 // The binary is asked about the directory before the script runs git, for a
 // rollback as for every command.
 func TestRunRollbackAsksAboutTheDirectoryFirst(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "rollback")
 	a.wrapTools("git")
 	out, code := a.run()
@@ -718,6 +732,7 @@ func TestRunRollbackAsksAboutTheDirectoryFirst(t *testing.T) {
 // How a rollback ended is in the log with what it found, in the known forms
 // only, and nothing that a report worded.
 func TestRunRollbackSaysWhatItFound(t *testing.T) {
+	t.Parallel()
 	transaction := func(status string) string {
 		return `"transaction": {"id": "` + theRollback + `", "status": "` + status + `", "plan_digest": "` + approvedDigest + `"}`
 	}
@@ -736,6 +751,7 @@ func TestRunRollbackSaysWhatItFound(t *testing.T) {
 		"an ID of words":     {`"transaction": {"id": "worded", "status": "PARTIAL"}`, "needs_attention", 4, "result needs_attention"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "rollback")
 			a.stub(c.code)
 			a.report(`{"schema_version": "1", "command": "rollback", "result": "` + c.result + `", ` + c.fields + `}`)
@@ -758,6 +774,7 @@ func TestRunRollbackSaysWhatItFound(t *testing.T) {
 // applied the base branch as it is has none, and no other command has the
 // output at all.
 func TestRunRollbackGivesTheRevertCommit(t *testing.T) {
+	t.Parallel()
 	const prefix = `{"schema_version": "1", "command": "rollback", "result": "ok", "head_sha": "` + approvedCommit + `",
 		"transaction": {"id": "` + theRollback + `", "kind": "rollback", "status": "COMMITTED", "plan_digest": "` + approvedDigest + `"}`
 	other := strings.Repeat("b", 40)
@@ -782,6 +799,7 @@ func TestRunRollbackGivesTheRevertCommit(t *testing.T) {
 		"a rollback that is text": {`"` + other + `"`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "rollback")
 			a.stub(0)
 			a.report(prefix + `, "rollback": ` + c.rollback + `}`)
@@ -823,6 +841,7 @@ func TestRunRollbackGivesTheRevertCommit(t *testing.T) {
 // by hand runs, and both may read the repository and take a role, and nothing
 // else.
 func TestRollbackExample(t *testing.T) {
+	t.Parallel()
 	w := handExample(t, "tfbraid rollback")
 	want := map[string]any{"workflow_dispatch": map[string]any{"inputs": map[string]any{
 		"tx": map[string]any{"description": "ID of the transaction to undo, as tfbraid status and the report of its apply show it", "required": true},

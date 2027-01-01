@@ -3,9 +3,72 @@
 # environment. Needs git, jq, and for comments gh, as GitHub's runners have.
 set -euo pipefail
 
+# jq reads a file .jq of the home directory before each program, and what is
+# defined there replaces what the program means by a name. A job before this
+# one can have left such a file where a runner is kept. Below /dev/null there
+# is none.
+jq() { HOME=/dev/null command jq "$@"; }
+
+cmd=${INPUT_COMMAND:-}
+
+# fail MESSAGE: a refusal of this script, before the command of tfbraid ran.
+# Beside the line of the log it leaves what a step leaves that ran the command
+# and failed: the outputs, and where the command has a report of the schema,
+# that report and its Markdown, for a job or an agent that reads them
+# (DESIGN.md 13.11). MESSAGE is this script's own text, with no name and
+# nothing else that a change, a remote, or an engine chose: it goes into the
+# report. The step fails whatever can be written.
 fail() {
   echo "::error title=tfbraid::$1"
+  refused "$1" || echo "tfbraid: warning: not all of the report and the outputs of this refusal could be written"
   exit 1
+}
+
+# refused MESSAGE: writes them. Called with "||", so set -e does not hold in
+# it: every step that matters is looked at.
+#
+# There is no report for export, whose output report follows another schema
+# with numbers that a refusal does not have, and none for a word that is no
+# command, which the schema has no place for: these give the outputs result
+# and exit-code, and no file.
+refused() {
+  local report="" markdown="" heading="tfbraid" code=0
+  case $cmd in
+    plan | apply | land | status | reconcile | recover | rollback)
+      heading="tfbraid $cmd"
+      if [ -n "${RUNNER_TEMP:-}" ]; then
+        report="$RUNNER_TEMP/tfbraid-$cmd-report.json"
+        markdown="$RUNNER_TEMP/tfbraid-$cmd-comment.md"
+      fi
+      ;;
+  esac
+  local text
+  # Of shared.sh, which an action that is not complete lacks.
+  text=$(refusal_markdown "$heading" "$1") || text="" code=1
+  if [ -n "$report" ]; then
+    if [ -z "$text" ] || ! jq -n --arg command "$cmd" --arg error "$1" \
+      '{schema_version: "1", command: $command, result: "error", generated_at: (now | todate), error: $error}' >"$report" ||
+      ! printf '%s\n' "$text" >"$markdown"; then
+      # Nothing half written stays, and nothing of an earlier step: a later
+      # step could take either for this one's.
+      rm -f -- "$report" "$markdown"
+      report="" markdown="" code=1
+    fi
+  fi
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$text" >>"$GITHUB_STEP_SUMMARY" || code=1; fi
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    {
+      echo "result=error"
+      echo "exit-code=1"
+      echo "digest="
+      echo "commit="
+      [ "$cmd" != rollback ] || echo "revert-commit="
+      echo "transaction="
+      echo "report=$report"
+      echo "comment-file=$markdown"
+    } >>"$GITHUB_OUTPUT" || code=1
+  fi
+  return "$code"
 }
 
 # The token of the action is for the comment, and only the calls of gh below
@@ -25,11 +88,6 @@ fail() {
 comment_token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
 
-# jq reads a file .jq of the home directory before each program, and what is
-# defined there replaces what the program means by a name. A job before this
-# one can have left such a file where a runner is kept. Below /dev/null there
-# is none.
-jq() { HOME=/dev/null command jq "$@"; }
 # matches VALUE EXPRESSION tests in the locale C, whatever the job has set:
 # every test of a range of characters in this script is made with it.
 shared=$(dirname "${BASH_SOURCE[0]}")/shared.sh
@@ -41,7 +99,6 @@ comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
 matches "$comment_author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
 
-cmd=$INPUT_COMMAND
 case $cmd in
   plan | apply | land | status | reconcile | export | recover | rollback) ;;
   *) fail "command must be plan, apply, land, status, reconcile, export, recover, rollback, comment, approval, or merge" ;;
@@ -371,14 +428,14 @@ case $cmd in
     base_for "$base" fetch
     if [ "$cmd" = apply ] && [ -n "$INPUT_DIGEST" ] && [ "$INPUT_AUTO_APPROVE" != true ]; then
       # A digest is the approval of one commit, and whoever approved says
-      # which: the plan shows it beside the digest. Nothing stands in for it
-      # here. What is checked out, and the head of the pull request as the
-      # event has it, are the commit of now, which can be another one than
-      # was approved, and tfbraid would plan it, with the credentials of this
-      # job, before the digest could tell.
-      matches "$INPUT_HEAD" '^([0-9a-f]{40}|[0-9a-f]{64})$' ||
-        fail "with digest, set head to the commit that the approved plan was made of, with all 40 or 64 digits of its ID: the comment of the plan shows it beside the digest, and its report has it as head_sha. A branch, HEAD, or the head of the pull request can be another commit by now."
-      head=$INPUT_HEAD
+      # which. Nothing stands in for it here, also where head is empty: what
+      # is checked out, and the head of the pull request as the event has it,
+      # are the commit of now, which can be another one than was approved.
+      # What head has goes to tfbraid as it is. It refuses all but the whole
+      # ID of a commit, with PLAN_CHANGED, before it reads anything of a
+      # commit or runs anything. Every tfbraid that answers check-directory,
+      # which this script asked above, refuses that: none is older.
+      head=${INPUT_HEAD:-}
     else
       head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
     fi
@@ -763,7 +820,23 @@ fi
 if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ] || [ "$waits_for_approval" = true ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
-if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
+# Some blocked results are a mistake of the job or of its settings, which no
+# waiting mends, and the step fails for them whatever the input says
+# (DESIGN.md 13.11). A plan that was refused for settings of the repository, or
+# for a base name that can stand for more than one commit, was not made. An
+# apply with a digest whose head tfbraid does not take has neither a commit nor
+# a transaction in its report, which every PLAN_CHANGED after planning has.
+mistake=""
+if [ "$code" = 3 ] && [ "$cmd" = plan ]; then
+  codes=$(jq -rs '[.[] | .findings[]? | .code | select(. == "SETTINGS_IN_REPOSITORY" or . == "BASE_NOT_CLEAR")] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
+  [ -z "$codes" ] || mistake="nothing was planned, blocked by $codes"
+elif [ "$code" = 3 ] && [ "$cmd" = apply ]; then
+  unnamed=$(jq -r '.transaction == null and (.head_sha // "") == "" and any(.findings[]?; .code == "PLAN_CHANGED")' <<<"$report_json" 2>/dev/null) || unnamed=""
+  [ "$unnamed" != true ] || mistake="head is not the whole ID of the approved commit, so nothing was planned or applied (PLAN_CHANGED)"
+fi
+if [ -n "$mistake" ]; then
+  echo "::error title=tfbraid::$mistake: the step fails whatever fail-on-blocked says. See the report, and docs/usage/troubleshooting.md"
+elif [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
   if [ -n "$land_tx" ]; then
     echo "tfbraid: blocked: the base branch does not have the commit of the transaction, the clone of this job cannot tell whether it has, or its apply is not finished; see the report"
   elif [ "$cmd" = land ]; then

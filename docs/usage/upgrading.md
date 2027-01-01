@@ -6,6 +6,26 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.7.0 or older, if a job plans with the action: a step with
+`command: plan` whose report has `SETTINGS_IN_REPOSITORY` or `BASE_NOT_CLEAR` now
+fails, with exit code 3, whatever `fail-on-blocked` says. Nothing was planned in
+either case, and before, the step was green unless `fail-on-blocked` was `true`.
+The outputs, the report, and the comment are as they were: give a later step that
+reads them `if: ${{ !cancelled() }}`. See
+[When something goes wrong](troubleshooting.md).
+
+Upgrading from v0.7.0 or older, if a job or an agent reads the outputs of the
+action: where the action refuses before it runs the command, as for a shallow
+clone, the step now leaves the outputs `result` (`error`) and `exit-code`, and for
+every command but `export` a report and a comment file. A step with
+`command: apply` and `digest` whose `head` is missing or is not the whole ID of a
+commit is now answered by `tfbraid`: `blocked` with `PLAN_CHANGED` and exit code 3,
+where it ended with exit code 1. The step still fails, whatever `fail-on-blocked`
+says, and nothing is planned or applied. In a job with `github-token` and a pull
+request, that refusal now also replaces the comment of the apply on the pull
+request with its own text, where the step wrote nothing there before. See
+[the GitHub Action](github-actions.md).
+
 Upgrading from v0.6.0 or older, if a file with settings of AWS that a job uses has a
 `credential_process`, wherever that file is: while another commit than the base is
 checked out, as in a job for a pull request, the command is no longer compared with the
@@ -64,7 +84,9 @@ log names the file, or what the name can be, as before; the words around it are 
 the same. A job that tells a failure by exit code 1 has to take 3 for
 one as well. A step of the action with `command: plan` does not fail for a result
 `blocked` unless `fail-on-blocked` is `true`, so it no longer fails here: it has no
-digest, and nothing can be approved or applied from it. The steps with `apply`,
+digest, and nothing can be approved or applied from it. That held up to v0.7.0:
+from the next version such a plan step fails again (see "Upgrading from v0.7.0 or
+older" above). The steps with `apply`,
 `rollback`, and `reconcile` fail as before. `status`, `show`, `export`, `mode`, `land`,
 and `recover` end with the error and exit code 1 as they did. The schema of the report
 has the two codes, and the report keeps `schema_version` 1: a program that refuses a

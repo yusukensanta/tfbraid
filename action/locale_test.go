@@ -57,6 +57,7 @@ func scriptsOfTheAction(t *testing.T) map[string][]string {
 // This reads the scripts, since the machine of a test need not have a locale
 // that differs: the next test runs them where it has one.
 func TestScriptsTestRangesOnlyInMatches(t *testing.T) {
+	t.Parallel()
 	scripts := scriptsOfTheAction(t)
 	// The function is in shared.sh, and nowhere else.
 	if n := strings.Count(strings.Join(scripts["shared.sh"], "\n"), "\n"+matchesInC); n != 1 {
@@ -200,6 +201,7 @@ func localeWithOtherRanges(t *testing.T) []string {
 // locale or can make one. Where it cannot, the test before this one is what
 // holds the scripts to matches.
 func TestScriptsMatchInTheLocaleCWhereAnotherDiffers(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash is not installed")
 	}

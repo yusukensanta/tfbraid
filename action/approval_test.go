@@ -9,8 +9,10 @@ import (
 
 // An apply with a digest names the commit that was approved. Nothing stands
 // in for it: not what is checked out, and not the head of the pull request as
-// the event has it.
+// the event has it. tfbraid is given what head has, and refuses all but the
+// commit itself (TestTheBinaryRefusesAHeadWithADigest).
 func TestRunApplyWithDigestNeedsTheCommit(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string]map[string]string{
 		"no head":                          {},
 		"the head of the event":            {"PR_HEAD_SHA": approvedCommit, "PR_NUMBER": "7"},
@@ -24,17 +26,15 @@ func TestRunApplyWithDigestNeedsTheCommit(t *testing.T) {
 		"an ID with a line break and more": {"INPUT_HEAD": approvedCommit + "\nmain"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "apply")
 			a.env["INPUT_DIGEST"] = approvedDigest
 			for k, v := range set {
 				a.env[k] = v
 			}
 			out, code := a.run()
-			if code != 1 || !strings.Contains(out, "::error title=tfbraid::with digest, set head to the commit that the approved plan was made of") {
-				t.Errorf("exit %d\n%s", code, out)
-			}
-			if args := a.read("args"); args != "" {
-				t.Errorf("tfbraid was started: %s", args)
+			if args := a.read("args"); code != 0 || !strings.Contains(args, " -head "+a.env["INPUT_HEAD"]+" ") {
+				t.Errorf("exit %d, arguments of tfbraid: %q\n%s", code, args, out)
 			}
 		})
 	}
@@ -77,6 +77,7 @@ func TestRunApplyWithDigestNeedsTheCommit(t *testing.T) {
 // The plan gives the commit that it was made of as an output, beside the
 // digest: the two that an approval passes on to the apply.
 func TestRunGivesTheCommitOfThePlan(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "plan")
 	if out, code := a.run(); code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
