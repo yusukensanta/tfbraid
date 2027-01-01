@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
@@ -28,6 +30,9 @@ type planner struct {
 	workspace string
 	// base is nil if the base has no such root module.
 	base, head *engine.Dir
+	// observed is head with its calls sent through the proxy, for the plan that
+	// reads the real objects; nil without the proxy.
+	observed *engine.Dir
 	// rebound are the instances that the change gives another provider
 	// configuration (rebound). They are targets in every round.
 	rebound []string
@@ -63,6 +68,7 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 	final := filepath.Join(pl.tmp, "final.plan")
 	targets, own := pl.rebound, pl.rebound // of the rounds so far
 	in.Rebound = pl.rebound
+	reading := cmp.Or(pl.observed, pl.head)
 	for round := 1; ; round++ {
 		if in.Delta, err = discover.Diff(*in); err != nil {
 			return found, readings{}, err
@@ -83,10 +89,10 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 		switch {
 		case in.Delta.Exclusive != "":
 			logf("planning everything with refresh: %s", in.Delta.Exclusive)
-			in.Final, err = pl.plan(ctx, pl.head, final, engine.PlanOptions{Refresh: true})
+			in.Final, err = pl.plan(ctx, reading, final, engine.PlanOptions{Refresh: true})
 		case len(in.Delta.Targets) > 0:
 			logf("planning %d resources with refresh", len(in.Delta.Targets))
-			in.Final, err = pl.plan(ctx, pl.head, final, engine.PlanOptions{Refresh: true, Targets: in.Delta.Targets})
+			in.Final, err = pl.plan(ctx, reading, final, engine.PlanOptions{Refresh: true, Targets: in.Delta.Targets})
 		}
 		if err != nil {
 			return found, readings{}, err
@@ -255,7 +261,20 @@ func (pl planner) plan(ctx context.Context, dir *engine.Dir, file string, opt en
 	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	return planAndShow(ctx, dir, file, opt)
+	// Only the plan goes through the proxy: show needs none of it, and what an
+	// engine is given is given to what it starts.
+	if dir != pl.observed {
+		return planAndShow(ctx, dir, file, opt)
+	}
+	// The plan behind the proxy ends: after this, no certificate of the run is
+	// good, and no call of it could succeed.
+	bounded, cancel := context.WithTimeout(ctx, observedPlanBound)
+	defer cancel()
+	plan, err := planThenShow(bounded, dir, pl.head, file, opt)
+	if err != nil && ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+		err = errtext.Errorf("proxy: observe: the plan did not end in the time that the certificates of the proxy are good for, and was stopped: %w", err)
+	}
+	return plan, err
 }
 
 // union returns the strings of both lists, sorted and once each.

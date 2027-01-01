@@ -98,6 +98,16 @@ needs an object, `TFBRAID_S3_TEST_OBJECT=bucket/key`, and two profiles of the AW
 configuration: `TFBRAID_S3_TEST_MAY`, which may read it, and
 `TFBRAID_S3_TEST_MAY_NOT`.
 
+The proxy of `proxy: observe` with the AWS provider against moto. The test runs
+in a network namespace with loopback alone and refuses to run anywhere else,
+because a configuration can lead the provider around every proxy to AWS.
+`mirror.tfrc` is a CLI configuration with a filesystem mirror that has the
+provider; the script has the rest of what it needs at its top:
+
+```bash
+TFBRAID_TEST_ENGINE=tofu TF_CLI_CONFIG_FILE=mirror.tfrc e2e/observe.sh
+```
+
 The end-to-end test also needs the AWS CLI. As it is, it covers two pull
 requests at once, a change that is blocked, landing, a job that is killed and
 recovered, reconcile, and, against an emulator, two changes to one security

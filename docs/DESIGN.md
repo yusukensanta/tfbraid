@@ -14,7 +14,7 @@ This document describes the design, and not all of it is built. As of December
 | Recover | 13.7 | Built. It records who ran it. The GitHub Action runs it for one transaction, in a run started by hand or through the API (`command: recover`, 13.11); `-release`, `-state`, `-show`, and `-forget-base` are for a person at a machine. An entry stays, with a note, where the object was not found and the change gives its provider other settings or another alias, or where that cannot be told, and where an earlier change that was merged without an apply may have moved the object: settings are followed through locals, variables, module calls, and files of the repository, and not through credentials or the environment. Another object with the same ID in the new place is not taken for the old one. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. An object that is found by a name that types share is compared with the change (`import_check`), such as the engine of a cluster. What the attempt deleted, with a recorded end, stays out of the state whatever has its name since, but for the built-in provider. The built-in rules for AWS name import IDs for 64 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, and that object is another one than the attempt itself found there: an attempt records in the journal what it is about to write and what the state had (`write_planned`), so a retry has a "before" of its own. What is open is read from the last attempt and from what no recover has settled (`journal_settled`). An apply whose engine ended with a creation that has no end, could not write its state, or lost a provider, whose output was cut, or in which a creation failed after an interrupt, is left to recover (QUARANTINED) and not ended PARTIAL. An object that the change moves is read and committed under both addresses, and a replacement of a moved object is compared with the digest of that object in the journal. Recover writes nothing at an address that it leaves in doubt while the object there still exists, nor at one that a change gave another provider alias where that provider finds nothing. Not built: a digest of what identifies an object; a way to tell recover that a person looked and found nothing, short of `recover -release`. Not tested: a moved replacement whose old object is gone |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`, `mode`; `status -actor` and `-pr` list transactions that have ended, too; `show` prints the whole record of a transaction, with a schema of its own. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write of a type without a rule also claims the type as a whole, for strict mode, and the report and the comment of a plan name these types. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. A name and an ARN give one key where the rule has an `arn_name`, for functions, KMS keys, ECS clusters, secrets, database instances, and S3 buckets. The policy is the built-in one, with rules for 201 AWS types ([policy-aws.md](policy-aws.md)) for 36 types of Google Cloud ([policy-gcp.md](policy-gcp.md)), and for 58 types of Azure ([policy-azure.md](policy-azure.md)). Those for Google Cloud are checked against the schema of the provider and against plans that the provider itself made without an engine, and against no project. Those for Azure are checked against the schema and against plans that an engine made with the released provider, and against no subscription. `e2e/predicted` compares the calls of the AWS provider with the keys, against an emulator, before every release; its `types.txt` has the exceptions. `.tfbraid/policy.yaml` of the base commit goes over the built-in one. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, a run for Google Cloud or for Azure that compares the calls of the provider with the keys, the names of an object of Google Cloud read as one, the name and the ID of an object of Azure read as one (13.4) |
-| Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
+| Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Observing is built and experimental (`proxy: observe`), for S3, IAM, EC2, and STS of AWS: tried by hand against an emulator, not in CI and not against AWS. Guarding writes is not built |
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. A change of a provider alias is undone, too, also where it wrote nothing. A write that can meet another object than the state has, because the provider has other settings or another alias, is refused until it is accepted by its address. Tested with the built-in resource and a stand-in for a provider only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. The GitHub Action runs it for one transaction, in a run started by hand or through the API, and applies it by the digest of its plan only (`command: rollback`, 13.11); `-accept-loss` and `-auto-approve` are for a person at a machine, and so is the push of the revert commit, unless the workflow is given a job of its own for it; the action lands a rollback by its ID (`command: land` with `tx`, 13.11), and refuses a landing that the clone cannot check (`land -checked`, 13.7): a rollback of a merged change lands from the action only where the revert commit was pushed to a branch of origin, and otherwise at a machine. The workflow that lands a rollback and the job that pushes have not run on GitHub. Not built: dependents by real object, undoing side effects |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. After a merge without an apply that gave a provider other settings, it reads with the earlier ones as well, and keeps and reports what is still there or cannot be looked for, until a person says `-accept-loss`; a squash of such a change with other commits before it can leave entries kept (13.9). `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`, which also counts the differences that the runs of reconcile put down to `outside`, for each run and in sum; no rate and no switch uses that number. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
 | `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `lfs`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus, with the differences from outside that reconcile found |
@@ -111,7 +111,14 @@ Terraform sends no write calls while planning, so writes cannot be observed
 before apply. Verification has three layers (13.5):
 1. **Predict**, before reserving: derive the real resource IDs, parent objects,
    and natural names each planned change will touch. Required; blocks.
-2. **Observe reads**, during plan, through an optional proxy.
+2. **Observe reads**, during plan, through an optional proxy. Only the plan
+   with refresh of the head (13.1 step 3) goes through it, also where `apply`,
+   `rollback`, and the repair of `reconcile` plan. Not observed: the plans of
+   base and head without refresh, which read every data source of the state, so
+   that a change would wait for whoever writes any of them; `init`, which
+   fetches what no plan depends on; the engine on the shared state, which only
+   reads the state; the refresh that brings the private state up to date, which
+   reads what the plan with refresh has read; `show`; and the apply.
 3. **Guard writes**, during apply, through an optional proxy that sees each call
    before it is forwarded and can refuse one on an ID reserved by someone else.
 
@@ -467,7 +474,7 @@ that changes the configuration is not built: 13.9.
 | Footprint | Plan JSON, plus hashicorp/hcl for symbols | Plan JSON is documented and versioned; DOT output is not |
 | Coordination and log | Interface with SQLite, object storage, Postgres | 13.6: each fits a deployment; all need only compare-and-swap |
 | State access | `state pull` / `state push` | Works on every backend and respects its lock and encryption |
-| Observation | HTTPS proxy (optional) | Provider-agnostic; checked with the AWS provider |
+| Observation | HTTPS proxy (optional, experimental) | Provider-agnostic in principle; decodes four services of AWS. Tried by hand with the AWS provider against an emulator, not in CI and not against AWS |
 | CI integration | GitHub Actions first | Matches the first users |
 | Testing | `terraform_data` for protocol tests, moto for AWS | Protocol tests need no network or credentials |
 | Tracing | OpenTelemetry, one trace per transaction (built; below) | Off by default; no phone-home |
@@ -3236,8 +3243,85 @@ keep apart the creations of two such objects and no later change of them. Taking
 the region into the `id` too would lose what belongs to the object, whose own
 plan names it by the name alone.
 
-**Layer 2, observe reads (optional).** An HTTPS proxy with a per-run CA records
-calls during plan. It widens R with objects read by data sources and refresh.
+**Layer 2, observe reads (optional).** With `proxy: observe`, an HTTPS proxy
+with a per-run CA (`internal/proxy`) records calls during plan. It widens R with
+objects read by data sources and refresh.
+- **Which plan.** Only the plan with refresh (13.1 step 3), in `plan` and in the
+  planning of `apply`, `rollback`, and the repair of `reconcile`, so that the
+  reservation has what the forecast had. It reads what the change depends on.
+  The plans of base and head read every data source of the state, and through
+  the proxy a change would conflict with whoever writes any of them.
+- **The way there and on.** The engine of that plan gets `HTTPS_PROXY` and
+  `AWS_CA_BUNDLE`, and the rest of the job's environment as it is: what the job
+  reaches directly, or over plain HTTP through a proxy of its own, such as where
+  its credentials come from, it still does. The proxy sends on by the job's
+  `HTTPS_PROXY` and `NO_PROXY`. It verifies a server with the certificates of
+  the job's `AWS_CA_BUNDLE`, or else with those of the system, and a server that
+  fails ends the call.
+- **A `NO_PROXY` that covers AWS.** Where an entry is `*`, a domain above
+  `amazonaws.com`, `amazonaws.com.cn`, or `api.aws`, or one of them, or a host or
+  region of the four services under them, the engine goes there around the
+  proxy. What is read is then not known, and the change holds the whole state,
+  with a reason that names `NO_PROXY` and not its value. The value is read as Go
+  reads it; entries that are addresses cover no name.
+- **A proxy that fails.** If it cannot start, or stops while the plan is made,
+  the command ends with an error: the base branch asked for observation.
+- **Bounds.** A tunnel opens, the answer of a proxy of the job included, within
+  30 seconds; a server begins its answer within 5 minutes; a client sends the
+  body of a decoded call within 30 seconds; and the observed plan as a whole
+  ends within 12 hours, as long as its certificates are good, or is stopped and
+  refused.
+- **Which hosts.** Those whose calls are decoded: S3, IAM, EC2, and STS of AWS,
+  each by the whole form of its names, S3 first, since the name of a bucket can
+  be anything. Every other connection is passed on as a tunnel that the proxy
+  cannot read. A request whose `Host`, or whose name in the TLS handshake, is
+  another than the host of its connection is answered with 421: it would read
+  one object and be recorded as another. No tunnel leads to the machine itself,
+  to its link, or to where EC2 serves metadata over IPv6, by the address that a
+  name resolves to. With a proxy of the job on the way, that proxy resolves the
+  names, so there the refusal is hygiene and no boundary. An intercepted host is
+  not looked up before the call is sent on.
+- **The CA** has critical name constraints for `.amazonaws.com`,
+  `.amazonaws.com.cn`, and `.api.aws`, and is good for 12 hours, twice the
+  longest job on a runner that GitHub hosts. A longer plan fails.
+- **Which keys.** Those of layer 1, made by the same code, in mode `r`: the ID,
+  the name that an ARN holds (`arn_name`), the natural key where it is the name,
+  the type under `same_as`, and bucket and key of an object. A key that the
+  change claims already is not added again.
+- **What is not decoded adds nothing.** A call that names no object by its ID
+  or name, such as a search by tags, a call of another service, and every
+  tunnel are counted in the log. The read set is then what it is without the
+  proxy; claiming the whole state for each would block nearly every change.
+- **The ID in reports** of an object that was seen being read is always the
+  digest of "Keys that people see", also for a type that a rule names: a request
+  does not say that the configuration marks the value as sensitive. A
+  reservation stores the key as it is, so that it meets that of a write.
+- **Sensitive values.** The IDs that were seen are compared, without regard to
+  upper and lower case, with every text and number that the plans of base, head,
+  and refresh mark as sensitive, those of their prior states among them, and with
+  the values of variables that are declared sensitive. An ID, or the bucket or
+  key of an object, is named by such a value where
+  - it is the value;
+  - the value is an ARN or a path, and the ID is its last part; or
+  - a part of the ID between `/` and `:` is the value.
+  The last two count for parts of 8 characters or more: a shorter one, such as
+  `prod`, is a part of too many names. The fixed fields of an ARN (partition,
+  service, region, account, type of resource) are no parts. Then no key is made
+  of the ID and the change holds the whole state, as for a sensitive value of a
+  write (layer 1); the reason names the address and the path that carry the mark,
+  and not the value. Stored as it is, as for the keys of writes: an ID that
+  nothing marks; one that has a marked value shorter than 8 characters as a part
+  only; one that contains a marked value within a part, or a part of a marked
+  value other than its last; and one that a provider derives from a marked value
+  in another form.
+- **A bound.** A run keeps at most 3000 objects, some 12,000 claims, about what
+  is measured below for 2,000 writes. Every program that the engine starts has
+  the password of the proxy and could else fill the registry. A plan that reads
+  more holds the whole state, and the reason says how many objects its calls
+  named.
+- **Nothing more is stored.** The reads are claims of the footprint, which the
+  report has and a reservation stores. A plan writes nothing to the coordinator,
+  and `tx_api_calls` is not written. The claims are not in the plan digest.
 
 **Layer 3, guard writes (optional).** During apply the same proxy maps each
 write call to a real ID and compares it with the reservation:
@@ -7197,7 +7281,7 @@ Limits of the rates:
 | A pull request keeps strict mode from coming, or takes it away | The stored mode is in no file: nothing that is merged lifts it. `mode` and the rules of `.tfbraid/` count from the base branch (13.11), so a change to them counts after its merge: one that is merged can take `mode: strict` out of the file, or give a type a rule and so end that its changes run one at a time. Review `.tfbraid/` like the workflows. Left: many small changes that land make the rate smaller; a pull request whose applied commit is gone from the clone is not at fault for what it left (13.9); drift that shows as `outside`, as through a second address of one object, is in no rate (13.9); and the code of an approved commit runs with the credentials of the apply, which may write the registry |
 | A scheduled run of reconcile, or a plan, an apply, or a recover, runs the code of a commit that nobody approved | Each reads an object that it does not find with the configuration that it was made with (13.9; 13.1, "An object that is not found"; 13.7). It takes commits from the history of the base branch, and what the journal says was applied to one of them. Who may write the coordinator can add an event that names another commit, such as one of a fork that the clone has: its providers and programs then run in that job, which may read every resource and write the state. That is no more than an apply gives who may write the coordinator and start one, but it needs no apply: give that right to the role of the applies alone |
 | Who switched strict mode off is not who the record says | The name and the kind of an actor are what the command was given. The record is evidence against mistakes. Who may switch is who may write the coordinator: give that right to the role of the applies and to people who may decide this, and to no job that plans |
-| Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
+| Proxy sees credentials in transit | Runs in the job. It listens on loopback only and takes calls only with a password of the run, which the engine has in `HTTPS_PROXY`. The key of its CA is in memory; the private workspace has the certificate alone. It intercepts only the services whose calls it decodes, and stores, logs, and reports nothing of a header or a body but the type and the ID of an object. Whether it runs is read from the base commit. Left: code of the change that runs during the plan has the password, and can add reads; with `https_proxy` or `no_proxy` in a provider block, which holds the whole state like any change of those settings, it can lead around the proxy |
 | A name that is not who it says | The actor of a transaction, and of a recovery, is what `-actor` or the environment of the job said. It is a record for people, and nothing is allowed or refused by it. Who may do what is decided by the roles of the store and of the backend; what was approved is in `approval_checked`. Left: tfbraid authenticates nobody |
 | Forged reservations | Coordinator prefix writable only by the apply role |
 | A landing job asks origin for a commit that somebody chose | `land -checked` of a rollback fetches the commits of the change that was rolled back by the IDs that the coordinator has (13.7, "Landing"). Who may write the coordinator chooses which IDs the job asks origin for, with the credentials of that job. Only a whole ID of a commit is asked for, only from origin, and it adds objects and no ref. No program of a fetched commit runs: nothing of it is checked out. Give the right to write the coordinator to the role of the applies alone |
@@ -8143,8 +8227,10 @@ lfs:
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
 that tfbraid does not know is an error with its line, and the log names it (13.10), and so is a `version`
 other than 1: whoever wrote the field expects something of it. `apply_on:
-merge` and `proxy: observe` or `enforce` are refused as not
-built yet, for the same reason. `mode: strict` turns strict mode on for every
+merge` and `proxy: enforce` are refused as not
+built yet, for the same reason. `proxy: observe` is layer 2 of 13.5; there is
+no option and no variable for it, and tfbraid up to this one refuses the value.
+`mode: strict` turns strict mode on for every
 command that plans or reserves on this base commit, whatever the coordinator has stored
 (13.9); there is no option and no variable for it. tfbraid up to v0.2.8
 refuses the value. A link in place of the file is refused.
@@ -8714,6 +8800,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord/resend` | sends a request of such a client again where that can help: the waits, and when it gives up | nothing |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/isolate` | runs an engine in namespaces of its own, and with credentials of its own (13.10); Linux, and refuses elsewhere | errtext |
+| `internal/proxy` | the HTTPS proxy of a plan, its CA, and the decoding of calls to the objects read (13.5, layer 2) | nothing |
 | `internal/regular` | reads files where code of a change may have put a link or a pipe in their place (13.10) | nothing |
 | `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
