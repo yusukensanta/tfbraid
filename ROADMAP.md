@@ -310,9 +310,9 @@ and landings.
 Optional, for those who want a second net below prediction: a proxy in the
 job that sees the provider's calls. And what needs a trial on real accounts.
 
-- [ ] Proxy: record what a plan reads ([#47](https://github.com/yusukensanta/tfbraid/issues/47))
+- [x] Proxy: record what a plan reads ([#47](https://github.com/yusukensanta/tfbraid/issues/47)): experimental, for four services of AWS; tried against an emulator, not against AWS
 - [ ] Proxy: refuse writes to what others hold ([#48](https://github.com/yusukensanta/tfbraid/issues/48))
-- [ ] OpenTelemetry traces ([#49](https://github.com/yusukensanta/tfbraid/issues/49))
+- [x] OpenTelemetry traces ([#49](https://github.com/yusukensanta/tfbraid/issues/49)): not tried against a real collector
 - [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
 
 ## v1.0.0: Stable
