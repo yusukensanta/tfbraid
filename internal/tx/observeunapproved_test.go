@@ -2,6 +2,7 @@ package tx
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/tls"
 	"crypto/x509"
 	"net/http"
@@ -99,5 +100,5 @@ func TestReadAsAProvider(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(bundle)
 	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(at), TLSClientConfig: &tls.Config{RootCAs: roots}}}
-	get(t, c, "https://iam.amazonaws.com/?Action=GetRole&RoleName=app")
+	get(t, c, "https://iam.amazonaws.com/?Action=GetRole&RoleName="+cmp.Or(os.Getenv("TFBRAID_TEST_ROLE"), "app"))
 }
