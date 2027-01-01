@@ -33,6 +33,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/trace"
 	"github.com/yusukensanta/tfbraid/internal/tx"
 )
 
@@ -282,6 +283,10 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		return err
 	}
 	c.settings = rev
+	// The files that the environment names for tracing: before anything of a
+	// change runs, which could write others, and after the check of the
+	// settings of git that a plan with -isolate makes before it runs git.
+	trace.From(ctx).Load(ctx, dir)
 	file, commit, err := config.Load(ctx, dir, rev)
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
@@ -540,6 +545,9 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 			}
 		}
 	}
+	// The result that the command ends with. It is sent when every store is
+	// closed and the report is written (run). Nothing of it is in the report.
+	trace.From(ctx).Report(rep)
 	if *c.markdown != "" {
 		if err := os.WriteFile(*c.markdown, []byte(rep.Markdown()), 0o644); err != nil {
 			c.logf("%v", err)
@@ -946,6 +954,7 @@ exit code is 3. -digest and -auto-approve exclude each other.`, stdout, stderr)
 		if rep, refused := opt.RefuseHead(ctx); refused {
 			return rep, nil
 		}
+		trace.From(ctx).Approved(opt.Digest)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return c.refused(err)
 		}
@@ -1198,6 +1207,7 @@ in the repository.`, stdout, stderr)
 		if opt.Actor, err = parseActor(*actor); err != nil {
 			return report.Report{}, err
 		}
+		trace.From(ctx).Approved(opt.Digest)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return c.refused(err)
 		}
@@ -1283,6 +1293,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		if opt.Actor, err = parseActor(*actor); err != nil {
 			return report.Report{}, err
 		}
+		trace.From(ctx).Approved(opt.Digest)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return c.refused(err)
 		}

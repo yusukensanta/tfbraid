@@ -1,6 +1,6 @@
 # Measuring, and finding out what happened
 
-Part of [Using tfbraid](../usage.md). The rates that `tfbraid export` prints, and where the evidence of a change is.
+Part of [Using tfbraid](../usage.md). The rates that `tfbraid export` prints, where the evidence of a change is, and traces that show where its time went.
 
 ## Measuring
 
@@ -469,3 +469,119 @@ are deleted when the command ends, unless you named a place to keep a state.
 The source of a module in the log of an apply is printed without its user
 and without its query but for `ref`, and the journal has only a digest of
 it.
+
+## Tracing
+
+`plan`, `apply`, `land`, `rollback`, `recover`, and `reconcile` can send an
+OpenTelemetry trace. It is off until the environment of the job names an
+endpoint, and nothing in the repository can name one:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com:4318
+export OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20$TOKEN"   # if the collector wants one
+tfbraid apply -base origin/main -head "$COMMIT" -digest "$DIGEST"
+```
+
+**tfbraid sends OTLP as JSON over HTTP** (`http/json`), and no other protocol.
+The specification's default for an unset protocol is protobuf; tfbraid sends
+JSON all the same, so the receiver has to take it, as the OTLP receiver of the
+OpenTelemetry Collector does on port 4318. Check this for a vendor's endpoint.
+
+### Variables
+
+These are read, and no other variable of OpenTelemetry. Where there is a form
+with `_TRACES_`, such as `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, it goes in place
+of the other.
+
+| Variable | What it does |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the `http` or `https` URL of the collector; `/v1/traces` is added to its path |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | the URL of traces, used as it is |
+| `OTEL_EXPORTER_OTLP_HEADERS` | `name=value,name=value`, a value percent-encoded. Not `Connection`, `Content-Encoding`, `Accept-Encoding`, `Expect`, `Proxy-Authorization`, `Proxy-Connection`, `Keep-Alive`, `TE`, `Trailer`, or `Upgrade`; `Content-Type`, `User-Agent`, and `Host` are tfbraid's |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | a file of PEM certificates; it alone is then trusted, for the collector and for an `https` proxy |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `..._CLIENT_KEY` | the client certificate and its key, both or neither |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` or `none` (the default) |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | unset or `http/json`; with any other value nothing is sent |
+| `OTEL_SDK_DISABLED` | `true` switches tracing off |
+| `OTEL_TRACES_EXPORTER` | a list without `otlp`, such as `none`, switches tracing off |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | the name of the service, `tfbraid` by default, and other attributes of it. Where one entry of the list cannot be read, none of the list is sent |
+
+The words of these values, such as `otlp`, `http/json`, and `gzip`, are matched
+without regard to case. A value of `OTEL_TRACES_EXPORTER` or of the compression
+that tfbraid does not know is one line of the log.
+
+The spans and the headers go through the proxy that `HTTP_PROXY`,
+`HTTPS_PROXY`, and `NO_PROXY` (or their lowercase forms) name, which has to be
+an `http` or `https` proxy; a loopback address is never reached through one.
+Without `OTEL_EXPORTER_OTLP_CERTIFICATE` the roots of the system are trusted.
+`SSL_CERT_FILE` and `SSL_CERT_DIR` change these as for every TLS connection of
+tfbraid, and are not checked against the checkout.
+
+**Nothing is sent, and one line of the log says why,** if the endpoint is no
+`http` or `https` URL, has a user or a password in it, the list of headers
+cannot be read, or a file of TLS may not be used. The files have to be files of
+the job: not one that a repository tracks, nor one in the checkout or the
+workspace of the job, and it has to be readable and at most 1 MiB. They are read
+before anything of the change runs. Where such a file is named, a command that
+ends before it reads its settings sends no trace and says nothing about it.
+
+**Time and failures.** The spans are sent once, after the report, within 5
+seconds in all, whatever the environment says, over HTTP/1.1 and one
+connection. Nothing is tried again and no redirect is followed. A failure is one
+line of the log, which says how many of the requests were sent; the exit code
+and the report are as without tracing. An interrupt or a signal to terminate
+that arrives during the export ends it at once; one that ended the command
+before leaves the export its 5 seconds. A command that is killed sends
+nothing.
+
+### What is in a trace
+
+**One trace for a transaction.** The apply, the landing, and a recover of one
+transaction are in one trace, though they run in different jobs. Its ID is a
+hash of the transaction ID. Each command is a span of it (`tfbraid apply`,
+`tfbraid land`), and they are children of a span that nobody sends: a backend
+shows them side by side, and may say that the root span is missing. The times
+come from the clock of each job, so where the clocks differ, the commands do
+not line up exactly.
+
+A `tfbraid plan` is not of a transaction yet: the ID in its report is never
+registered. Its trace goes by the plan digest, and the apply that is given this
+digest has a link to it. So does the trace of an apply without `-digest` and
+`-auto-approve`, which only asks for the approval of its plan. A rollback is a
+transaction of its own, with a link to the trace of the one that it undoes.
+
+| Span | What it covers |
+|---|---|
+| `tfbraid <command>` | the command: `tfbraid.result`, `tfbraid.exit_code`, `tfbraid.writes`, `tfbraid.findings`, `tfbraid.findings.blocking`, `tfbraid.engine.name`, `tfbraid.engine.version`, `tfbraid.resources.omitted`, `tfbraid.rollback.reverts` |
+| `plan` | the plan, which an apply and a rollback make again |
+| `reserve` | the reservation, with the time in the queue |
+| `apply` | the engine applying the plan |
+| `resource` | one resource of it: `tfbraid.resource.address`, `tfbraid.resource.type`, `tfbraid.resource.action` |
+| `commit` | writing the state to the backend |
+
+Every span has `tfbraid.command`, and `tfbraid.transaction.id` where the report
+of the command names a transaction. `land`, `recover`, and `reconcile` without
+`-apply` have the span of the command only.
+
+A span holds no attribute value and no ID of a resource, and no text that the
+engine printed. An address has its modules, type, and name, and a number of
+`count`; a key that is a string, such as `["alice@example.com"]`, is replaced by
+a keyed digest of it, `[hmac:…]`, the same for the same key on every resource
+of every command that has the same coordinator. The names of modules and
+resources are sent as they are. `(withheld)` stands for an address that cannot
+be read, for a type that is no plain word, and for a key where there is no
+digest key. At most 10,000 resources have a span, and
+`tfbraid.resources.omitted` counts the others.
+
+### What a trace is not
+
+**A trace is no evidence.** Its IDs are computed from transaction IDs and plan
+digests, which comments on pull requests show, so whoever can write to the
+backend can add spans to the trace of a transaction. What happened is in the
+journal ([Finding out what happened](#finding-out-what-happened)).
+
+A token of the collector in `OTEL_EXPORTER_OTLP_HEADERS` is a variable of the
+job like any other: the engine and the code of the change can read it. Give a
+job that plans no token, or one of its own that can only write. With
+[`plan -isolate`](isolation.md#running-the-engine-apart) the engine gets no
+`OTEL_` variable, unless `-isolate-env` names it.
