@@ -1718,6 +1718,24 @@ jobs.
   next action has no command: the commit that the name stands for now is the
   one that must not be taken for the approved one. With `-auto-approve`
   nobody approved a commit, and a name is taken as it is.
+- **No approval yet.** An apply that is given neither `-digest` nor
+  `-auto-approve` is a question, in the three commands that apply alike
+  (decided 29 December 2026): it plans, and answers `blocked`, exit code 3,
+  with `PLAN_CHANGED`, the transaction as `PLANNED`, and the digest. Nothing
+  is reserved, no place in a queue is taken, nothing is applied, and no
+  attempt is measured. For a change the report has what an approval takes from
+  the report of a plan: the writes, the digest, `head_sha`, and `apply_command`, and the next action `reapprove` has the same
+  apply as its command, so that an agent has the commit and the digest in one
+  answer. It is not the whole report of `plan`: the apply ends before it asks
+  what the coordinator would answer to a reservation, so it has no forecast of
+  conflicts and no `mode`. The head may be a name there, since no approval binds a commit yet;
+  the command names the commit that it stood for. A change with nothing to do
+  has nothing to approve, as its plan has no digest: it ends `ok`. Up to
+  v0.7.0 an apply without either was an error of usage, exit code 1.
+  `-digest` together with `-auto-approve` is an error in all three, and
+  nothing is planned: one says which plan, the other says any, and a caller
+  that gave a digest must not have it passed over. Up to v0.7.0
+  `-auto-approve` won.
   - *The object decides, not the form.* The head must have the form of a
     full ID, 40 or 64 lowercase hexadecimal digits, and git must resolve it
     to that very ID. In a repository of SHA-1, 64 such digits are a name that
@@ -2239,7 +2257,8 @@ anything from it, and the registry does not know it.
   reservation, or a second plan that failed or no longer merges.
 - **Not recorded:** a run that ended before that point, because its plan
   failed, is not supported, or changes nothing; and a run without a digest and
-  without `-auto-approve`, such as the first run of a rollback. It asks what
+  without `-auto-approve`, such as the first run of a rollback or an apply
+  that asks for its plan. It asks what
   there is to approve, and had no approval that could have been invalidated.
 - **Written once**, when the run ends, whatever the result and also after an
   interrupt. If it cannot be stored, that is a warning and never an error of
@@ -7083,7 +7102,7 @@ Limits of the rates:
 
 | Threat | Measure |
 |---|---|
-| Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval. An apply plans as well, with its own credentials: with `-digest` it plans the commit that was approved and no other, because the head is given as the full ID of that commit and a name that can move is refused before an engine starts (13.2). Left: what init fetches for that commit can be newer than at the approval, and runs once for the plan before the digest says so; a lock file in the commit, and modules named by a commit or an exact version, close it. With `-auto-approve` whatever the head stands for is planned and applied |
+| Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval. An apply plans as well, with its own credentials: with `-digest` it plans the commit that was approved and no other, because the head is given as the full ID of that commit and a name that can move is refused before an engine starts (13.2). Left: what init fetches for that commit can be newer than at the approval, and runs once for the plan before the digest says so; a lock file in the commit, and modules named by a commit or an exact version, close it. With `-auto-approve` whatever the head stands for is planned and applied. Without `-digest` and `-auto-approve` whatever the head stands for is planned, with the credentials of the apply, and nothing is applied (13.2, "No approval yet"): a job that has those credentials is given the commit and the digest of an approval, or is not started. The GitHub Action refuses such a step before it runs tfbraid (13.11) |
 | The state names a provider that no configuration names, and tfbraid installs and starts it (13.7, "Providers of the state") | Whoever can write the state can name any source address there. That is no new way in: `init` in the directory of the user fetches the same provider for the same state, by the same rules (`provider_installation`, signatures, the hashes of a lock file), and who can write the state can already have real objects changed or destroyed. tfbraid fetches it with `init` of the engine and in no other way, names it in the log, and has its version in the digest and in the record of what an apply ran with. Limit: a plan job starts it before anyone approved anything. A mirror or `include` and `exclude` in the CLI configuration of the engine limit which providers can be installed at all |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role. The digest covers the writes, the tree of the head commit, and what init fetched for it (the versions of the providers, the downloaded modules), and what the filters of git, such as Git LFS, made of its files, so what a provisioner, an external program, or an action runs cannot change after the approval and keep the digest (13.2). Configuration that a filter changes in more than its line endings is refused, and the note of a plan that runs such code says if filters changed other files. A plan that runs such code says so in a note. Left: of a provider the version is bound and not the content, unless the commit has the lock file; `.git` of a downloaded module, a module outside the repository, the inputs outside git, and what code fetches while it runs are not bound; the tree ID is SHA-1 unless the repository uses SHA-256. A digest of v0.2.4 or older matches no plan of a change |
 | A change points the private workspace at the real backend, and its apply writes the shared state outside the commit protocol | An override file with a `backend`, `cloud`, or `state_store` block, in any form that an engine reads, is refused before init, and so is any entry under a name that begins with `tfbraid_override.`; after init the recorded backend must be the local one of tfbraid, or nothing is planned (13.7). The options of `TF_CLI_ARGS` that choose a backend are refused (13.6). Left: a way to choose a backend that a later engine adds and that neither check knows |
@@ -7485,7 +7504,10 @@ and may be where its provider looked before (13.1, "An object that is not found"
 `-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
-continued. With `-digest`, `-head` is the commit that was approved, by its
+continued. Without `-digest` and `-auto-approve` it plans and ends `blocked`, with
+exit code 3 and `PLAN_CHANGED`, as a rollback and a repair do (13.2, "No approval
+yet"). `-digest` and `-auto-approve` together are an error, here, for `rollback`, and
+for `reconcile -apply`. With `-digest`, `-head` is the commit that was approved, by its
 full ID (13.2): the report of a plan has it as `head_sha`, with the whole
 apply as `apply_command`, and the comment shows both. Any other head, also
 one that has the form of an ID and that git resolves to another object, is
@@ -8011,6 +8033,7 @@ Every command but `export` and `show`, whose output is no report, takes
 `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [a plan to approve](spec/examples/plan.json),
+[an apply without an approval](spec/examples/apply-not-approved.json),
 [blocked](spec/examples/blocked.json),
 [blocked, with the time to try again](spec/examples/blocked-reserved.json),
 [a stale base](spec/examples/stale-base.json),
@@ -8116,6 +8139,17 @@ several root modules each of them needs what the file lists. The file is read
 from the base commit like the rest of it; for `recover` see 13.7. The GitHub
 Action has the input `inputs`, one path on each line, which it passes on as
 `-input` options to `plan` and `apply`.
+
+**The GitHub Action and an apply without an approval.** With `command: apply`,
+an empty `digest`, or one of white space alone, and `auto-approve` not `true`,
+the script of the action refuses, and tfbraid is not started for the apply.
+tfbraid would plan the head of the pull request and answer with the digest
+(13.2, "No approval yet"), in the job of the apply and with its credentials,
+which is what the approval is there to prevent. The refusal leaves what every
+refusal of the script leaves. `rollback`, and `reconcile` with `apply-base`,
+are not refused without a digest: that run is how the action plans them for
+their approval, and what they plan is made from the base branch, not from the
+head of a pull request.
 
 **The GitHub Action and an approval.** For `apply` with `digest`, the action
 passes the input `head` on as it is, and `tfbraid` takes only the full ID of a

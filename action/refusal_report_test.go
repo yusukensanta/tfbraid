@@ -158,6 +158,7 @@ var scriptRefusals = map[string]struct {
 		git: "git commit -q --allow-empty -m c", want: "not of the base branch: land after the merge",
 	},
 	"no pr":                  {command: "land", set: map[string]string{"INPUT_PR": ""}, want: "set pr: the pull request"},
+	"no approval":            {command: "apply", want: "command apply needs an approval"},
 	"no base":                {command: "plan", set: map[string]string{"INPUT_BASE": ""}, want: "set base: the commit of the base branch"},
 	"shallow":                {command: "plan", git: shallow, want: "so the base branch is missing"},
 	"land tx on a push":      {command: "land", set: map[string]string{"INPUT_TX": recoveredTx}, want: "land with tx is for a run started by hand"},

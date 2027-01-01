@@ -22,7 +22,7 @@ plan. Nothing is reserved or applied. Then approve it:
 tfbraid rollback <tx> -digest sha256:... -wait 15m -actor agent:my-bot
 ```
 
-`-auto-approve` does both at once. `-base` names the base branch if the
+`-auto-approve` does both at once, and is not given together with `-digest`. `-base` names the base branch if the
 checkout is another one, and `-input` is as for an apply. `-json` prints the
 report ([example](../spec/examples/rollback.json)). The repository needs
 the commits of the transaction; for a pull request whose branch is gone:
@@ -272,7 +272,7 @@ finding `PLAN_CHANGED` says that nothing is reserved or applied, and
 `transaction.plan_digest` is the digest to approve
 ([example](../spec/examples/reconcile-apply.json)). The second applies if the
 plan still has that digest. `-auto-approve` applies whatever the plan is, in
-one run. `-actor kind:name` says on whose word, as for an apply.
+one run; together with `-digest` it is an error. `-actor kind:name` says on whose word, as for an apply.
 
 The repair applies the base branch itself, so nothing waits for a merge: its
 transaction ends LANDED in the same run, and the applied addresses are
