@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -14,19 +15,39 @@ import (
 // that passed the conflict check, only while the transaction is APPLYING, and
 // only by its holder.
 
+// errForgotten is of a transaction whose state is older than what the registry
+// still knows to have landed.
+var errForgotten = errors.New("what has landed since the state was read is not all known any more")
+
 // Conflicting returns the transactions that hold something in conflict with
-// claims, other than the transaction id. A ticket in the queue holds nothing.
+// claims, other than the transaction id, and those that wrote such a thing and
+// landed after the state of that transaction was read: Reserve calls its plan
+// stale for them. A ticket in the queue holds nothing and is not looked at.
 func Conflicting(reg Registry, id string, claims []footprint.Claim) ([]Blocker, error) {
 	mine, err := footprint.New(claims)
 	if err != nil {
 		return nil, err
 	}
+	var snapshot int64
+	if i := reg.index(id); i >= 0 {
+		snapshot = reg.Txs[i].SnapshotSeq
+		if snapshot < reg.Floor {
+			return nil, errForgotten
+		}
+	}
 	var out []Blocker
 	for _, other := range reg.Txs {
-		if other.ID == id || !other.Status.Holds() {
+		claimed := other.Claims
+		switch {
+		case other.ID == id:
+			continue
+		case other.Status == Landed && other.ReleasedSeq > snapshot:
+			// What it only read changed nothing.
+			claimed = slices.DeleteFunc(slices.Clone(claimed), func(c footprint.Claim) bool { return c.Mode == footprint.Read })
+		case !other.Status.Holds():
 			continue
 		}
-		conflicts, err := against(mine, other.ID, other.Claims)
+		conflicts, err := against(mine, other.ID, claimed)
 		if err != nil {
 			return nil, err
 		}

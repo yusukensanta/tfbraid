@@ -107,7 +107,7 @@ func TestGuardAsksOnlyForWhatWasNotPredicted(t *testing.T) {
 	if len(claims) <= before || at < 0 || claims[at].Mode != footprint.Write || claims[at].Reason != verify.ObservedWrite+": IAM" {
 		t.Errorf("not claimed: %+v", claims)
 	}
-	findings, refused := g.findings(verify.Shown{Policy: builtinPolicy(t), Secret: []byte("k")}, []string{"tfbraid", "apply"})
+	findings, refused := g.findings(registry.Registry{}, verify.Shown{Policy: builtinPolicy(t), Secret: []byte("k")}, []string{"tfbraid", "apply"})
 	if refused || len(findings) != 1 || findings[0].Code != "UNPREDICTED_CALL" || findings[0].Blocking ||
 		findings[0].NextActions[0].Action != "ask_human" || !slices.Equal(findings[0].NextActions[0].Command, []string{"tfbraid", "reconcile"}) {
 		t.Fatalf("%t %+v", refused, findings)
@@ -133,7 +133,7 @@ func TestGuardTellsAChildFromItsParent(t *testing.T) {
 	if !writeRole(g, "app", false) {
 		t.Error("the role itself was written while another adds to it")
 	}
-	findings, refused := g.findings(verify.Shown{}, []string{"tfbraid", "apply", "-tx", mine})
+	findings, refused := g.findings(registry.Registry{}, verify.Shown{}, []string{"tfbraid", "apply", "-tx", mine})
 	if !refused || len(findings) != 1 || findings[0].Code != "REAL_RESOURCE" || !findings[0].Blocking ||
 		len(findings[0].ConflictsWith) != 1 || findings[0].ConflictsWith[0].Tx != other {
 		t.Fatalf("%t %+v", refused, findings)
@@ -160,7 +160,7 @@ func TestGuardOfWhatAnotherHolds(t *testing.T) {
 		if len(footprintOf(t, c, mine)) != before {
 			t.Errorf("enforce %t: claimed what another holds", enforce)
 		}
-		findings, refused := g.findings(verify.Shown{}, []string{"tfbraid", "apply"})
+		findings, refused := g.findings(registry.Registry{}, verify.Shown{}, []string{"tfbraid", "apply"})
 		code, blocking := "UNPREDICTED_CALL", false
 		if enforce {
 			code, blocking = "REAL_RESOURCE", true
@@ -202,7 +202,7 @@ func TestGuardWhereTheCoordinatorDoesNotAnswer(t *testing.T) {
 		if got := writeRole(g, "app", false); got != enforce {
 			t.Errorf("enforce %t: refused %t", enforce, got)
 		}
-		findings, refused := g.findings(verify.Shown{}, []string{"tfbraid", "apply"})
+		findings, refused := g.findings(registry.Registry{}, verify.Shown{}, []string{"tfbraid", "apply"})
 		code := "UNPREDICTED_CALL"
 		if enforce {
 			code = "REAL_RESOURCE"
@@ -230,7 +230,7 @@ func TestGuardSensitiveAndOwn(t *testing.T) {
 	if !writeRole(guardOf(t, c, true, mine), "hidden-role", false) {
 		t.Errorf("not refused although %s holds it", other)
 	}
-	findings, _ := g.findings(verify.Shown{}, nil)
+	findings, _ := g.findings(registry.Registry{}, verify.Shown{}, nil)
 	if len(findings) != 1 || !strings.Contains(findings[0].Message, "1 of the objects are named by a sensitive value") ||
 		strings.Contains(findings[0].Message, "hidden") {
 		t.Errorf("%+v", findings)
@@ -256,12 +256,12 @@ func TestGuardClaimsAreBounded(t *testing.T) {
 		if len(footprintOf(t, c, mine)) != before {
 			t.Errorf("enforce %t: claimed past the bound", enforce)
 		}
-		findings, _ := g.findings(verify.Shown{}, nil)
+		findings, _ := g.findings(registry.Registry{}, verify.Shown{}, nil)
 		all := ""
 		for _, f := range findings {
 			all += f.Message
 		}
-		if !strings.Contains(all, "as much as it may") {
+		if !strings.Contains(all, "as much as one attempt may") {
 			t.Errorf("enforce %t: %+v", enforce, findings)
 		}
 	}

@@ -102,28 +102,57 @@ What is not seen adds nothing to the read set; nothing else gets weaker.
 
 ## Writes during the apply
 
-The engine of the apply goes through the proxy as well. A write that the plan
-predicted is sent on as it is. Any other write to S3, IAM, EC2, or STS is claimed
-in the coordinator before it is sent, and is reported:
+The engine of the apply goes through the proxy as well. A write to S3, IAM, or
+EC2 that the plan predicted is sent on as it is. One that it did not predict is
+claimed in the coordinator before it is sent, where the proxy can tell what the
+call writes, and is reported. An ID that a call only refers to, such as the
+subnet of a new instance, is not a write.
 
-- `UNPREDICTED_CALL` does not block and does not change the exit code. A rule is
-  missing or incomplete in [`.tfbraid/policy.yaml`](resource-types.md) for the type in
-  the key: add what the resource touches, so that the next plan claims it.
+- `UNPREDICTED_CALL` does not block and does not change the exit code. Where a
+  rule of [`.tfbraid/policy.yaml`](resource-types.md) for the type in the key
+  could have told the plan, it is missing or incomplete: add what the resource
+  touches. A generated name, such as one from `name_prefix`, cannot be
+  predicted, and there is nothing to add.
 - `UNPREDICTED_CALL` with `conflicts_with`, in `observe`: this apply wrote an
-  object that another transaction holds. The call was sent. Run
+  object that another transaction holds, or has written since the state was
+  read. The call was sent, and none of its objects is claimed. Run
   `tfbraid reconcile` after both have landed.
 - `REAL_RESOURCE`, in `enforce`: the call was refused and the object is not
-  changed. The transaction is then PARTIAL as a rule. Wait for the transaction
-  in `conflicts_with` to land, then run the command in the finding.
+  changed. The transaction is then PARTIAL as a rule. Do what the next actions of
+  the finding say.
 
-`enforce` refuses as well where it cannot ask the coordinator, or where the apply
-has already added 1000 claims. An object that is named by a sensitive value is
-checked and not claimed.
+`enforce` refuses as well where it cannot ask the coordinator, or where this
+attempt of the apply has already added 1000 claims. An object that is named by a
+sensitive value is checked and not claimed; a finding that lists it does so by a
+keyed digest.
 
-**`enforce` is not a complete guard.** A call that cannot be decoded is always
-sent on, and so is every call that does not go through the proxy: everything in
-the list above. The log of the apply counts the write calls that it saw and those
-that it could not decode.
+### When two applies refuse each other
+
+With `enforce`, two applies can each need what the other holds. Both are refused
+and both end PARTIAL, and waiting ends neither. A finding whose holder is PARTIAL
+says `ask_human` and gives the command that rolls back either transaction: roll
+one back, land that, and retry the other. A report that was made while the holder
+still applied says `wait`. If the holder then ends PARTIAL, stop waiting and
+retry once: the next report says what to do.
+
+### What is not guarded
+
+**`enforce` is not a complete guard.** These are sent on, and the log counts
+those of S3, IAM, and EC2 that it could not decode:
+
+- Everything that does not go through the proxy: the list above.
+- Actions that are not in the table of the proxy, among them: releasing or
+  changing an association by its association ID (`DisassociateRouteTable`,
+  `DisassociateAddress`), `AssociateAddress`, attaching volumes and network
+  interfaces, deleting flow logs, service-linked roles, and OpenID Connect and
+  SAML providers.
+- Objects that a call names in nested parameters, such as the network interfaces
+  and tags of `RunInstances`.
+- A call that names its object by a name where the table has the ID, such as
+  `DeleteSecurityGroup` with `GroupName`, and the deletion of many S3 objects in
+  one call.
+- Forms larger than 1 MB, calls whose parameters are only in the URL of a `POST`,
+  calls that name two actions, and IDs that no key can hold, such as `*`.
 
 ## Who can use the proxy
 

@@ -243,7 +243,9 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 		if died := watch.proxy.Err(); died != nil {
 			opt.logf("warning: proxy: the proxy stopped during the apply: %v", died)
 		}
-		findings, refused := guard.findings(verify.Shown{Policy: p.policy, Secret: key}, a.retry)
+		// Without an answer, the holders are said as they were at the refusal.
+		current, _, _ := c.Load(context.WithoutCancel(ctx))
+		findings, refused := guard.findings(current, verify.Shown{Policy: p.policy, Secret: key}, a.retry)
 		rep.Findings = append(rep.Findings, findings...)
 		if refused && rep.Result == report.OK {
 			// The engine went on past a refusal.
@@ -375,7 +377,7 @@ func (opt ApplyOptions) guardApply(tmp string, reserved registry.Registry, id st
 	guard := newWriteGuard(opt.Coordinator, opt.now, tx, epoch, opt.Enforce, p.policy, p.sensitive)
 	watch, err := opt.startProxy(tmp, applyCAFile, guard)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("the proxy of the apply: %w", err)
 	}
 	return watch, guard, nil
 }

@@ -24,9 +24,12 @@ import (
 // before it is sent, in one swap of the registry, and is refused where that
 // cannot be done and the mode is enforce.
 
-// maxClaimsOfApply bounds what one apply adds to its footprint, so that what a
-// provider sends cannot grow the registry without end.
+// maxClaimsOfApply bounds what one attempt of an apply adds to its footprint,
+// so that what a provider sends cannot grow the registry without end.
 const maxClaimsOfApply = 1000
+
+// maxListedKeys bounds the keys that the guard keeps for each finding.
+const maxListedKeys = 100
 
 // guardDeadline is how long a write waits for the coordinator. A test shortens
 // it.
@@ -51,8 +54,9 @@ type writeGuard struct {
 	unpredicted, refused, crossed, unchecked map[footprint.Key]footprint.Claim
 	refusedBy, crossedWith                   map[string]report.TxRef
 	refusedUnchecked                         bool
-	notClaimed                               int
-	full                                     bool
+	// more counts the claims that no finding lists, since it has enough.
+	notClaimed, more int
+	full             bool
 }
 
 func newWriteGuard(c coord.Coordinator, now func() time.Time, tx registry.Tx, epoch int64, enforce bool, policy *verify.Policy, sensitive sensitiveValues) *writeGuard {
@@ -89,16 +93,37 @@ func (g *writeGuard) covers(claims []footprint.Claim) bool {
 }
 
 // claimsOf are the claims that a write of a target needs.
-func (g *writeGuard) claimsOf(service string, t proxy.Target) []footprint.Claim {
+func (g *writeGuard) claimsOf(service string, t proxy.Target) (claims []footprint.Claim) {
 	mode := footprint.Write
 	if t.Child {
 		mode = footprint.Change
 	}
 	// The proxy decodes the calls of AWS alone, whose provider is aws.
-	if len(t.Attributes) > 0 {
-		return g.policy.WrittenTogether("aws", t.Type, t.Attributes, t.Values, mode, service)
+	if t.ID != "" {
+		for _, typ := range append([]string{t.Type}, t.Also...) {
+			claims = append(claims, g.policy.Written("aws", typ, t.ID, t.Name, mode, service)...)
+		}
 	}
-	return g.policy.Written("aws", t.Type, t.ID, t.Name, mode, service)
+	if len(t.Attributes) > 0 {
+		claims = append(claims, g.policy.WrittenTogether("aws", t.Type, t.Attributes, t.Values, mode, service)...)
+	}
+	return claims
+}
+
+// made reports whether a target is an object that this apply made, or is made
+// of one: nobody else can have known it.
+func (g *writeGuard) made(t proxy.Target) bool {
+	ofOwn := func(typ string) bool { return t.ID != "" && g.own[typ+"\x00"+t.ID] }
+	return ofOwn(t.Type) || slices.ContainsFunc(t.Also, ofOwn) || slices.ContainsFunc(t.Parts, g.made)
+}
+
+// predicted reports whether the footprint has a write of a target: the object
+// itself, or one of those that it is part of, held alone.
+func (g *writeGuard) predicted(service string, t proxy.Target, claims []footprint.Claim) bool {
+	return g.covers(claims) || slices.ContainsFunc(t.Parts, func(part proxy.Target) bool {
+		part.Child = false
+		return g.covers(g.claimsOf(service, part))
+	})
 }
 
 // Created is proxy.Guard: an object that this apply made is its own.
@@ -118,7 +143,7 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 	hidden := 0
 	for _, t := range call.Targets {
 		claims := g.claimsOf(call.Service, t)
-		if len(claims) == 0 || g.own[t.Type+"\x00"+t.ID] || g.covers(claims) {
+		if len(claims) == 0 || g.made(t) || g.predicted(call.Service, t, claims) {
 			continue
 		}
 		if slices.ContainsFunc(append([]string{t.ID}, t.Values...), func(id string) bool { _, marked := g.sensitive.names(id); return marked }) {
@@ -130,11 +155,15 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 	if len(need)+len(secret) == 0 {
 		return false
 	}
+	all := slices.Concat(need, secret)
+	if g.full {
+		// The coordinator is not asked any more: nothing further is claimed.
+		return g.beyond(all)
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), guardDeadline)
 	defer cancel()
-	all := slices.Concat(need, secret)
-	full := g.added+len(need) > maxClaimsOfApply
-	blockers, err := g.claim(ctx, need, secret, full)
+	g.full = g.added+len(need) > maxClaimsOfApply
+	blockers, err := g.claim(ctx, need, secret, g.full)
 	switch {
 	case err != nil:
 		g.note(g.unchecked, all)
@@ -150,21 +179,26 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 			by[b.TxID] = report.TxRef{Tx: b.TxID, Status: string(b.Status), PRRef: b.PRRef}
 		}
 		return g.enforce
+	case g.full:
+		return g.beyond(all)
 	}
-	if full {
-		g.full = true
-		if g.enforce {
-			// Nobody holds it now, and nothing would keep it that way.
-			g.note(g.unchecked, all)
-			g.refusedUnchecked = true
-			return true
-		}
-	} else {
-		g.added += len(need)
-		g.permit(need)
-	}
+	g.added += len(need)
+	g.permit(need)
 	g.notClaimed += hidden
 	g.note(g.unpredicted, all)
+	return false
+}
+
+// beyond is the answer to a write that was not predicted, after the apply has
+// claimed as much as it may: enforce refuses it, since nothing would keep
+// others off the object.
+func (g *writeGuard) beyond(claims []footprint.Claim) (refuse bool) {
+	if g.enforce {
+		g.note(g.unchecked, claims)
+		g.refusedUnchecked = true
+		return true
+	}
+	g.note(g.unpredicted, claims)
 	return false
 }
 
@@ -202,13 +236,45 @@ func (g *writeGuard) claim(ctx context.Context, need, secret []footprint.Claim, 
 
 func (g *writeGuard) note(into map[footprint.Key]footprint.Claim, claims []footprint.Claim) {
 	for _, c := range claims {
+		if _, listed := into[c.Key]; !listed && len(into) >= maxListedKeys {
+			g.more++
+			continue
+		}
 		into[c.Key] = c
 	}
 }
 
+// ruleHint ends what a finding says of a write that was not predicted.
+const ruleHint = " Where a rule of " + policyFile + " for the type could have told the plan, it is missing or incomplete; " +
+	"a name or ID that the plan did not know cannot be predicted."
+
+// refusedActions say how to go on after a refusal. A holder that moves by
+// itself is waited for. One that is PARTIAL does not: it can be waiting for
+// what this transaction holds, and then neither ends until a person rolls one
+// of the two back, or lands the holder.
+func (g *writeGuard) refusedActions(by []report.TxRef, retry []string) []report.Action {
+	again := report.Action{Action: "retry", Command: retry}
+	undo := func(id string) report.Action {
+		return report.Action{Action: "ask_human", Command: []string{"tfbraid", "rollback", id}}
+	}
+	var stuck []report.Action
+	for _, ref := range by {
+		if ref.Status == string(registry.Partial) {
+			stuck = append(stuck, undo(ref.Tx))
+		}
+	}
+	if len(stuck) > 0 {
+		return append(stuck, undo(g.id))
+	}
+	// What has landed is not waited for.
+	holding := slices.DeleteFunc(slices.Clone(by), func(ref report.TxRef) bool { return ref.Status == string(registry.Landed) })
+	return append(afterHolders(holding, nil, nil), again)
+}
+
 // findings are what the report of the apply says of the writes, and whether one
-// was refused. Every key is written as a digest.
-func (g *writeGuard) findings(shown verify.Shown, retry []string) (out []report.Finding, refusedAny bool) {
+// was refused. Every key is written as a digest. now is the registry as it is
+// when the apply has ended, for the status of the holders, or the zero value.
+func (g *writeGuard) findings(now registry.Registry, shown verify.Shown, retry []string) (out []report.Finding, refusedAny bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	keys := func(of map[footprint.Key]footprint.Claim) (out []report.Key) {
@@ -222,53 +288,59 @@ func (g *writeGuard) findings(shown verify.Shown, retry []string) (out []report.
 	}
 	holders := func(of map[string]report.TxRef) (out []report.TxRef) {
 		for _, id := range slices.Sorted(maps.Keys(of)) {
-			out = append(out, of[id])
+			ref := of[id]
+			if tx, ok := now.Find(id); ok {
+				ref.Status = string(tx.Status)
+			}
+			out = append(out, ref)
 		}
 		return out
 	}
 	reconcile := []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "reconcile"}}}
-	again := report.Action{Action: "retry", Command: retry}
-	if len(g.refused) > 0 {
-		by := holders(g.refusedBy)
-		out = append(out, report.Finding{
-			Code: "REAL_RESOURCE", Blocking: true, Keys: keys(g.refused), ConflictsWith: by,
-			NextActions: append(afterHolders(by, nil, nil), again),
-			Message: "tfbraid refused calls of the apply that write what another transaction holds, and which the plan had not predicted. " +
-				"What the apply did before them is done. A rule is missing in " + policyFile + " for the types in the keys.",
-		})
-	}
-	if g.refusedUnchecked {
-		out = append(out, report.Finding{
-			Code: "REAL_RESOURCE", Blocking: true, Keys: keys(g.unchecked), NextActions: []report.Action{again},
-			Message: "tfbraid refused calls of the apply that the plan had not predicted, because it could not claim what they write: " +
-				"the coordinator did not answer, the transaction was no longer held, or the apply had claimed as much as it may.",
-		})
-	}
 	var notes []string
 	if g.notClaimed > 0 {
 		notes = append(notes, fmt.Sprintf("%d of the objects are named by a sensitive value and were checked and not claimed.", g.notClaimed))
 	}
 	if g.full {
-		notes = append(notes, fmt.Sprintf("The apply claimed as much as it may, %d claims: further writes were not claimed.", maxClaimsOfApply))
+		notes = append(notes, fmt.Sprintf("The apply claimed as much as one attempt may, %d claims: further writes were not claimed.", maxClaimsOfApply))
+	}
+	if g.more > 0 {
+		notes = append(notes, fmt.Sprintf("%d further claims are not listed.", g.more))
+	}
+	with := func(message string) string { return strings.Join(append([]string{message}, notes...), " ") }
+	if len(g.refused) > 0 {
+		by := holders(g.refusedBy)
+		out = append(out, report.Finding{
+			Code: "REAL_RESOURCE", Blocking: true, Keys: keys(g.refused), ConflictsWith: by, NextActions: g.refusedActions(by, retry),
+			Message: with("tfbraid refused calls of the apply that write what another transaction holds, or has written since the state was " +
+				"read, and which the plan had not predicted. What the apply did before them is done. A transaction that is PARTIAL " +
+				"does not move by itself: do not wait for it." + ruleHint),
+		})
+	}
+	if g.refusedUnchecked {
+		out = append(out, report.Finding{
+			Code: "REAL_RESOURCE", Blocking: true, Keys: keys(g.unchecked), NextActions: []report.Action{{Action: "retry", Command: retry}},
+			Message: with("tfbraid refused calls of the apply that the plan had not predicted, because it could not claim what they write: " +
+				"the coordinator did not answer, the transaction was no longer held, or the apply had claimed as much as it may."),
+		})
 	}
 	if len(g.unpredicted) > 0 {
 		out = append(out, report.Finding{
 			Code: "UNPREDICTED_CALL", Keys: keys(g.unpredicted), NextActions: reconcile,
-			Message: strings.Join(append([]string{"The apply wrote objects that its plan had not predicted. A rule is missing or incomplete in " +
-				policyFile + " for the types in the keys."}, notes...), " "),
+			Message: with("The apply wrote objects that its plan had not predicted." + ruleHint),
 		})
 	}
 	if len(g.crossed) > 0 {
 		out = append(out, report.Finding{
 			Code: "UNPREDICTED_CALL", Keys: keys(g.crossed), ConflictsWith: holders(g.crossedWith), NextActions: reconcile,
-			Message: "Two transactions wrote one object: this apply wrote what another transaction holds, and its plan had not predicted it. " +
-				"Reconcile after both have landed repairs the state.",
+			Message: "Two transactions wrote one object: this apply wrote what another transaction holds, or has written since the state " +
+				"was read, and its plan had not predicted it. Reconcile after both have landed repairs the state.",
 		})
 	}
 	if !g.refusedUnchecked && len(g.unchecked) > 0 {
 		out = append(out, report.Finding{
 			Code: "UNPREDICTED_CALL", Keys: keys(g.unchecked), NextActions: reconcile,
-			Message: "The apply wrote objects that its plan had not predicted, and the coordinator could not be asked who holds them.",
+			Message: with("The apply wrote objects that its plan had not predicted, and the coordinator could not be asked who holds them."),
 		})
 	}
 	return out, len(g.refused) > 0 || g.refusedUnchecked

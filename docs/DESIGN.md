@@ -1543,7 +1543,19 @@ that the plan did not predict (13.5, layer 3). The invariant is that **a footpri
 grows only by claims that passed the conflict check, only while APPLYING, only by
 its holder.** The claim goes in with one compare-and-swap before the call is sent,
 is held and released like every other claim, and never waits: where another
-transaction holds the object, nothing is added.
+transaction holds the object, or wrote it and landed since the claimer read the
+state, nothing is added. Places in the queue are not looked at: a ticket holds
+nothing, and its owner meets the claim when it reserves.
+
+**Layer 3 gives up that no two transactions wait in a cycle**, for writes that
+were not predicted. With `enforce`, two applies that each write what the other
+holds are both refused and both end PARTIAL, and neither moves by itself. The
+finding of a refusal waits only for a holder that can still end by itself. Where
+the holder is PARTIAL when the report is made, it says `ask_human` with the
+rollback of either; a report made before says `wait`, and a wait for a PARTIAL
+holder does not end it: the retry is refused again and then says so. A person
+gets out by rolling one of the two back and landing that, or, where only one of
+them is stuck, by finishing and landing the holder.
 So a transaction holds nothing while it waits, and no two of them can wait for
 each other. The retry of a PARTIAL transaction and the rollback of one that is
 not landed are the exceptions: what they start from is held already. Such a one
@@ -3332,31 +3344,46 @@ objects read by data sources and refresh.
 
 **Layer 3, guard writes (optional, experimental).** With `proxy: observe` or
 `enforce`, the engine of an apply goes through the proxy too, as that of the
-observed plan does. The proxy decodes each write call to S3, IAM, EC2, and STS
-and asks whether the reservation covers it: a key of the object that is held in a
-mode as strong as the write needs. A write needs `w`; adding to a shared parent,
-such as a rule to a security group, needs `c` of the parent. A covered call is
-sent on with no question to the coordinator. Any other is claimed first, as 13.2
-says, and an object that the apply itself created is its own.
+observed plan does. The proxy decodes write calls to S3, IAM, and EC2 (STS has
+none) and asks whether the reservation covers what each writes: a key of the
+object held in a mode as strong as the write needs, or `w` of what it is part of.
+- **Which objects a call writes** is a table by action (`internal/proxy`), kept
+  in step with the built-in policy: the object acted on (`w`), and what contains
+  it where the rule of the resource's type says so (`c`), with the pair that an
+  attachment or a route is. Every other ID in the call only refers to an object,
+  as the subnet of a new instance, and is neither claimed nor reported. An action
+  that is not in the table is unknown. So a change to the built-in `touches` of a
+  type needs a look at the table.
+- A covered call is sent on with no question to the coordinator. A call that is
+  not covered, decodable, and in the table is claimed first, as 13.2 says, unless
+  an object is named by a sensitive value or the bound is reached. An object that
+  the apply itself created is its own.
 - `observe`: every call is sent on. One that was not predicted is reported as
-  `UNPREDICTED_CALL`, which does not block: a rule is missing or incomplete in
-  the policy file. Where another transaction holds the object, nothing is
-  claimed, the finding names that transaction, and it says that two transactions
-  wrote one object. **Reconcile, after both have landed, is the repair.**
+  `UNPREDICTED_CALL`, which does not block. Where a rule of the policy file could
+  have told the plan, it is missing or incomplete; a generated name cannot be
+  predicted. Where another transaction holds the object, nothing of that call is
+  claimed, its other objects included, the finding names that transaction, and it
+  says that two transactions wrote one object. **Reconcile, after both have
+  landed, is the repair.**
 - `enforce`: a call that another transaction holds, or of which that cannot be
   checked because the coordinator does not answer or the transaction is no longer
   held, is not sent. The provider gets a refusal with fixed text, which the SDK
   does not send again, and the apply ends as the engine ends it, as a rule
-  PARTIAL. The finding is `REAL_RESOURCE`, names the holder, and says to wait and
-  retry.
+  PARTIAL. The finding is `REAL_RESOURCE` and names the holder. It says to wait
+  and retry, or `ask_human` for a PARTIAL holder (13.2).
 - **Never refused.** A write call that cannot be decoded is sent on and counted
-  as unknown, in both modes, as is every call to another service: `enforce` is a
+  as unknown, in both modes: among them one with two actions, or with an ID that
+  no key can hold. Calls to other services are not looked at: `enforce` is a
   guard for what is decoded and not a proof that nothing else was written.
 - **Sensitive values.** An object that is named by one is checked and not
-  claimed, since a key would store the value. The finding says how many.
-- **Bounds.** One apply adds at most 1000 claims. After that `enforce` refuses
+  claimed, since a key would store the value. The finding says how many, and
+  where it lists such an object, it is by a keyed digest.
+- **Rollback.** What was claimed here is in no record of a write, so the
+  dependents of a rollback (13.8) are looked for by these claims too.
+- **Bounds.** One attempt of an apply adds at most 1000 claims; a retry counts
+  anew. After that the coordinator is not asked any more: `enforce` refuses
   further writes that were not predicted, and `observe` sends them on unclaimed
-  and says so.
+  and says so. A finding lists at most 100 keys and counts the rest.
 - **A proxy that fails.** One that cannot start refuses the apply before anything
   is written. No deadline of the proxy cuts a call that was sent on: the answer
   of a write can take long, and cutting it would lose what was made. An answer

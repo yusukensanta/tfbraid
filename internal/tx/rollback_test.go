@@ -1138,3 +1138,29 @@ func TestRollbackSaysThatItRunsAProvisioner(t *testing.T) {
 		t.Fatalf("%+v %+v", rep, rep.Findings)
 	}
 }
+
+// An object that an apply wrote without its plan saying so is in no record of a
+// write. Whoever read it after is a dependent all the same, and the finding does
+// not show its ID.
+func TestDependentsOfAnUnpredictedWrite(t *testing.T) {
+	policy := builtinPolicy(t)
+	wrote := policy.Written("aws", "aws_iam_role", "unpredicted-role", true, footprint.Write, "IAM")
+	read := policy.Read("aws", "aws_iam_role", "unpredicted-role", true, "IAM")
+	x := registry.Tx{ID: "X", Kind: "change", Status: registry.Committed, SnapshotSeq: 1, Claims: wrote}
+	reader := registry.Tx{ID: "R", Kind: "change", Status: registry.Committed, Claims: read}
+	probe, err := writeProbe(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps, err := dependents(registry.Registry{Txs: []registry.Tx{x, reader}}, x, probe, "SELF")
+	if err != nil || len(deps) != 1 || deps[0].tx.ID != "R" || len(deps[0].addresses) != 0 {
+		t.Fatalf("%v %+v", err, deps)
+	}
+	// A claim of a plan on a real object says nothing here, as before.
+	for i := range x.Claims {
+		x.Claims[i].Reason = "the plan"
+	}
+	if deps, err := dependents(registry.Registry{Txs: []registry.Tx{x, reader}}, x, probe, "SELF"); err != nil || len(deps) != 0 {
+		t.Errorf("%v %+v", err, deps)
+	}
+}

@@ -115,7 +115,37 @@ func TestAClaimOfAnApplyIsHeldLikeTheOthers(t *testing.T) {
 	held(retried, t0)
 	committed := advance(t, reg, "a", t0, Applied, Committed)
 	held(committed, t0)
-	if blockers, err := Conflicting(advance(t, committed, "a", t0, Landed), "other", claim); err != nil || len(blockers) != 0 {
-		t.Errorf("after landing: %v %+v", err, blockers)
+}
+
+// What another transaction wrote and landed after the state was read is not
+// claimed either: the plan of the claimer does not have it (Reserve calls such
+// a plan stale). What it only read, and what landed before the read, is free.
+func TestExtendRefusesWhatLandedSinceTheStateWasRead(t *testing.T) {
+	claim := []footprint.Claim{realClaim("app", footprint.Write)}
+	for _, mode := range []footprint.Mode{footprint.Write, footprint.Change, footprint.Read} {
+		reg := applying(t, "early", "a")
+		reg, _, err := Extend(reg, "a", 1, []footprint.Claim{realClaim("app", mode)}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg = advance(t, reg, "a", t0, Applied, Committed, Landed)
+		next, blockers, err := Extend(reg, "early", 1, claim, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := mode != footprint.Read; (len(blockers) == 1) != want || (len(mustFind(t, next, "early").Claims) == 1) != want {
+			t.Errorf("landed %s after the read: %+v", mode, blockers)
+		}
+		reg, _ = reserve(t, reg, newTx("late", reg.Seq, write("late")), t0, Granted)
+		reg = advance(t, reg, "late", t0, Applying)
+		if _, blockers, err := Extend(reg, "late", 1, claim, t0); err != nil || len(blockers) != 0 {
+			t.Errorf("landed %s before the read: %v %+v", mode, err, blockers)
+		}
+	}
+	// What the registry has forgotten cannot be looked at.
+	reg := applying(t, "a")
+	reg.Floor = mustFind(t, reg, "a").SnapshotSeq + 1
+	if _, _, err := Extend(reg, "a", 1, claim, t0); !errors.Is(err, errForgotten) {
+		t.Errorf("%v", err)
 	}
 }

@@ -25,7 +25,10 @@ import (
 
 func targets(call Call) (out []string) {
 	for _, t := range call.Targets {
-		s := t.Type + " " + t.ID + strings.Join(t.Values, ",")
+		s := t.Type + " " + t.ID
+		if len(t.Values) > 0 {
+			s += "[" + strings.Join(t.Values, ",") + "]"
+		}
 		if t.Child {
 			s += " child"
 		}
@@ -35,41 +38,83 @@ func targets(call Call) (out []string) {
 	return out
 }
 
+// Of the objects that a call names, those that it writes are targets. The
+// others it only refers to.
 func TestDecodeWrite(t *testing.T) {
 	const iam, ec2 = "iam.amazonaws.com", "ec2.us-east-1.amazonaws.com"
+	const none, unknown = "", "unknown"
 	for _, c := range []struct {
 		method, host, target, body string
-		write                      bool
+		write                      string // "write", unknown, or none for a read
 		want                       []string
 	}{
-		{"POST", iam, "/", "Action=CreateRole&RoleName=app", true, []string{"aws_iam_role app"}},
-		{"POST", iam, "/", "Action=GetRole&RoleName=app", false, nil},
-		{"POST", iam, "/", "Action=AttachRolePolicy&RoleName=app&PolicyArn=arn:aws:iam::1:policy/p", true, []string{
-			"aws_iam_policy arn:aws:iam::1:policy/p child", "aws_iam_role app child", "aws_iam_role_policy_attachment app,arn:aws:iam::1:policy/p"}},
-		{"POST", iam, "/", "Action=PutRolePolicy&RoleName=app&PolicyName=in&PolicyDocument=secret", true, []string{
-			"aws_iam_role app child", "aws_iam_role_policy app,in", "aws_iam_role_policy app:in"}},
-		{"POST", iam, "/", "Action=CreatePolicy&PolicyName=p", true, []string{"aws_iam_policy p"}},
-		{"POST", iam, "/", "Action=UpdateAccountPasswordPolicy&MinimumPasswordLength=12", true, nil},
-		{"POST", ec2, "/", "Action=AuthorizeSecurityGroupIngress&GroupId=sg-1", true, []string{"aws_security_group sg-1 child"}},
-		{"POST", ec2, "/", "Action=DeleteSecurityGroup&GroupId=sg-1", true, []string{"aws_security_group sg-1"}},
-		{"POST", ec2, "/", "Action=CreateTags&ResourceId.1=vpc-1&ResourceId.2=subnet-2&ResourceId.3=zzz-3", true, []string{"aws_subnet subnet-2", "aws_vpc vpc-1"}},
-		{"POST", ec2, "/", "Action=CreateRoute&RouteTableId=rtb-1&DestinationCidrBlock=10.0.0.0/8", true, []string{"aws_route rtb-1,10.0.0.0/8", "aws_route_table rtb-1 child"}},
-		{"POST", ec2, "/", "Action=RunInstances&SubnetId=subnet-1&SecurityGroupId.1=sg-1", true, []string{"aws_security_group sg-1 child", "aws_subnet subnet-1 child"}},
-		{"PUT", "logs.s3.amazonaws.com", "/", "", true, []string{"aws_s3_bucket logs"}},
-		{"DELETE", "logs.s3.amazonaws.com", "/?policy", "", true, []string{"aws_s3_bucket logs"}},
-		{"PUT", "logs.s3.amazonaws.com", "/a/b", "", true, []string{"aws_s3_bucket logs child", "aws_s3_object logs,a/b"}},
-		{"POST", "logs.s3.amazonaws.com", "/?delete", "<Delete/>", true, nil},
-		{"GET", "logs.s3.amazonaws.com", "/a", "", false, nil},
-		{"POST", "sts.amazonaws.com", "/", "Action=AssumeRole&RoleName=app", false, nil},
-		{"POST", "lambda.us-east-1.amazonaws.com", "/x", "", false, nil},
+		{"POST", iam, "/", "Action=CreateRole&RoleName=app&PermissionsBoundary=arn:aws:iam::1:policy/b", "write", []string{"aws_iam_role app"}},
+		{"POST", iam, "/", "Action=GetRole&RoleName=app", none, nil},
+		{"POST", iam, "/", "Action=AttachRolePolicy&RoleName=app&PolicyArn=arn:p", "write", []string{
+			"aws_iam_policy arn:p child", "aws_iam_role app child", "aws_iam_role_policy_attachment [app,arn:p]"}},
+		{"POST", iam, "/", "Action=PutRolePolicy&RoleName=app&PolicyName=in&PolicyDocument=secret", "write", []string{
+			"aws_iam_role app child", "aws_iam_role_policy app:in[app,in]"}},
+		{"POST", iam, "/", "Action=CreatePolicy&PolicyName=p", "write", []string{"aws_iam_policy p"}},
+		{"POST", iam, "/", "Action=AddRoleToInstanceProfile&InstanceProfileName=ip&RoleName=app", "write", []string{
+			"aws_iam_instance_profile ip", "aws_iam_role app child"}},
+		{"POST", iam, "/", "Action=CreateAccessKey&UserName=u", "write", []string{"aws_iam_user u child"}},
+		// Not in the table.
+		{"POST", iam, "/", "Action=UpdateAccountPasswordPolicy&MinimumPasswordLength=12", unknown, nil},
+		{"POST", iam, "/", "Action=CreateServiceLinkedRole&AWSServiceName=s", unknown, nil},
+
+		{"POST", ec2, "/", "Action=CreateRoute&RouteTableId=rtb-1&DestinationCidrBlock=10.0.0.0/8&NatGatewayId=nat-1", "write", []string{
+			"aws_route [rtb-1,10.0.0.0/8]", "aws_route_table rtb-1 child"}},
+		{"POST", ec2, "/", "Action=CreateVpcEndpoint&VpcId=vpc-1&SubnetId.1=subnet-1&SecurityGroupId.1=sg-1&RouteTableId.1=rtb-1", "write", []string{
+			"aws_route_table rtb-1 child", "aws_vpc vpc-1 child"}},
+		{"POST", ec2, "/", "Action=CreateFlowLogs&ResourceId.1=vpc-1", "write", nil},
+		{"POST", ec2, "/", "Action=AssociateAddress&InstanceId=i-1&AllocationId=eipalloc-1", unknown, nil},
+		{"POST", ec2, "/", "Action=ModifyInstanceAttribute&InstanceId=i-1&GroupId.1=sg-1", "write", []string{"aws_instance i-1"}},
+		{"POST", ec2, "/", "Action=RunInstances&SubnetId=subnet-1&SecurityGroupId.1=sg-1", "write", nil},
+		{"POST", ec2, "/", "Action=CreateNatGateway&SubnetId=subnet-1&AllocationId=eipalloc-1", "write", nil},
+		{"POST", ec2, "/", "Action=CreateSecurityGroup&VpcId=vpc-1&GroupName=g", "write", nil},
+		{"POST", ec2, "/", "Action=AssociateRouteTable&RouteTableId=rtb-1&SubnetId=subnet-1", "write", []string{
+			"aws_route_table rtb-1 child", "aws_route_table_association subnet-1", "aws_subnet subnet-1 child"}},
+		{"POST", ec2, "/", "Action=AuthorizeSecurityGroupIngress&GroupId=sg-1", "write", []string{"aws_security_group sg-1 child"}},
+		{"POST", ec2, "/", "Action=RevokeSecurityGroupIngress&GroupId=sg-1&SecurityGroupRuleId.1=sgr-1", "write", []string{
+			"aws_security_group sg-1 child", "aws_vpc_security_group_ingress_rule sgr-1"}},
+		{"POST", ec2, "/", "Action=DeleteSecurityGroup&GroupId=sg-1", "write", []string{"aws_security_group sg-1"}},
+		{"POST", ec2, "/", "Action=CreateTags&ResourceId.1=vpc-1&ResourceId.2=subnet-2&ResourceId.3=zzz-3", "write", []string{
+			"aws_subnet subnet-2", "aws_vpc vpc-1"}},
+
+		{"POST", ec2, "/", "Action=DeleteSecurityGroup&GroupName=g", unknown, nil},
+
+		// Two actions, and IDs that no key can hold.
+		{"POST", ec2, "/?Action=DeleteVpc", "Action=DeleteSubnet&SubnetId=subnet-1&VpcId=vpc-1", unknown, nil},
+		{"POST", ec2, "/", "Action=DeleteVpc&Action=DeleteSubnet&VpcId=vpc-1", unknown, nil},
+		{"GET", ec2, "/?Action=DeleteVpc&Action=DeleteSubnet&VpcId=vpc-1", "", unknown, nil},
+		{"POST", ec2, "/", "Action=DeleteVpc&VpcId=*", unknown, nil},
+		{"POST", iam, "/", "Action=DeleteRole&RoleName=a%00b", unknown, nil},
+		{"POST", iam, "/", "Action=DeleteRole&RoleName=a%ffb", unknown, nil},
+		{"POST", ec2, "/?Action=DeleteVpc&VpcId=vpc-1", "", unknown, nil},
+
+		{"PUT", "logs.s3.amazonaws.com", "/", "", "write", []string{"aws_s3_bucket logs"}},
+		{"DELETE", "logs.s3.amazonaws.com", "/?policy", "", "write", []string{"aws_s3_bucket logs"}},
+		{"PUT", "logs.s3.amazonaws.com", "/a/b", "", "write", []string{"aws_s3_bucket logs child", "aws_s3_object [logs,a/b]"}},
+		{"POST", "logs.s3.amazonaws.com", "/?delete", "<Delete/>", unknown, nil},
+		{"PUT", "logs.s3.amazonaws.com", "/a%0ab", "", unknown, nil},
+		{"GET", "logs.s3.amazonaws.com", "/a", "", none, nil},
+		{"POST", "sts.amazonaws.com", "/", "Action=AssumeRole&RoleName=app", none, nil},
+		{"POST", "lambda.us-east-1.amazonaws.com", "/x", "", none, nil},
 	} {
 		r := httptest.NewRequest(c.method, c.target, strings.NewReader(c.body))
 		if c.body != "" {
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
 		call, _, write := decodeWrite(c.host, r)
-		if got := targets(call); write != c.write || !slices.Equal(got, c.want) {
-			t.Errorf("%s %s%s %s: write %t %q", c.method, c.host, c.target, c.body, write, got)
+		got := none
+		switch {
+		case write && call.Unknown:
+			got = unknown
+		case write:
+			got = "write"
+		}
+		if got != c.write || !slices.Equal(targets(call), c.want) {
+			t.Errorf("%s %s%s %s: %q %q", c.method, c.host, c.target, c.body, got, targets(call))
 		}
 		if body, err := io.ReadAll(r.Body); err != nil || string(body) != c.body {
 			t.Errorf("%s: the body was not left: %q %v", c.target, body, err)
@@ -254,8 +299,44 @@ func TestListenerOfAnApplyIsOpenedAgain(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if answer, err = c.Get("https://iam.amazonaws.com/"); err == nil {
 			answer.Body.Close()
+			// It came back, so the proxy has not stopped.
+			for until := time.Now().Add(time.Second); p.Err() != nil; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(until) {
+					t.Fatalf("said to have stopped: %v", p.Err())
+				}
+			}
 			return
 		}
 	}
 	t.Fatalf("not opened again: %v", err)
+}
+
+// ordered notes when the guard has answered and when the call went on.
+type ordered struct {
+	guarding
+	events *[]string
+}
+
+func (o *ordered) Write(*http.Request, Call) bool {
+	time.Sleep(100 * time.Millisecond) // a slow coordinator
+	*o.events = append(*o.events, "guard answered")
+	return false
+}
+
+// A write goes on only after the guard has answered, which is after its claim
+// is stored.
+func TestTheGuardAnswersBeforeTheCallIsSentOn(t *testing.T) {
+	var events []string
+	p := start(t, Options{Guard: &ordered{events: &events}, Transport: stand(func(r *http.Request) (*http.Response, error) {
+		events = append(events, "sent on")
+		return answers(200)(r)
+	})})
+	answer, err := client(t, p.URL(), p.Certificate()).PostForm("https://iam.amazonaws.com/", url.Values{"Action": {"DeleteRole"}, "RoleName": {"app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.Body.Close()
+	if want := []string{"guard answered", "sent on"}; !slices.Equal(events, want) {
+		t.Errorf("%q", events)
+	}
 }

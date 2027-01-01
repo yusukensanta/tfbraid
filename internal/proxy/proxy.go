@@ -261,6 +261,10 @@ func (p *Proxy) listen(l net.Listener) {
 		if l, err = net.Listen("tcp", address); err != nil {
 			return
 		}
+		// It is back: the proxy did not stop.
+		p.mu.Lock()
+		p.died = nil
+		p.mu.Unlock()
 	}
 	l.Close()
 }
@@ -575,7 +579,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	if write {
 		p.mu.Lock()
 		p.seen.Writes++
-		if len(call.Targets) == 0 {
+		if call.Unknown {
 			p.seen.UnknownWrites++
 		}
 		p.mu.Unlock()
