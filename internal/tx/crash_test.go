@@ -5,6 +5,7 @@ package tx
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -47,6 +48,10 @@ func TestMain(m *testing.M) {
 	}
 	raw, ok := os.LookupEnv(crashEnv)
 	if !ok {
+		flag.Parse()
+		if n := processes(); n > 1 {
+			os.Exit(inProcesses(os.Args[0], n, os.Stdout))
+		}
 		code := m.Run()
 		// No test may have left a finding that blocks without a next
 		// action for finish to mend: that is an error of the package,
