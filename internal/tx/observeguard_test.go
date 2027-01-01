@@ -169,8 +169,9 @@ func inEC2(t *testing.T, element, action string, values ...string) string {
 }
 
 // An ordinary apply of the aws provider into a VPC, a subnet, and a group that
-// another transaction reads: enforce refuses nothing and reports nothing. The
-// one claim that it adds is of the route of the new table.
+// another transaction reads: enforce refuses nothing and reports nothing. What
+// it adds are claims on the five objects that it creates and whose IDs no plan
+// knows, and on the route of the new table.
 func TestObserveAnOrdinaryApply(t *testing.T) {
 	ctx := boundedTest(t)
 	engineBinary(t)
@@ -279,7 +280,13 @@ resource "aws_iam_instance_profile" "new" {
 			added = append(added, string(c.Key))
 		}
 	}
-	if len(added) != 1 || !strings.HasPrefix(added[0], "real:aws/aws_route/route_table_id=rtb-") {
+	var of []string
+	for _, key := range added {
+		typ, _, _ := strings.Cut(strings.TrimPrefix(key, "real:aws/"), "/")
+		of = append(of, typ)
+	}
+	slices.Sort(of)
+	if strings.Join(of, " ") != "aws_eip aws_instance aws_nat_gateway aws_route aws_route_table aws_vpc_security_group_ingress_rule" {
 		t.Errorf("added: %q", added)
 	}
 	// Every call of this apply is one that the proxy knows: a provider that

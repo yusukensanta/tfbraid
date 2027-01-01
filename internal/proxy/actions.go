@@ -40,11 +40,11 @@ type entry struct {
 }
 
 // resourceIDs are the types by how an ID of EC2 begins, for the calls that name
-// objects of any type.
+// objects of any type. A subnet, a route table, an ACL, and a gateway are not
+// here: a change of one claims its VPC too, which the call does not name.
 var resourceIDs = map[string]string{
-	"vpc-": "aws_vpc", "subnet-": "aws_subnet", "sg-": "aws_security_group", "rtb-": "aws_route_table", "i-": "aws_instance",
-	"igw-": "aws_internet_gateway", "nat-": "aws_nat_gateway", "acl-": "aws_network_acl", "eni-": "aws_network_interface",
-	"vol-": "aws_ebs_volume", "eipalloc-": "aws_eip",
+	"vpc-": "aws_vpc", "sg-": "aws_security_group", "i-": "aws_instance", "nat-": "aws_nat_gateway",
+	"eni-": "aws_network_interface", "vol-": "aws_ebs_volume", "eipalloc-": "aws_eip",
 }
 
 // actions are the entries by service and action.
@@ -78,9 +78,8 @@ func iamActions() map[string]entry {
 	own("GroupName", "aws_iam_group", []string{"NewPath"}, "UpdateGroup")
 	own("GroupName", "aws_iam_group", nil, "DeleteGroup")
 	own("InstanceProfileName", "aws_iam_instance_profile", slices.Concat(tags, []string{"Path"}), "CreateInstanceProfile")
-	own("InstanceProfileName", "aws_iam_instance_profile", tags, "TagInstanceProfile")
-	own("InstanceProfileName", "aws_iam_instance_profile", []string{"TagKeys.member.N"}, "UntagInstanceProfile")
-	own("InstanceProfileName", "aws_iam_instance_profile", nil, "DeleteInstanceProfile")
+	// A change of an instance profile that is there, its tags and its delete
+	// included, claims its role, which these calls do not name.
 	own("PolicyName", "aws_iam_policy", slices.Concat(tags, []string{"Path", "Description", "PolicyDocument"}), "CreatePolicy")
 	policy := func(of []string, names ...string) {
 		for _, a := range names {
@@ -134,10 +133,8 @@ func ec2Actions() map[string]entry {
 		"EnableNetworkAddressUsageMetrics.Value"}, "ModifyVpcAttribute")
 	alone("VpcId", "aws_vpc", nil, "DeleteVpc")
 	under("VpcId", "aws_vpc", with("CidrBlock", "Ipv6CidrBlock", "AvailabilityZone", "AvailabilityZoneId", "Ipv6Native"), "CreateSubnet")
-	alone("SubnetId", "aws_subnet", []string{"MapPublicIpOnLaunch.Value", "AssignIpv6AddressOnCreation.Value",
-		"EnableDns64.Value", "PrivateDnsHostnameTypeOnLaunch", "EnableResourceNameDnsARecordOnLaunch.Value",
-		"EnableResourceNameDnsAAAARecordOnLaunch.Value"}, "ModifySubnetAttribute")
-	alone("SubnetId", "aws_subnet", nil, "DeleteSubnet")
+	// A change of a subnet, a route table, an ACL, or a gateway that is there
+	// claims its VPC, which the call that makes it does not name.
 
 	// CreateSecurityGroup claims a name in a VPC, which a plan keys with what
 	// the call need not say, and so it is not here.
@@ -150,19 +147,15 @@ func ec2Actions() map[string]entry {
 	}
 	under("GroupId", "aws_security_group", with(permissions...), "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupEgress")
 	// A rule is revoked by its ID. One that is named by what it permits has
-	// an ID that the call does not say.
-	for action, rule := range map[string]string{
-		"RevokeSecurityGroupIngress": "aws_vpc_security_group_ingress_rule",
-		"RevokeSecurityGroupEgress":  "aws_vpc_security_group_egress_rule",
-	} {
-		out[action] = entry{
-			writes:   map[string][]written{"GroupId": added("aws_security_group"), "SecurityGroupRuleId.N": one(rule)},
-			optional: []string{"GroupId"},
-		}
-	}
+	// an ID that the call does not say. Which of the two types an ID is of,
+	// it does not say either, and both are claimed.
+	revoke := entry{writes: map[string][]written{
+		"GroupId":               added("aws_security_group"),
+		"SecurityGroupRuleId.N": {{typ: "aws_vpc_security_group_ingress_rule"}, {typ: "aws_vpc_security_group_egress_rule"}},
+	}}
+	out["RevokeSecurityGroupIngress"], out["RevokeSecurityGroupEgress"] = revoke, revoke
 
 	under("VpcId", "aws_vpc", tagged, "CreateRouteTable")
-	alone("RouteTableId", "aws_route_table", nil, "DeleteRouteTable")
 	destinations := []string{"DestinationCidrBlock", "DestinationIpv6CidrBlock", "DestinationPrefixListId"}
 	targets := slices.Concat(destinations, []string{"GatewayId", "NatGatewayId", "InstanceId", "NetworkInterfaceId",
 		"TransitGatewayId", "VpcPeeringConnectionId", "VpcEndpointId", "EgressOnlyInternetGatewayId", "CarrierGatewayId",
@@ -177,7 +170,6 @@ func ec2Actions() map[string]entry {
 	}
 
 	makes("CreateInternetGateway", tagged)
-	alone("InternetGatewayId", "aws_internet_gateway", nil, "DeleteInternetGateway")
 	attach := entry{writes: map[string][]written{
 		"InternetGatewayId": one("aws_internet_gateway"),
 		// The VPC, and the one place that it has for a gateway.
@@ -212,7 +204,6 @@ func ec2Actions() map[string]entry {
 	alone("VolumeId", "aws_ebs_volume", nil, "DeleteVolume")
 
 	under("VpcId", "aws_vpc", tagged, "CreateNetworkAcl")
-	alone("NetworkAclId", "aws_network_acl", nil, "DeleteNetworkAcl")
 	// The entries of an ACL have a key of three parts, which is not made here.
 	makes("CreateFlowLogs", with("ResourceId.N", "ResourceType", "TrafficType", "LogDestination", "LogDestinationType",
 		"LogGroupName", "DeliverLogsPermissionArn", "LogFormat", "MaxAggregationInterval"))
@@ -221,11 +212,21 @@ func ec2Actions() map[string]entry {
 		optional: []string{"RouteTableId.N"},
 		other:    with("ServiceName", "VpcEndpointType", "PolicyDocument", "PrivateDnsEnabled", "SubnetId.N", "SecurityGroupId.N", "IpAddressType"),
 	}
-	alone("VpcEndpointId.N", "aws_vpc_endpoint", nil, "DeleteVpcEndpoints")
-
 	keys := []string{"Tag.N.Key", "Tag.N.Value"}
 	out["CreateTags"] = entry{tags: true, other: keys}
 	out["DeleteTags"] = entry{tags: true, other: keys}
+	return out
+}
+
+// Actions are the actions of the table, as "service:action".
+func Actions() []string {
+	var out []string
+	for service, entries := range actions {
+		for action := range entries {
+			out = append(out, service+":"+action)
+		}
+	}
+	slices.Sort(out)
 	return out
 }
 
@@ -272,7 +273,24 @@ func (e entry) targets(service, action string, params url.Values) (out []Target,
 			}
 			has[pattern] = true
 			for _, o := range of {
-				out = append(out, Target{Type: o.typ, ID: v, Name: o.name, Child: o.child})
+				target := Target{Type: o.typ, ID: v, Name: o.name, Child: o.child}
+				// One ID that can be of one of several types is claimed under
+				// each, and listed as unpredicted where none of them is held.
+				for _, other := range of {
+					if pattern == "SecurityGroupRuleId.N" && other.typ != o.typ {
+						target.Parts = append(target.Parts, Target{Type: other.typ, ID: v})
+					}
+				}
+				out = append(out, target)
+				// A policy that is changed is claimed by its name as well, as
+				// a plan claims it: the ARN ends with it.
+				if o.typ == "aws_iam_policy" && pattern == "PolicyArn" && !o.child {
+					name := v[strings.LastIndex(v, "/")+1:]
+					if name == "" || name == v {
+						return nil, false
+					}
+					out = append(out, Target{Type: o.typ, ID: name, Name: true})
+				}
 			}
 		case e.tags && pattern == "ResourceId.N":
 			typ := ""
@@ -332,6 +350,10 @@ func together(action string, params url.Values) (out []Target, known bool) {
 	}
 	table := part("aws_route_table", "RouteTableId")
 	switch action {
+	case "AttachInternetGateway", "DetachInternetGateway":
+		id := params.Get("InternetGatewayId") + ":" + params.Get("VpcId")
+		out = append(out, Target{Type: "aws_internet_gateway_attachment", ID: id,
+			Parts: []Target{part("aws_internet_gateway", "InternetGatewayId")}})
 	case "CreateRoute", "ReplaceRoute", "DeleteRoute":
 		for _, p := range [][2]string{
 			{"DestinationCidrBlock", "destination_cidr_block"}, {"DestinationIpv6CidrBlock", "destination_ipv6_cidr_block"},
@@ -353,13 +375,11 @@ func together(action string, params url.Values) (out []Target, known bool) {
 		case subnet != "" && gateway == "":
 			out = append(out, Target{Type: "aws_route_table_association", ID: subnet,
 				Parts: []Target{part("aws_subnet", "SubnetId"), table}})
-		case gateway != "" && subnet == "" && usable(gateway) && (strings.HasPrefix(gateway, "igw-") || strings.HasPrefix(gateway, "vgw-")):
-			typ := "aws_internet_gateway"
-			if strings.HasPrefix(gateway, "vgw-") {
-				typ = "aws_vpn_gateway"
-			}
+		case subnet == "" && usable(gateway) && (strings.HasPrefix(gateway, "igw-") || strings.HasPrefix(gateway, "vgw-")):
+			// The rule claims the gateway under both types that it can be of.
 			out = append(out, Target{Type: "aws_route_table_association", ID: gateway, Parts: []Target{table}},
-				Target{Type: typ, ID: gateway, Child: true})
+				Target{Type: "aws_internet_gateway", ID: gateway, Child: true},
+				Target{Type: "aws_vpn_gateway", ID: gateway, Child: true})
 		default:
 			return nil, false
 		}

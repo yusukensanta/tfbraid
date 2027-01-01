@@ -15,6 +15,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/proxy"
 	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
@@ -285,5 +286,102 @@ func TestAPartIsClaimedByItsOwnKey(t *testing.T) {
 	g.Created("aws_route_table", "rtb-1")
 	if !write(g) {
 		t.Error("a route that another holds was sent, since the apply holds or made its table")
+	}
+}
+
+// No command of a refusal acts on another transaction, whatever state the
+// holder is in.
+func TestARefusalNamesNoCommandOnAnotherTransaction(t *testing.T) {
+	c := guardStore(t)
+	g := guardOf(t, c, true, holds(t, c, true, roleClaims(t, "mine")...))
+	again := []string{"tfbraid", "apply", "-tx", g.id}
+	own := []string{"tfbraid", "rollback", g.id}
+	for _, status := range []registry.Status{registry.Reserved, registry.Applying, registry.Applied, registry.Committed,
+		registry.Quarantined, registry.Partial, registry.Landed} {
+		actions := g.refusedActions([]report.TxRef{{Tx: "other", Status: string(status)}}, again)
+		still := status == registry.Quarantined || status == registry.Partial
+		for _, a := range actions {
+			if a.Command != nil && !slices.Equal(a.Command, again) && !slices.Equal(a.Command, own) {
+				t.Errorf("%s: %+v", status, a)
+			}
+			if a.Action == "wait" && (still || status == registry.Landed) || a.Action == "recover" {
+				t.Errorf("%s: %+v", status, a)
+			}
+		}
+		if still != (actions[0].Action == "ask_human" && actions[0].Command == nil) {
+			t.Errorf("%s: %+v", status, actions)
+		}
+	}
+	if got := statesOf([]report.TxRef{{Tx: "other", Status: "QUARANTINED"}}); got != " Transaction other is QUARANTINED." {
+		t.Errorf("%q", got)
+	}
+}
+
+// What a call created is claimed before its answer goes on, so that no other
+// transaction gets it, and the writes of it that follow are sent as before.
+func TestWhatTheApplyCreatedIsClaimed(t *testing.T) {
+	c := guardStore(t)
+	mine := holds(t, c, true, roleClaims(t, "planned")...)
+	g := guardOf(t, c, true, mine)
+	g.Created("aws_vpc", "vpc-new")
+	key := footprint.Real("aws", "aws_vpc", "vpc-new")
+	claimed := func(c footprint.Claim) bool { return c.Key == key && c.Mode == footprint.Write }
+	if !slices.ContainsFunc(footprintOf(t, c, mine), claimed) {
+		t.Fatalf("not claimed: %+v", footprintOf(t, c, mine))
+	}
+	reg, _, err := c.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blockers, err := registry.Conflicting(reg, "", []footprint.Claim{{Key: key, Mode: footprint.Write}}, false); err != nil || len(blockers) != 1 {
+		t.Errorf("another can have it: %v %+v", err, blockers)
+	}
+	if findings, refused := g.findings(registry.Registry{}, verify.Shown{}, nil); refused || len(findings) != 0 {
+		t.Errorf("it is listed: %+v", findings)
+	}
+	// It does not count for the bound of the writes.
+	if g.added != 0 {
+		t.Errorf("added %d", g.added)
+	}
+}
+
+// An answer that names what another holds, as that of a call sent before can,
+// does not make the object the apply's own: it is said, and a later write of it
+// is refused.
+func TestAnAnswerThatNamesWhatAnotherHolds(t *testing.T) {
+	c := guardStore(t)
+	other := holds(t, c, false, roleClaims(t, "theirs")...)
+	mine := holds(t, c, true, roleClaims(t, "planned")...)
+	g := guardOf(t, c, true, mine)
+	g.Created("aws_iam_role", "theirs")
+	if len(g.own) != 0 {
+		t.Errorf("taken for the apply's own: %v", g.own)
+	}
+	if !writeRole(g, "theirs", false) {
+		t.Error("written since an answer named it")
+	}
+	findings, _ := g.findings(registry.Registry{}, verify.Shown{}, nil)
+	at := slices.IndexFunc(findings, func(f report.Finding) bool { return f.Code == "UNPREDICTED_CALL" })
+	if at < 0 || findings[at].Blocking || len(findings[at].ConflictsWith) != 1 || findings[at].ConflictsWith[0].Tx != other {
+		t.Errorf("%+v", findings)
+	}
+	// Where the coordinator does not answer, it is not the apply's either.
+	g = guardOf(t, c, true, mine)
+	g.coordinator = &unheard{Coordinator: c, err: errors.New("no route")}
+	g.Created("aws_vpc", "vpc-lost")
+	if len(g.own) != 0 {
+		t.Errorf("%v", g.own)
+	}
+}
+
+// A failure on the call that would cross the bound is said as what it is.
+func TestAFailureAtTheBound(t *testing.T) {
+	c := guardStore(t)
+	g := guardOf(t, c, true, holds(t, c, true, roleClaims(t, "planned")...))
+	g.added, g.coordinator = maxClaimsOfApply, &unheard{Coordinator: c, err: errors.New("no route")}
+	writeRole(g, "app", false)
+	findings, _ := g.findings(registry.Registry{}, verify.Shown{}, nil)
+	if len(findings) != 1 || strings.Contains(findings[0].Message, "claimed as much as one attempt") {
+		t.Errorf("%+v", findings)
 	}
 }

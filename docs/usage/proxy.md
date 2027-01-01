@@ -138,14 +138,15 @@ keyed digest.
 ### When two applies refuse each other
 
 With `enforce`, two applies can each need what the other holds. Both are refused
-and both end PARTIAL, and waiting ends neither. Where a holder is PARTIAL the
-finding says `ask_human`, and there are two ways, one of them: the holder is
-finished and landed, or this transaction is rolled back, with the command of the
-finding. No command of the report acts on another transaction.
+and both end PARTIAL, and waiting ends neither. Where a holder is PARTIAL or
+QUARANTINED the finding says `ask_human` and names the status, and there are two
+ways, one of them: the holder's own pull request brings it to its end, or this
+transaction is rolled back, with the command of the finding. No command of the
+finding acts on another transaction.
 
 A report that was made while the holder still applied says `wait`. If a
-transaction in `after_tx` is PARTIAL (`tfbraid status` says), stop waiting and
-run the command: the new report says `ask_human`. The run does not queue for it,
+transaction in `after_tx` is PARTIAL or QUARANTINED (`tfbraid status` says), stop
+waiting and run the command: the new report says `ask_human`. The run does not queue for it,
 also with `-wait`.
 
 ### What is not guarded
@@ -158,8 +159,8 @@ counted in the log as one that could not be decoded where:
   name for it, such as a new one of the provider;
 - a value it would claim has no key: an unknown prefix of an ID in `CreateTags`,
   an ID that is `*` or has control characters;
-- it names two actions, or one parameter twice, has a form over 1 MB, or has its
-  parameters only in the URL of a `POST`;
+- it names two actions, or one parameter twice, has a form over 1 MB, or has a
+  query in its URL that cannot be parsed;
 - on S3, its query has a name that is not a setting of a bucket or of an object,
   or it is a `POST` on a bucket, such as the deletion of many objects.
 
@@ -167,7 +168,11 @@ Among the actions that are not on the list are these: `CreateSecurityGroup`,
 `ModifySecurityGroupRules` and the updates of rule descriptions, revoking a rule
 by what it permits instead of by its ID, the entries of a network ACL, the
 membership of users in groups, login profiles and access keys, renaming a user or
-a group, `ModifyVpcEndpoint`, and everything by an association ID.
+a group, `ModifyVpcEndpoint`, and everything by an association ID. Among them are
+also the changes whose call does not name all that they touch: deleting or
+changing a subnet, a route table, a network ACL, an internet gateway, or a VPC
+endpoint; tagging a subnet, a route table, an ACL, or an internet gateway; and
+deleting or tagging an instance profile.
 
 So the resources of these types are not guarded, or only where a call of theirs
 writes something else that is: `aws_iam_openid_connect_provider`,
@@ -184,10 +189,24 @@ writes something else that is: `aws_iam_openid_connect_provider`,
 `aws_vpc_endpoint_route_table_association`, `aws_network_acl_rule`,
 `aws_network_acl_association`, `aws_default_network_acl`,
 `aws_network_interface_sg_attachment`, `aws_ebs_snapshot`,
-`aws_launch_template`, and `aws_key_pair`.
+`aws_launch_template`, `aws_key_pair`, `aws_default_subnet`, and
+`aws_security_group_rule`, whose rules are not known by the ID that a call names
+them by.
+
+**References are not checked.** An ID that a call only refers to is not a write:
+`RunInstances` into a subnet, or `CreateNatGateway` with an address, is sent while
+another transaction holds that subnet or address. What a change depends on is for
+the plan to claim. Keys are compared as text, as everywhere in tfbraid: `::/0`
+and `0:0::/0` are two destinations, and inline policy names differ by case. A
+rule of your `.tfbraid/policy.yaml` changes the keys of what the proxy claims; it
+does not make a call claim objects that the list above does not name for it.
 
 A call that does not go through the proxy is not seen at all: everything in the
 list above. Services other than S3, IAM, and EC2 are not looked at.
+
+What the apply creates is claimed from the ID in the answer, before the provider
+sees the answer. That is one write to the coordinator for each created object, so
+an apply that creates many objects takes longer.
 
 What is guarded is guarded by its own key. A write of a part of something, such
 as a route of a table or an attachment of a role, claims the part, also where the

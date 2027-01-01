@@ -96,13 +96,21 @@ func provide(ctx context.Context, t *testing.T, g proxy.Guard, calls []call) (st
 
 // An ordinary apply, whose calls name a shared parent that others read, is not
 // refused and reports nothing: a parameter that refers to an object does not
-// write it. What it adds is the one claim that no plan makes, of a route of a
-// table that the apply made or that the plan holds as a whole: the swap still
-// decides it.
+// write it. What it adds are claims that no plan makes, and that the swap
+// still decides: on what the apply creates, on a route of a table that it made
+// or holds as a whole, and on a rule's ID under the other of its two types.
 func TestOrdinaryAppliesAddOnlyTheChildrenOfWhatTheyHold(t *testing.T) {
+	const route = "real:aws/aws_route/route_table_id="
 	adds := map[string]string{
-		"a table with a route in a shared VPC":     "real:aws/aws_route/route_table_id=rtb-new,destination_cidr_block=10.0.0.0%2F8",
-		"a route of a table that lists its routes": "real:aws/aws_route/route_table_id=rtb-1,destination_cidr_block=10.0.0.0%2F8",
+		"a VPC endpoint":                              "real:aws/aws_vpc_endpoint/vpce-new",
+		"an instance in a shared subnet":              "real:aws/aws_instance/i-new",
+		"an outgoing rule of a shared group, removed": "real:aws/aws_vpc_security_group_ingress_rule/sgr-out",
+		"rules of a shared group, added and removed":  "real:aws/aws_vpc_security_group_ingress_rule/sgr-new real:aws/aws_vpc_security_group_egress_rule/sgr-old",
+		"a NAT gateway with an address":               "real:aws/aws_nat_gateway/nat-new",
+		"a group with its rules in a shared VPC":      "real:aws/aws_security_group/sg-new",
+		"a subnet in a shared VPC":                    "real:aws/aws_subnet/subnet-new",
+		"a table with a route in a shared VPC":        "real:aws/aws_route_table/rtb-new " + route + "rtb-new,destination_cidr_block=10.0.0.0%2F8",
+		"a route of a table that lists its routes":    route + "rtb-1,destination_cidr_block=10.0.0.0%2F8",
 	}
 	type values = map[string]any
 	one := func(form string) call { return call{host: ec2Host, form: form} }

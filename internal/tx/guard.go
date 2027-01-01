@@ -32,8 +32,9 @@ const maxClaimsOfApply = 1000
 // maxListedKeys bounds the keys that the guard keeps for each finding.
 const maxListedKeys = 100
 
-// maxOwnObjects bounds the objects that the apply is known to have made.
-const maxOwnObjects = 10000
+// maxMadeObjects bounds the claims on what the apply created, beside that of
+// the writes. Beyond it an object is not taken to be the apply's own.
+const maxMadeObjects = 20000
 
 // guardDeadline is how long a write waits for the coordinator, and
 // guardCooldown how long after it failed the writes that follow are taken not
@@ -141,14 +142,46 @@ func (g *writeGuard) couldNotBePlanned(service string, t proxy.Target) bool {
 	})
 }
 
-// Created is proxy.Guard: an object that this apply made is its own.
+// Created is proxy.Guard. What the answer to a creating call names is claimed
+// before the answer reaches the provider, so that it is this transaction's
+// like everything else that it wrote: nobody else can reserve it then. It is
+// the apply's own only where that claim is stored. The answer can be that of a
+// call which was sent before, and name what another holds by now.
 func (g *writeGuard) Created(typ, id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	// Beyond the bound an object is claimed like any other.
-	if len(g.own) < maxOwnObjects {
-		g.own[typ+"\x00"+id] = true
+	if len(g.own) >= maxMadeObjects || g.now().Before(g.downUntil) {
+		return
 	}
+	service := "EC2"
+	if strings.HasPrefix(typ, "aws_iam_") {
+		service = "IAM"
+	}
+	claims := g.claimsOf(service, proxy.Target{Type: typ, ID: id})
+	if _, marked := g.sensitive.names(id); marked || len(claims) == 0 {
+		return
+	}
+	if !g.covers(claims) {
+		ctx, cancel := context.WithTimeout(context.Background(), guardDeadline)
+		defer cancel()
+		blockers, err := g.claim(ctx, claims, nil, false)
+		switch {
+		case err != nil:
+			g.failed(err)
+			return
+		case len(blockers) > 0:
+			// The call has been made: it is said, and not refused.
+			g.note(g.crossed, claims)
+			for _, b := range blockers {
+				if len(g.crossedWith) < maxListedKeys {
+					g.crossedWith[b.TxID] = report.TxRef{Tx: b.TxID, Status: string(b.Status), PRRef: b.PRRef}
+				}
+			}
+			return
+		}
+		g.permit(claims)
+	}
+	g.own[typ+"\x00"+id] = true
 }
 
 // Write is proxy.Guard.
@@ -162,7 +195,7 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 	quiet := map[footprint.Key]bool{}
 	hidden, unkeyed := 0, false
 	for _, t := range call.Targets {
-		if g.held[footprint.All] == footprint.Write || g.made(t) {
+		if g.held[footprint.All] == footprint.Write {
 			continue
 		}
 		claims := g.claimsOf(call.Service, t)
@@ -207,12 +240,15 @@ func (g *writeGuard) Write(r *http.Request, call proxy.Call) (refuse bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), guardDeadline)
 	defer cancel()
-	g.full = g.added+len(need) > maxClaimsOfApply
-	blockers, err := g.claim(ctx, need, secret, g.full)
+	full := g.added+len(need) > maxClaimsOfApply
+	blockers, err := g.claim(ctx, need, secret, full)
 	switch {
 	case err != nil:
 		g.failed(err)
 		return g.notChecked(all)
+	}
+	g.full = full
+	switch {
 	case len(blockers) > 0:
 		into, by := g.crossed, g.crossedWith
 		if g.enforce {
@@ -321,13 +357,18 @@ func (g *writeGuard) note(into map[footprint.Key]footprint.Claim, claims []footp
 const ruleHint = " Where a rule of " + policyFile + " for the type could have told the plan, it is missing or incomplete; " +
 	"a name or ID that the plan did not know cannot be predicted."
 
+// motionless reports whether a holder does not move by itself: a PARTIAL one waits
+// for someone to run it again, and a QUARANTINED one for recover.
+func motionless(ref report.TxRef) bool {
+	return ref.Status == string(registry.Partial) || ref.Status == string(registry.Quarantined)
+}
+
 // refusedActions say how to go on after a refusal. A holder that moves by
-// itself is waited for. One that is PARTIAL does not: it can be waiting for
-// what this transaction holds. A person then chooses one of two ways out, that
-// the holder is finished and landed, or that this transaction is rolled back.
-// No command acts on another transaction.
+// itself is waited for. One that does not can be waiting for what this
+// transaction holds: a person chooses what becomes of it, or rolls this
+// transaction back. No command acts on another transaction.
 func (g *writeGuard) refusedActions(by []report.TxRef, retry []string) []report.Action {
-	if slices.ContainsFunc(by, func(ref report.TxRef) bool { return ref.Status == string(registry.Partial) }) {
+	if slices.ContainsFunc(by, motionless) {
 		// A rollback is not rolled back: it is run again.
 		own := []string{"tfbraid", "rollback", g.id}
 		if len(retry) > 1 && retry[1] == "rollback" {
@@ -336,8 +377,25 @@ func (g *writeGuard) refusedActions(by []report.TxRef, retry []string) []report.
 		return []report.Action{{Action: "ask_human"}, {Action: "ask_human", Command: own}}
 	}
 	// What has landed is not waited for.
-	holding := slices.DeleteFunc(slices.Clone(by), func(ref report.TxRef) bool { return ref.Status == string(registry.Landed) })
-	return append(afterHolders(holding, nil, nil), report.Action{Action: "retry", Command: retry})
+	var wait []string
+	for _, ref := range by {
+		if ref.Status != string(registry.Landed) {
+			wait = append(wait, ref.Tx)
+		}
+	}
+	again := report.Action{Action: "retry", Command: retry}
+	if len(wait) == 0 {
+		return []report.Action{again}
+	}
+	return []report.Action{{Action: "wait", AfterTx: wait}, again}
+}
+
+// statesOf says in which status each holder is.
+func statesOf(by []report.TxRef) (out string) {
+	for _, ref := range by {
+		out += fmt.Sprintf(" Transaction %s is %s.", ref.Tx, ref.Status)
+	}
+	return out
 }
 
 // findings are what the report of the apply says of the writes, and whether one
@@ -385,9 +443,10 @@ func (g *writeGuard) findings(now registry.Registry, shown verify.Shown, retry [
 		out = append(out, report.Finding{
 			Code: "REAL_RESOURCE", Blocking: true, Keys: keys(g.refused), ConflictsWith: by, NextActions: g.refusedActions(by, retry),
 			Message: with("tfbraid refused calls of the apply that write what another transaction holds, or has written since the state was " +
-				"read, and which the plan had not predicted. What the apply did before them is done. A transaction that is PARTIAL " +
-				"does not move by itself: do not wait for it. Where a holder is PARTIAL there are two ways, one of them: the holder " +
-				"is finished and landed, or this transaction is rolled back." + ruleHint),
+				"read, and which the plan had not predicted. What the apply did before them is done." + statesOf(by) + " A transaction " +
+				"that is PARTIAL or QUARANTINED does not move by itself: do not wait for it. Where a holder is one of these, there are " +
+				"two ways, one of them: the holder is brought to its end by its own pull request, or this transaction is rolled back." +
+				ruleHint),
 		})
 	}
 	if g.blind != "" {

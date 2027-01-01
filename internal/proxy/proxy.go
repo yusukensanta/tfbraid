@@ -597,7 +597,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		},
 		ModifyResponse: func(answer *http.Response) error {
 			if write {
-				noteCreated(p.opt.Guard, action, answer)
+				noteCreated(p.opt.Guard, service, action, answer)
 			}
 			return nil
 		},

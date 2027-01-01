@@ -1557,9 +1557,10 @@ nothing, and its owner meets the claim when it reserves.
 were not predicted. With `enforce`, two applies that each write what the other
 holds are both refused and both end PARTIAL, and neither moves by itself. The
 finding of a refusal waits only for a holder that can still end by itself. Where
-a holder is PARTIAL when the report is made, it says `ask_human`: one of two
-ways, that the holder is finished and landed, or that this transaction is rolled
-back. No command of a report acts on another transaction. A report made before
+a holder is PARTIAL or QUARANTINED when the report is made, it says `ask_human`
+and names the status: one of two ways, that the holder's own pull request brings
+it to its end, or that this transaction is rolled back. Whatever the status of
+the holder, no command of a refusal acts on it. A report made before
 says `wait`. A consumer that then finds the holder PARTIAL stops waiting and runs
 the command, which is not queued for it, and the new report says `ask_human`.
 So a transaction holds nothing while it waits, and no two of them can wait for
@@ -3351,23 +3352,40 @@ objects read by data sources and refresh.
 **Layer 3, guard writes (optional, experimental).** With `proxy: observe-writes`
 or `enforce`, the engine of an apply goes through the proxy too, as that of the
 observed plan does; with `observe` it does not, and the apply is as with `off`. The proxy decodes write calls to S3, IAM, and EC2 (STS has
-none) and asks whether the reservation covers what each writes: a key of the
-object held in a mode as strong as the write needs, or `w` of what it is part of.
+none) and asks whether the reservation covers what each writes: a key of that
+object held in a mode as strong as the write needs.
 - **The world of the proxy is closed.** A table (`internal/proxy`) has, for each
   action of IAM and EC2 that tfbraid knows, every parameter: which name what is
   written, which only refer to an object, as the subnet of a new instance, and
   which are plain values. A request with any other parameter, with one name
   twice, or with an ID that cannot be a key is unknown as a whole. An action is
   in the table only where each object that it writes can be keyed as layer 1
-  keys it, natural keys and pairs included. "Writes nothing that is there" is
+  keys it, natural keys and pairs included: a test compares, for every entry,
+  what layer 1 claims for such a change with what the call claims, and lists the
+  few exceptions with their reasons. So a change that claims a parent which its
+  call does not name, such as the delete of a subnet and its VPC, is not in the
+  table. "Writes nothing that is there" is
   said by an entry on purpose. For S3 the same holds of the names in the query.
   A test has a case for every entry, and another fails where the built-in policy
   has a type of these services that is neither guarded nor listed as not guarded
   (`docs/usage/proxy.md`).
 - **What permits a write** is a claim on that object's own key, `w`, or `c` for a
   write that adds to it, and nothing else: holding a table does not permit a
-  write of a route that another holds. An object that the apply itself created
-  needs none. Where a repository replaces a rule, the keys are made by its rule.
+  write of a route that another holds. Where a repository replaces a rule, the
+  keys are made by its rule, for the objects that the table names: a `touches`
+  of the repository adds no target.
+- **What the apply creates** is claimed (`w`), from the ID in the answer, before
+  the answer reaches the provider: one swap for each object, not listed as
+  unpredicted and not under the bound of writes, with a bound of 20,000 of its
+  own. The claim makes it the apply's own. Where another holds the ID, as the
+  answer to a call that was sent before can name, it is not, and the report has
+  a crossed write; the call is not failed, since it has been made.
+- **What is not checked.** A parameter that only refers to an object is not a
+  write: `RunInstances` into a subnet that another holds `w` is sent. That
+  dependency is layer 1's, from the plan. Keys are text, as in layer 1: `::/0`
+  and `0:0::/0` are two, the names of inline policies differ by case, and a
+  policy held by its name alone is met by a call that names its ARN only where
+  the call writes the policy itself.
 - A write that is not permitted, and is known, is claimed first, as 13.2 says,
   unless an object is named by a sensitive value or the bound is reached. In
   strict mode a claim to add is a claim to write, as a reservation makes it. It
@@ -3386,7 +3404,7 @@ object held in a mode as strong as the write needs, or `w` of what it is part of
   held, is not sent. The provider gets a refusal with fixed text, which the SDK
   does not send again, and the apply ends as the engine ends it, as a rule
   PARTIAL. The finding is `REAL_RESOURCE` and names the holder. It says to wait
-  and retry, or `ask_human` for a PARTIAL holder (13.2).
+  and retry, or `ask_human` for a PARTIAL or QUARANTINED holder (13.2).
 - **A coordinator that fails.** After a failure, `enforce` refuses the writes
   that follow, and `observe-writes` sends them on unchecked, for 10 seconds
   without asking, so that an apply is not held up write after write. The log

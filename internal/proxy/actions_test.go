@@ -55,7 +55,9 @@ func TestEveryActionOfTheTable(t *testing.T) {
 	user := func(more string) a { return of("UserName=u"+more, "aws_iam_user u") }
 	group := func(more string) a { return of("GroupName=g"+more, "aws_iam_group g") }
 	profile := func(more string) a { return of("InstanceProfileName=p"+more, "aws_iam_instance_profile p") }
-	policy := func(more string) a { return of("PolicyArn=arn:p"+more, "aws_iam_policy arn:p") }
+	policy := func(more string) a {
+		return of("PolicyArn=arn:aws:iam::1:policy%2Fpath%2Fp"+more, "aws_iam_policy arn:aws:iam::1:policy/path/p", "aws_iam_policy p")
+	}
 	attach := func(holder, name string) a {
 		kind := "aws_iam_" + strings.ToLower(holder)
 		return of(holder+"Name="+name+"&PolicyArn=arn:p", "aws_iam_policy arn:p child", kind+" "+name+" child",
@@ -69,7 +71,8 @@ func TestEveryActionOfTheTable(t *testing.T) {
 	instances := of("InstanceId.1=i-1&InstanceId.2=i-2", "aws_instance i-1", "aws_instance i-2")
 	sg := "GroupId=sg-1&IpPermissions.1.IpProtocol=tcp&IpPermissions.1.FromPort=1&IpPermissions.1.IpRanges.1.CidrIp=10.0.0.0%2F8" +
 		"&IpPermissions.1.UserIdGroupPairs.1.GroupId=sg-2"
-	igw := of("InternetGatewayId=igw-1&"+vpc, "aws_internet_gateway igw-1", "aws_internet_gateway_attachment vpc-1", "aws_vpc vpc-1 child")
+	igw := of("InternetGatewayId=igw-1&"+vpc, "aws_internet_gateway igw-1", "aws_internet_gateway_attachment igw-1:vpc-1",
+		"aws_internet_gateway_attachment vpc-1", "aws_vpc vpc-1 child")
 	route := of(rtb+"&DestinationCidrBlock=10.0.0.0%2F8&NatGatewayId=nat-1", "aws_route [rtb-1,10.0.0.0/8]", "aws_route_table rtb-1 child")
 	cases := map[string]map[string]a{
 		"IAM": {
@@ -82,9 +85,7 @@ func TestEveryActionOfTheTable(t *testing.T) {
 			"UntagUser": user("&TagKeys.member.1=k"), "PutUserPermissionsBoundary": user("&PermissionsBoundary=arn:b"),
 			"DeleteUser": user(""), "DeleteUserPermissionsBoundary": user(""),
 			"CreateGroup": group("&Path=%2F"), "UpdateGroup": group("&NewPath=%2Fa"), "DeleteGroup": group(""),
-			"CreateInstanceProfile": profile("&Path=%2F"), "TagInstanceProfile": profile("&Tags.member.1.Key=k"),
-			"UntagInstanceProfile": profile("&TagKeys.member.1=k"), "DeleteInstanceProfile": profile(""),
-			"CreatePolicy":        of("PolicyName=p&PolicyDocument=d", "aws_iam_policy p"),
+			"CreateInstanceProfile": profile("&Path=%2F"), "CreatePolicy": of("PolicyName=p&PolicyDocument=d", "aws_iam_policy p"),
 			"CreatePolicyVersion": policy("&PolicyDocument=d&SetAsDefault=true"), "DeletePolicyVersion": policy("&VersionId=v1"),
 			"SetDefaultPolicyVersion": policy("&VersionId=v1"), "TagPolicy": policy("&Tags.member.1.Key=k"),
 			"UntagPolicy": policy("&TagKeys.member.1=k"), "DeletePolicy": policy(""),
@@ -100,21 +101,19 @@ func TestEveryActionOfTheTable(t *testing.T) {
 			"CreateVpc":          of("CidrBlock=10.0.0.0%2F16&TagSpecification.1.ResourceType=vpc&TagSpecification.1.Tag.1.Key=k"),
 			"ModifyVpcAttribute": of(vpc+"&EnableDnsHostnames.Value=true", "aws_vpc vpc-1"), "DeleteVpc": of(vpc, "aws_vpc vpc-1"),
 			"CreateSubnet":                  of(vpc+"&CidrBlock=10.0.1.0%2F24", "aws_vpc vpc-1 child"),
-			"ModifySubnetAttribute":         of("SubnetId=subnet-1&MapPublicIpOnLaunch.Value=true", "aws_subnet subnet-1"),
-			"DeleteSubnet":                  of("SubnetId=subnet-1", "aws_subnet subnet-1"),
 			"DeleteSecurityGroup":           of("GroupId=sg-1", "aws_security_group sg-1"),
 			"AuthorizeSecurityGroupIngress": of(sg, "aws_security_group sg-1 child"),
 			"AuthorizeSecurityGroupEgress":  of(sg, "aws_security_group sg-1 child"),
-			"RevokeSecurityGroupIngress": of("GroupId=sg-1&SecurityGroupRuleId.1=sgr-1",
-				"aws_security_group sg-1 child", "aws_vpc_security_group_ingress_rule sgr-1"),
-			"RevokeSecurityGroupEgress": of("SecurityGroupRuleId.1=sgr-1", "aws_vpc_security_group_egress_rule sgr-1"),
-			"CreateRouteTable":          of(vpc, "aws_vpc vpc-1 child"),
-			"DeleteRouteTable":          of(rtb, "aws_route_table rtb-1"),
-			"CreateRoute":               route, "ReplaceRoute": route,
+			"RevokeSecurityGroupIngress": of("GroupId=sg-1&SecurityGroupRuleId.1=sgr-1", "aws_security_group sg-1 child",
+				"aws_vpc_security_group_egress_rule sgr-1", "aws_vpc_security_group_ingress_rule sgr-1"),
+			"RevokeSecurityGroupEgress": of("GroupId=sg-1&SecurityGroupRuleId.1=sgr-1", "aws_security_group sg-1 child",
+				"aws_vpc_security_group_egress_rule sgr-1", "aws_vpc_security_group_ingress_rule sgr-1"),
+			"CreateRouteTable": of(vpc, "aws_vpc vpc-1 child"),
+			"CreateRoute":      route, "ReplaceRoute": route,
 			"DeleteRoute": of(rtb+"&DestinationPrefixListId=pl-1", "aws_route [rtb-1,pl-1]", "aws_route_table rtb-1 child"),
 			"AssociateRouteTable": of(rtb+"&SubnetId=subnet-1",
 				"aws_route_table rtb-1 child", "aws_route_table_association subnet-1", "aws_subnet subnet-1 child"),
-			"CreateInternetGateway": of(""), "DeleteInternetGateway": of("InternetGatewayId=igw-1", "aws_internet_gateway igw-1"),
+			"CreateInternetGateway": of(""),
 			"AttachInternetGateway": igw, "DetachInternetGateway": igw,
 			"CreateNatGateway": of("SubnetId=subnet-1&AllocationId=eipalloc-1&ClientToken=t"),
 			"DeleteNatGateway": of("NatGatewayId=nat-1", "aws_nat_gateway nat-1"),
@@ -134,11 +133,9 @@ func TestEveryActionOfTheTable(t *testing.T) {
 			"ModifyVolume":                  of("VolumeId=vol-1&Size=2", "aws_ebs_volume vol-1"),
 			"DeleteVolume":                  of("VolumeId=vol-1", "aws_ebs_volume vol-1"),
 			"CreateNetworkAcl":              of(vpc, "aws_vpc vpc-1 child"),
-			"DeleteNetworkAcl":              of("NetworkAclId=acl-1", "aws_network_acl acl-1"),
 			"CreateFlowLogs":                of("ResourceId.1=vpc-1&ResourceType=VPC&TrafficType=ALL"),
 			"CreateVpcEndpoint":             of(vpc+"&RouteTableId.1=rtb-1&SubnetId.1=subnet-1&ServiceName=s", "aws_route_table rtb-1 child", "aws_vpc vpc-1 child"),
-			"DeleteVpcEndpoints":            of("VpcEndpointId.1=vpce-1", "aws_vpc_endpoint vpce-1"),
-			"CreateTags":                    of("ResourceId.1=vpc-1&ResourceId.2=subnet-2&Tag.1.Key=k&Tag.1.Value=v", "aws_subnet subnet-2", "aws_vpc vpc-1"),
+			"CreateTags":                    of("ResourceId.1=vpc-1&ResourceId.2=sg-2&Tag.1.Key=k&Tag.1.Value=v", "aws_security_group sg-2", "aws_vpc vpc-1"),
 			"DeleteTags":                    of("ResourceId.1=i-1&Tag.1.Key=k", "aws_instance i-1"),
 		},
 	}
@@ -204,6 +201,23 @@ func TestWhatIsNotKnownIsUnknown(t *testing.T) {
 		{"EC2", "Action=DeleteTags&ResourceId.1=zzz-1"},
 		{"EC2", "Action=CreateTags&Tag.1.Key=k"},
 		{"EC2", "Action=RunInstances&ImageId=ami-1&NetworkInterface.1.NetworkInterfaceId=eni-1"},
+		// A change that claims a VPC, a table, or a role which the call does not name.
+		{"EC2", "Action=DeleteSubnet&SubnetId=subnet-1"},
+		{"EC2", "Action=ModifySubnetAttribute&SubnetId=subnet-1&MapPublicIpOnLaunch.Value=true"},
+		{"EC2", "Action=DeleteRouteTable&RouteTableId=rtb-1"},
+		{"EC2", "Action=DeleteNetworkAcl&NetworkAclId=acl-1"},
+		{"EC2", "Action=DeleteInternetGateway&InternetGatewayId=igw-1"},
+		{"EC2", "Action=DeleteVpcEndpoints&VpcEndpointId.1=vpce-1"},
+		{"IAM", "Action=DeleteInstanceProfile&InstanceProfileName=p"},
+		{"IAM", "Action=TagInstanceProfile&InstanceProfileName=p&Tags.member.1.Key=k"},
+		{"IAM", "Action=UntagInstanceProfile&InstanceProfileName=p&TagKeys.member.1=k"},
+		{"EC2", "Action=CreateTags&ResourceId.1=subnet-1&Tag.1.Key=k"},
+		{"EC2", "Action=CreateTags&ResourceId.1=rtb-1&Tag.1.Key=k"},
+		{"EC2", "Action=CreateTags&ResourceId.1=acl-1&Tag.1.Key=k"},
+		{"EC2", "Action=CreateTags&ResourceId.1=igw-1&Tag.1.Key=k"},
+		{"EC2", "Action=RevokeSecurityGroupIngress&SecurityGroupRuleId.1=sgr-1"},
+		{"IAM", "Action=DeletePolicy&PolicyArn=nameless"},
+		// A query that cannot be parsed would be left out without a word.
 		// A scalar that comes twice.
 		{"EC2", "Action=DeleteSubnet&SubnetId=subnet-1&SubnetId=subnet-2"},
 		{"EC2", "Action=RunInstances&ImageId=ami-1&ImageId=ami-2"},
@@ -253,6 +267,8 @@ func TestWhatACallOfS3Writes(t *testing.T) {
 		{"PUT", "/a/b?renameObject", true, nil},
 		{"POST", "/a/b?restore", true, nil},
 		{"PUT", "/a%0ab", true, nil},
+		{"PUT", "/?policy;foo", true, nil},
+		{"PUT", "/a/b?tagging&x=%zz", true, nil},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)
 		call, _, write := decodeWrite("logs.s3.amazonaws.com", r)
@@ -273,5 +289,30 @@ func TestWhatACallOfS3Writes(t *testing.T) {
 		if call, _, write := decodeWrite(c.host, r); write {
 			t.Errorf("%s %s %s: %+v", c.method, c.host, c.body, call)
 		}
+	}
+}
+
+// A query of the URL that cannot be parsed is not one without the pairs that
+// failed: the call is unknown.
+func TestAQueryThatCannotBeParsedIsUnknown(t *testing.T) {
+	for _, target := range []string{"/?InstanceId.2=i-held;x", "/?a=%zz", "/?Action=DeleteVpc;"} {
+		body := "Action=TerminateInstances&InstanceId.1=i-1"
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.URL.RawQuery = target[2:]
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if call, _, write := decodeWrite("ec2.us-east-1.amazonaws.com", r); !write || !call.Unknown || len(call.Targets) != 0 {
+			t.Errorf("%s: write %t, %+v", target, write, call)
+		}
+	}
+}
+
+// A gateway that is associated with a table is claimed under both of the types
+// that it can be of, as the policy claims it.
+func TestTheAssociationOfAGateway(t *testing.T) {
+	call := request(t, "EC2", "Action=AssociateRouteTable&RouteTableId=rtb-1&GatewayId=igw-1")
+	want := []string{"aws_internet_gateway igw-1 child", "aws_route_table rtb-1 child", "aws_route_table_association igw-1",
+		"aws_vpn_gateway igw-1 child"}
+	if call.Unknown || !slices.Equal(targets(call), want) {
+		t.Errorf("unknown %t, %q", call.Unknown, targets(call))
 	}
 }

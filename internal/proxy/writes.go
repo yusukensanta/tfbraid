@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -136,7 +137,11 @@ func s3Targets(bucket string, r *http.Request) []Target {
 		}
 		known = s3OfBucket
 	}
-	for name := range r.URL.Query() {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil
+	}
+	for name := range query {
 		if !slices.Contains(known, name) {
 			return nil
 		}
@@ -177,16 +182,16 @@ func refuse(w http.ResponseWriter, service string) {
 // created. An object that has this ID is the apply's own: nobody else can have
 // known it.
 var created = map[string]struct{ element, typ string }{
-	"CreateVpc": {"vpcId", "aws_vpc"}, "CreateSubnet": {"subnetId", "aws_subnet"},
-	"CreateSecurityGroup": {"groupId", "aws_security_group"}, "CreateRouteTable": {"routeTableId", "aws_route_table"},
-	"CreateInternetGateway": {"internetGatewayId", "aws_internet_gateway"}, "CreateNatGateway": {"natGatewayId", "aws_nat_gateway"},
-	"CreateNetworkInterface": {"networkInterfaceId", "aws_network_interface"}, "CreateNetworkAcl": {"networkAclId", "aws_network_acl"},
-	"CreateVolume": {"volumeId", "aws_ebs_volume"}, "AllocateAddress": {"allocationId", "aws_eip"},
-	"CreateVpcEndpoint":             {"vpcEndpointId", "aws_vpc_endpoint"},
-	"RunInstances":                  {"instanceId", "aws_instance"},
-	"AuthorizeSecurityGroupIngress": {"securityGroupRuleId", "aws_vpc_security_group_ingress_rule"},
-	"AuthorizeSecurityGroupEgress":  {"securityGroupRuleId", "aws_vpc_security_group_egress_rule"},
-	"CreatePolicy":                  {"Arn", "aws_iam_policy"},
+	"EC2:CreateVpc": {"vpcId", "aws_vpc"}, "EC2:CreateSubnet": {"subnetId", "aws_subnet"},
+	"EC2:CreateSecurityGroup": {"groupId", "aws_security_group"}, "EC2:CreateRouteTable": {"routeTableId", "aws_route_table"},
+	"EC2:CreateInternetGateway": {"internetGatewayId", "aws_internet_gateway"}, "EC2:CreateNatGateway": {"natGatewayId", "aws_nat_gateway"},
+	"EC2:CreateNetworkInterface": {"networkInterfaceId", "aws_network_interface"}, "EC2:CreateNetworkAcl": {"networkAclId", "aws_network_acl"},
+	"EC2:CreateVolume": {"volumeId", "aws_ebs_volume"}, "EC2:AllocateAddress": {"allocationId", "aws_eip"},
+	"EC2:CreateVpcEndpoint":             {"vpcEndpointId", "aws_vpc_endpoint"},
+	"EC2:RunInstances":                  {"instanceId", "aws_instance"},
+	"EC2:AuthorizeSecurityGroupIngress": {"securityGroupRuleId", "aws_vpc_security_group_ingress_rule"},
+	"EC2:AuthorizeSecurityGroupEgress":  {"securityGroupRuleId", "aws_vpc_security_group_egress_rule"},
+	"IAM:CreatePolicy":                  {"Arn", "aws_iam_policy"},
 }
 
 // maxAnswerRead is how much of the answer to a creating call is looked at.
@@ -194,8 +199,8 @@ const maxAnswerRead = 1 << 20
 
 // noteCreated reads the IDs of what a call created out of its answer, and
 // leaves the answer as it was. Nothing else of it is kept.
-func noteCreated(guard Guard, action string, answer *http.Response) {
-	what, ok := created[action]
+func noteCreated(guard Guard, service, action string, answer *http.Response) {
+	what, ok := created[service+":"+action]
 	if !ok || answer.StatusCode/100 != 2 {
 		return
 	}
