@@ -513,7 +513,8 @@ read, is in [measuring.md](usage/measuring.md#tracing).
   it. So the trace of a transaction has a `plan` span, the one that the apply
   itself makes, and links to the `tfbraid plan` that was approved. Every run
   that ends with its transaction still `PLANNED`, such as an apply that is
-  refused for its digest, goes by the plan digest too.
+  refused for its digest or that was given no approval, goes by the plan digest
+  too.
 - *Spans.* `tfbraid <command>`, and below it `plan`, `reserve` (with the time in
   the queue), `apply`, with a `resource` for each resource from the events of
   the engine, and `commit`: for an apply, a rollback, and the repair of

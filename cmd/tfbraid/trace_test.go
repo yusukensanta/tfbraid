@@ -463,7 +463,7 @@ func TestACommandThatPanicsSendsNothing(t *testing.T) {
 			t.Errorf("%d requests", n)
 		}
 	}()
-	run(context.Background(), []string{"apply", "-base", "main", "-json"}, panicsOnWrite{}, &stderr)
+	run(context.Background(), []string{"apply", "-base", "main", "-digest", "d", "-auto-approve", "-json"}, panicsOnWrite{}, &stderr)
 }
 
 // The trace has the result that the command ends with, also where the report
@@ -531,5 +531,38 @@ func TestTheTraceOfARepair(t *testing.T) {
 	}
 	if a := stubNamed(t, spans, "resource").Attrs(); a["tfbraid.resource.address"] != "terraform_data.m" || a["tfbraid.resource.action"] != "create" {
 		t.Errorf("%v", a)
+	}
+}
+
+// An apply without an approval is a question: its trace is that of the plan
+// that it asks an approval for, with no span of a reservation or of an apply,
+// and the apply that is then given the digest links to it.
+func TestTheTraceOfAnApplyThatAsksForItsApproval(t *testing.T) {
+	s := newTraceScene(t, twoResources)
+	backend := collect(t)
+	ctx := context.Background()
+	asked := s.tfbraid(ctx, 3, "apply", "-base", "main", "-head", "pr")
+	spans := backend.Take()
+	var names []string
+	for _, sp := range spans {
+		names = append(names, sp.Name)
+	}
+	if want := []string{"tfbraid apply", "plan"}; !slices.Equal(names, want) {
+		t.Fatalf("spans %q, want %q", names, want)
+	}
+	root := spans[0]
+	if root.TraceID == trace.TraceID(asked.Transaction.ID) || len(root.Links) != 0 || root.Status.Code != 0 ||
+		root.Attrs()["tfbraid.result"] != "blocked" || root.Attrs()["tfbraid.exit_code"] != "3" {
+		t.Errorf("%+v %v", root, root.Attrs())
+	}
+
+	s.tfbraid(ctx, exitOK, "plan", "-base", "main", "-head", "pr")
+	if planned := stubNamed(t, backend.Take(), "tfbraid plan"); planned.TraceID != root.TraceID {
+		t.Errorf("the plan is in trace %s, the apply that asked in %s", planned.TraceID, root.TraceID)
+	}
+	s.tfbraid(ctx, exitOK, "apply", "-base", "main", "-head", asked.HeadSHA, "-digest", asked.Transaction.PlanDigest)
+	applied := stubNamed(t, backend.Take(), "tfbraid apply")
+	if len(applied.Links) != 1 || applied.Links[0].TraceID != root.TraceID || applied.TraceID == root.TraceID {
+		t.Errorf("links %v, trace %s", applied.Links, applied.TraceID)
 	}
 }

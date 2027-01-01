@@ -546,8 +546,9 @@ not line up exactly.
 
 A `tfbraid plan` is not of a transaction yet: the ID in its report is never
 registered. Its trace goes by the plan digest, and the apply that is given this
-digest has a link to it. A rollback is a transaction of its own, with a link to
-the trace of the one that it undoes.
+digest has a link to it. So does the trace of an apply without `-digest` and
+`-auto-approve`, which only asks for the approval of its plan. A rollback is a
+transaction of its own, with a link to the trace of the one that it undoes.
 
 | Span | What it covers |
 |---|---|
