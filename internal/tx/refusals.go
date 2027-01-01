@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"context"
 	"errors"
 	"io"
 	"path/filepath"
@@ -12,8 +13,9 @@ import (
 )
 
 // This file is about two refusals that end a command before it plans, and
-// that a report has as findings with next actions: settings that a change can
-// alter, and a name of the base commit that is not clear (DESIGN.md 13.11,
+// that a report has as findings with next actions: settings or credentials
+// that a change can alter, and a name of the base commit that is not clear
+// (DESIGN.md 13.11,
 // "Refusals before a plan"). A program that reads the report is told what
 // was refused and that a person has to look, where an error says it to
 // people only.
@@ -33,6 +35,37 @@ type settingsOfRepository struct {
 	// it names something of the checkout, which file is, or it cannot be read
 	// for the files that it runs. The file with the setting can be anywhere.
 	command commandRefused
+	// credentials says that the file has credentials of the coordinator, or
+	// says how they are got or which server is trusted
+	// (CredentialsOfRepository).
+	credentials bool
+}
+
+// CredentialsOfRepository makes the error of a file with credentials of a
+// coordinator that a repository has (config.InRepository) one that a report
+// has as a finding, as the files with settings of AWS are (Refused). dir is
+// the root module. Every other error it returns as it is: what is refused is
+// not changed by it.
+func CredentialsOfRepository(ctx context.Context, dir string, err error) error {
+	var found config.InRepository
+	if !errors.As(err, &found) {
+		return err
+	}
+	out := settingsOfRepository{error: err, credentials: true}
+	// Without a repository of the work tree, or for a file of another one,
+	// there is no name that a key could have: the log has it.
+	at, errAt := config.Locate(ctx, dir)
+	if errAt != nil {
+		return out
+	}
+	top, errTop := filepath.EvalSymlinks(at.Repo)
+	if errTop != nil {
+		return out
+	}
+	if rel, err := filepath.Rel(top, found.At); err == nil && rel != "." && filepath.IsLocal(rel) {
+		out.file = filepath.ToSlash(rel)
+	}
+	return out
 }
 
 type commandRefused int
@@ -78,6 +111,17 @@ func ofRepository(err error, top, name, real string, program bool) error {
 // What helps is a change of the job, so a person decides.
 func (e settingsOfRepository) finding() report.Finding {
 	f := report.Finding{Code: "SETTINGS_IN_REPOSITORY", Blocking: true, NextActions: askHuman()}
+	if e.credentials {
+		f.Message = "A file with the credentials of the coordinator, a file or a directory that says how they are got or which server is trusted, " +
+			"or a link on the way to one, is of the repository, so a change can have altered it. These say as who tfbraid works with the coordinator, " +
+			"so a change may not say them. Nothing was planned or applied. Have a step of the job write such a file outside of the repository, " +
+			"or stop tracking it in git. The log of the run names the file."
+		if e.file != "" {
+			f.Keys = []report.Key{{Key: string(footprint.File(e.file)), Mode: string(footprint.Read)}}
+			f.Message += " The key names the file, the directory, or the link."
+		}
+		return f
+	}
 	if e.command != 0 {
 		f.Message = "A file with settings of AWS names a command that gives the credentials (credential_process), and the files of the checkout can be of a change: " +
 			"another commit than the base is checked out, or a file that git tracks is not as the commit has it. "
@@ -144,7 +188,8 @@ func refusalBefore(err error) (report.Finding, bool) {
 
 // Refused returns the report of plan, apply, rollback, or reconcile for an
 // error that refused the command before it began: settings of AWS that a
-// change can alter (CheckSettingsOfAWS), or a base whose name is not clear
+// change can alter (CheckSettingsOfAWS), credentials of the coordinator that
+// it can alter (CredentialsOfRepository), or a base whose name is not clear
 // (config.ErrAmbiguous). The result is blocked, and the finding says what a
 // person does. It is for the error of what is asked with the base of the
 // command before a function of this package runs, as when the settings are

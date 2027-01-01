@@ -31,11 +31,6 @@ fail() {
 token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
 
-# jq reads a file .jq of the home directory before each program, and what is
-# defined there replaces what the program means by a name. A job before this
-# one can have left such a file where a runner is kept. Below /dev/null there
-# is none.
-jq() { HOME=/dev/null command jq "$@"; }
 # shellcheck source=action/shared.sh
 . "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
@@ -52,12 +47,11 @@ number=${INPUT_PR:-}
 [[ $number == "${GITHUB_REPOSITORY:?}#"* ]] && number=${number#"$GITHUB_REPOSITORY#"} && matches "$number" "$pull_number" ||
   fail "set pr to a pull request of this repository, as owner/repo#number"
 method=${INPUT_MERGE_METHOD:-}
-matches "$method" '^(merge|squash|rebase)$' ||
+matches "$method" "$merge_method" ||
   fail "set merge-method to merge, squash, or rebase: the output merge-method of the comment that asked for the approval, so that the run does what the comment said"
 [ -n "$token" ] || fail "command merge needs github-token: a token that may merge (permissions contents: write and pull-requests: write)"
-author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-matches "$author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
-  fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
+author=${INPUT_COMMENT_AUTHOR:-$default_comment_author}
+matches "$author" "$comment_author" || fail "$comment_author_wanted"
 # Which approval the apply had is said by the event, as for command approval,
 # and the command takes the events that it is made for and no other. After a
 # comment (issue_comment), the job is given the digest that was applied as
@@ -219,22 +213,6 @@ fi
 # started, before its ID was noted, is ended as well.
 checking=""
 found=""
-# own: whether this is the process of the script itself, as in approval.sh,
-# which has the reasons. bash says which process it is from version 4 on. An
-# older one (macOS has 3.2) does not, and there a program that this process
-# starts is asked for its parent. Where that cannot be had, the code is 2.
-own() {
-  local parent
-  if [ -z "${BASHPID:-}" ]; then
-    parent=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || return 2
-    case $parent in
-      "" | *[![:digit:]]*) return 2 ;;
-    esac
-  fi
-  # With the code said: a return without one, in what a trap runs, gives the
-  # code from before the trap.
-  if [ "${BASHPID:-$parent}" = "$$" ]; then return 0; else return 1; fi
-}
 stopped() {
   trap '' TERM INT
   # A process that the script has just started is a copy of it for a moment.
@@ -354,7 +332,7 @@ if [ "$path" = comment ]; then
   # is no answer.
   { [ "${#said[@]}" = 3 ] || [ "${#said[@]}" = 4 ]; } && matches "${said[0]}" '^approver=[A-Za-z0-9][A-Za-z0-9_-]{0,99}$' &&
     matches "${said[1]}" '^commit=([0-9a-f]{40}|[0-9a-f]{64})$' && matches "${said[2]}" '^digest=sha256:[0-9a-f]{64}$' &&
-    { [ "${#said[@]}" = 3 ] || matches "${said[3]}" '^merge-method=(merge|squash|rebase)$'; } ||
+    { [ "${#said[@]}" = 3 ] || matches "${said[3]}" "^merge-method=($merge_methods)\$"; } ||
     refuse approval "the check of the approval left no answer that can be read" "$see."
   [ "${said[1]}" = "commit=$head" ] ||
     refuse approval "the comment that started this run approves another commit than \`$head\`, which head names as the one that was applied" "$see."

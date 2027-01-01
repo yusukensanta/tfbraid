@@ -24,11 +24,6 @@ fail() {
 token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
 
-# jq reads a file .jq of the home directory before each program, and what is
-# defined there replaces what the program means by a name. A job before this
-# one can have left such a file where a runner is kept. Below /dev/null there
-# is none.
-jq() { HOME=/dev/null command jq "$@"; }
 # shellcheck source=action/shared.sh
 . "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
@@ -58,9 +53,8 @@ number=$pr
 # request can begin a comment with it; such a comment is never touched, or
 # the paragraph of the workflow would stand in a comment that its author can
 # change afterwards.
-author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-matches "$author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
-  fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
+author=${INPUT_COMMENT_AUTHOR:-$default_comment_author}
+matches "$author" "$comment_author" || fail "$comment_author_wanted"
 
 # plain_file PATH: PATH is a file, and neither it nor a directory on the way
 # to it is a symbolic link. What was downloaded is content that the code of a
@@ -111,7 +105,7 @@ fi
 method=${INPUT_MERGE_METHOD:-}
 if [ -n "$method" ]; then
   [ "$about" = plan ] || fail "merge-method is for a comment about a plan: it says what an approval leads to"
-  matches "$method" '^(merge|squash|rebase)$' || fail "merge-method must be merge, squash, or rebase"
+  matches "$method" "$merge_method" || fail "merge-method must be merge, squash, or rebase"
 fi
 
 # Where no environment has reviewers, a comment approves, which another

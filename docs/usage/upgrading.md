@@ -6,6 +6,16 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.7.0 or older, if the coordinator is in Google Cloud Storage,
+Azure Blob Storage, or Postgres: where a file with its credentials is of the
+repository (see [the coordinator](coordinator.md#credentials-in-the-repository)),
+`plan`, `apply`, `rollback`, and `reconcile` now end `blocked`, exit code 3, with
+the finding `SETTINGS_IN_REPOSITORY`, the next action `ask_human`, and the file as
+its key. Before, they ended with an error, exit code 1. What is refused has not
+changed, and the other commands end with the error as before. A job that tells the
+two exit codes apart has to take 3. A step of `command: plan` of the action still
+fails for it.
+
 Upgrading from v0.7.0 or older, if a job plans with the action: a step with
 `command: plan` whose report has `SETTINGS_IN_REPOSITORY` or `BASE_NOT_CLEAR` now
 fails, with exit code 3, whatever `fail-on-blocked` says. Nothing was planned in

@@ -311,15 +311,17 @@ jobs:
   # named by .tfbraid/config.yaml of the base branch; one call names it by the
   # input. A local action has no commit, so these calls build from source; the
   # download of a release is tested by its script, with a release that exists.
-  # On macOS too: its bash is 3.2 and its tools are not GNU's, and the scripts
-  # of the action run there.
+  # On macOS too: its tools are not GNU's, its /bin/bash is 3.2, and the
+  # scripts of the action run there. They start with "#!/usr/bin/env bash", so
+  # the calls of the action run them with the first bash of PATH, which can be a
+  # newer one than /bin/bash. The last step of the job is for 3.2.
   action:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -635,6 +637,23 @@ jobs:
           test "$APART $TOGETHER" = "ok ok"
           test "$(jq -c '[.writes[]? | "\(.action) \(.address)"]' "$RUNNER_TEMP/apart.json")" = '["update terraform_data.a"]'
           test "$(jq -c '[.writes[]? | "\(.action) \(.address)"]' "$REPORT")" = '[]'
+      # Tests of the scripts in which every "bash" is /bin/bash, which is 3.2 on
+      # macOS. Also where a step above failed. A test that skips itself fails
+      # the step.
+      - if: ${{ !cancelled() && runner.os == 'macOS' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - if: ${{ !cancelled() && runner.os == 'macOS' }}
+        # The line of the pass is looked for: a test of another name would run
+        # nothing, and go test would say that all is well. "shell: bash" fails
+        # the step where go test fails before the pipe.
+        shell: bash
+        run: |
+          go test -count=1 -timeout 10m -run '^TestScriptsRunUnderBash32$' -v ./action | tee "$RUNNER_TEMP/bash32.log"
+          grep -e '--- PASS: TestScriptsRunUnderBash32 ' "$RUNNER_TEMP/bash32.log"
+        env:
+          TFBRAID_TEST_NEEDS_BASH32: "1"
 
   # The action pinned to the commit of a release, as docs/usage/github-actions.md tells users to
   # do it: it installs the binary of the release, also on macOS, and leaves the
