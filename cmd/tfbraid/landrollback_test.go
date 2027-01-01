@@ -318,16 +318,18 @@ git add -A && git commit -q -m second`)
 	if rolledBack.Result != "ok" || rolledBack.Transaction.Status != "COMMITTED" || rolledBack.Rollback.RevertCommit != "" {
 		t.Fatalf("%s", s.stdout.String())
 	}
-	s.sh(without, "git fetch -q origin")
 	// The clone has the base branch alone, and not the commits of the change
-	// that was undone: whether the base branch got that change since cannot
-	// be told. The rollback lands, and the report says what was not checked,
-	// as a note, in its JSON and in its markdown.
+	// that was undone, and its origin does not give them: whether the base
+	// branch got that change since cannot be told. The rollback lands, and
+	// the report says what was not checked, as a note, in its JSON and in
+	// its markdown.
+	s.sh(without, "git fetch -q origin && git remote set-url origin file://"+filepath.Join(t.TempDir(), "gone"))
 	file := filepath.Join(t.TempDir(), "land.md")
 	got = s.tfbraid(without, exitOK, "land", "-checked", "-base", "refs/remotes/origin/main", "-skip-outputs", "-markdown", file, rolledBack.Transaction.ID)
 	if got.Result != "ok" || got.Transaction.Status != "LANDED" || len(got.Findings) != 1 || got.Findings[0].Code != "NOT_MERGED" || got.Findings[0].Blocking ||
 		!strings.Contains(got.Findings[0].Message, "rollback of transaction "+second) ||
-		!strings.Contains(got.Findings[0].Message, "could not be checked: this clone does not have the commits of that change") {
+		!strings.Contains(got.Findings[0].Message, "could not be checked: this clone does not have the commits of that change") ||
+		!strings.Contains(got.Findings[0].Message, "origin did not give commit") {
 		t.Errorf("-checked for a rollback that applied the base branch, in a clone without the change: %s", s.stdout.String())
 	}
 	if text, err := os.ReadFile(file); err != nil || !strings.Contains(string(text), "**Note: NOT_MERGED.**") || !strings.Contains(string(text), "does not have the commits of that change") {
@@ -342,5 +344,43 @@ git add -A && git commit -q -m second`)
 	got = s.tfbraid(s.dir, exitOK, "land", "-checked", "-base", "main", "-skip-outputs", again.Transaction.ID)
 	if got.Result != "ok" || got.Transaction.Status != "LANDED" || len(got.Findings) != 0 {
 		t.Errorf("-checked for a rollback that applied the base branch: %s", s.stdout.String())
+	}
+}
+
+// A change is applied and rolled back, and its pull request is merged all the
+// same, with a squash, and its branch deleted (issue 261). The clone of the
+// landing has the base branch and no commit of the change. With -checked the
+// head of the change is fetched from origin by its ID, which a server gives
+// while a ref has it, as GitHub does under refs/pull/N/head. The base branch
+// has what the rollback undid: nothing lands.
+func TestLandCheckedOfARollbackWhoseChangeWasSquashedSince(t *testing.T) {
+	s := newLandScene(t)
+	change := s.tfbraid(s.dir, exitOK, "apply", "-base", "main", "-auto-approve", "-pr", "o/r#1").Transaction.ID
+	s.sh(s.dir, "git checkout -q main")
+	rolledBack := s.tfbraid(s.dir, exitOK, "rollback", "-base", "main", "-auto-approve", change)
+	if rolledBack.Result != "ok" || rolledBack.Transaction.Status != "COMMITTED" || rolledBack.Rollback.RevertCommit != "" {
+		t.Fatalf("%s", s.stdout.String())
+	}
+	head := s.sh(s.dir, "git rev-parse pr")
+	s.sh(s.dir, "git merge -q --squash pr && git commit -q -m squashed && git update-ref refs/pull/1/head pr && git branch -q -D pr")
+	clone := t.TempDir()
+	s.sh(clone, "git clone -q file://"+s.dir+" . && \"$TF\" init >/dev/null")
+	if out := s.sh(clone, "git cat-file -e "+strings.TrimSpace(head)+"^{commit} 2>/dev/null || echo missing"); strings.TrimSpace(out) != "missing" {
+		t.Fatalf("the clone has the head of the change: %s", out)
+	}
+	got := s.tfbraid(clone, 3, "land", "-checked", "-base", "refs/remotes/origin/main", "-skip-outputs", rolledBack.Transaction.ID)
+	if got.Result != "blocked" || got.Transaction.Status != "COMMITTED" || len(got.Findings) != 1 || got.Findings[0].Code != "NOT_MERGED" || !got.Findings[0].Blocking ||
+		!strings.Contains(got.Findings[0].Message, "rollback of transaction "+change) || !strings.Contains(got.Findings[0].Message, "it was merged since") {
+		t.Errorf("-checked after a squash whose branch is gone: %s", s.stdout.String())
+	}
+	if commit := s.landed(rolledBack.Transaction.ID); commit != "" {
+		t.Errorf("the rollback has landed, at %s", commit)
+	}
+	// The change is taken out of the base branch again, and the rollback lands.
+	s.sh(s.dir, "git revert --no-edit HEAD >/dev/null")
+	s.sh(clone, "git fetch -q origin")
+	got = s.tfbraid(clone, exitOK, "land", "-checked", "-base", "refs/remotes/origin/main", "-skip-outputs", rolledBack.Transaction.ID)
+	if got.Result != "ok" || got.Transaction.Status != "LANDED" || len(got.Findings) != 0 {
+		t.Errorf("-checked after the change was taken out again: %s", s.stdout.String())
 	}
 }

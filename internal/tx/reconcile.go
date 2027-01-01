@@ -129,6 +129,8 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (out report.Report, _ 
 		return rep, errors.New("-apply and -dry-run exclude each other: a dry run changes nothing")
 	case !opt.Apply && (opt.Digest != "" || opt.AutoApprove):
 		return rep, errors.New("-digest and -auto-approve approve what -apply does, and -apply is not given")
+	case opt.Digest != "" && opt.AutoApprove:
+		return rep, ErrDigestAndAuto
 	}
 	if opt.Actor == (registry.Actor{}) {
 		opt.Actor = reconcileActor

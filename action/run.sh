@@ -419,6 +419,16 @@ land_by_pr() {
 land_tx=""
 case $cmd in
   plan | apply)
+    # An apply without an approval is not started. tfbraid would plan the head
+    # of the pull request, to answer with the digest to approve, and it would
+    # do so in this job, with the credentials of an apply: what an approval is
+    # there to prevent. A digest of white space only is none. rollback and
+    # reconcile are not refused: a run without a digest is how the action
+    # plans them for their approval, and they run what the base branch has.
+    approval=${INPUT_DIGEST:-}
+    if [ "$cmd" = apply ] && [ -z "${approval//[[:space:]]/}" ] && [ "${INPUT_AUTO_APPROVE:-}" != true ]; then
+      fail "command apply needs an approval, and nothing was planned or applied: give as digest the digest of the approved plan, with head; or run command plan in a job that does not have the credentials of an apply; or, for a job that needs no approval, set auto-approve to true"
+    fi
     base=$INPUT_BASE
     if [ -z "$base" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then base="origin/$GITHUB_BASE_REF"; fi
     [ -n "$base" ] || fail "set base: the commit of the base branch, such as origin/main"

@@ -100,9 +100,9 @@ action builds from source at the pinned commit.
 | `unfinished` | land | `true` lands a transaction whose apply did not finish (`-unfinished`). For a run that a person starts for one transaction. Refused with `tx` |
 | `unmerged` | land | `true` lands although the base branch does not have the change that was applied (`-unmerged`). For a run that a person starts for one transaction. Refused with `tx` |
 | `skip-outputs` | land | `true` releases without bringing outputs up to date (`-skip-outputs`) |
-| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
+| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head`. Apply needs it or `auto-approve`: without either, a digest of white space alone included, the action refuses with exit code 1 before it runs the command, and nothing is planned. Give the digest of the approved plan, which `command: plan` made in a job without the credentials of an apply. `tfbraid apply` at a command line [answers such a run with the digest](../usage.md); the action does not, since that plans the head of the pull request in the job of the apply |
 | `digest` | rollback | the digest of the plan of the rollback, `sha256:` and 64 digits, as a run without it gave it as its output. Without it the rollback is planned and nothing is applied; with it that plan is applied, and no other |
-| `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is. A rollback is refused with it: the action applies one by its digest only |
+| `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is. Together with `digest` tfbraid ends with an error, and nothing is planned. A rollback is refused with it: the action applies one by its digest only |
 | `wait` | apply, rollback | how long to queue, such as `15m`. Nothing is waited for where a transaction in the way is QUARANTINED: the step ends at once, with `recover` as the next action |
 | `actor` | apply, land, reconcile with `apply-base`, recover, rollback | `kind:name`; default: the login that started the workflow, as `human:NAME`, or as `agent:NAME` where the login ends in `[bot]` |
 | `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
@@ -216,8 +216,8 @@ other `blocked` of a plan follows `fail-on-blocked`, which is `false` by default
 for plan: there the result says what stands in the way of an apply.
 
 **Where the action refuses before it runs the command**, as for a shallow clone,
-a `base` of another form, or a `tfbraid` that an earlier step installed and that
-is too old, the step fails with exit code 1. The outputs `result` is `error` and
+a `base` of another form, an apply without `digest` and without `auto-approve`,
+or a `tfbraid` that an earlier step installed and that is too old, the step fails with exit code 1. The outputs `result` is `error` and
 `exit-code` is `1`, and for plan, apply, land, status, reconcile, recover, and
 rollback the outputs `report` and `comment-file` are files as after any error,
 with what was wrong in the field `error` of the report. The log of the step has
@@ -2768,40 +2768,49 @@ When to land depends on where the change was:
   the whole change in the base branch: tfbraid answers `NOT_MERGED` with
   exit code 3, and the message says that the change was merged since.
 
-  That rule catches less than it seems to, so do not count on it. The clone
-  sees the merge only where it has the commits of the change and the base
-  branch has the change as it was applied:
-  - after a merge commit or a fast-forward, which bring the commits;
-  - after a squash or a rebase only while the branch of the pull request
-    still exists. With `fetch-depth: 0` the clone has the branches of
-    origin and not `refs/pull/*`, so once that branch is deleted, the
-    commits are not there and the merge cannot be told;
-  - and only while no later commit changed the same lines again.
+  The clone of the job has the base branch and, once the pull request is
+  closed and its branch deleted, no commit of the change. tfbraid then
+  fetches the commits of the change from origin by their ID, with the
+  credentials that `actions/checkout` left in the clone. GitHub gives them
+  while `refs/pull/N/head` has them, which is so for a pull request that was
+  merged with a squash or a rebase, and for one that was closed. So a squash
+  with the branch deleted is refused like a merge commit. The fetch adds the
+  commits to the clone and changes no branch, no tag, and nothing that a
+  later step reads. The step needs nothing for it: no input, and no other
+  `fetch-depth` than `0`, which it has.
 
-  A part of the change, as one of its edits that another commit made as
-  well, is no merge and refuses nothing. Wherever the clone cannot tell, the
-  rollback lands, and the report has `NOT_MERGED` as a note that does not
-  block, which says what was missing: it is in the summary of the step, and
-  the last line of the log of the step names the code. What protects is the
-  order: close the pull request, then land. [`tfbraid reconcile`](#reconcile)
-  finds what got through.
+  What is left, so do not count on the rule alone:
+  - **Origin does not give the commits.** That is a change that had no pull
+    request and whose branch was deleted; a server that keeps no ref of a
+    pull request or gives no commit by its ID; and a checkout with
+    `persist-credentials: false` of a private repository, where the clone
+    has no credentials; and a failure of the network or of DNS, or a fetch
+    that does not end in two minutes. On GitHub Enterprise Server, look once whether a
+    landing of this kind has the note below.
+  - **A later commit changed the same lines again.** Git then gives no plain
+    answer for the commit.
+  - **A part of the change**, as one of its edits that another commit made
+    as well, is no merge and refuses nothing.
 
-  **A landing by the book has that note every time.** The pull request is
-  closed and its branch deleted, and the clone of the job has the base
-  branch and no commit of the change. So tfbraid cannot look for the change
-  in the base branch, lands, and says "this clone does not have the commits
-  of that change". The step ends well, and the last line of its log is:
+  In each of these the rollback lands, and the report has `NOT_MERGED` as a
+  note that does not block, which says what was missing: it is in the
+  summary of the step, and the last line of the log of the step names the
+  code:
 
   ```
   tfbraid land: ended with exit code 0, result ok, transaction 01KD4N7C3W5X8Y0Z2A4B6D8F9G LANDED, findings NOT_MERGED
   ```
 
-  The note does not say that the change was merged, or that anything is
-  wrong. It says that this one check was not made, and that the order was
-  what protected: if the pull request was closed before the landing, nothing
-  is left to do. The note is absent only where the clone still has the
-  commits of the change, as while the branch of the closed pull request
-  exists, and the base branch has nothing of the change.
+  Where origin did not give a commit, the note says "this clone does not
+  have the commits of that change" and "origin did not give commit ... by
+  its ID", and the log of the step has what git said. The note does not say
+  that the change was merged, or that anything is wrong. It says that this
+  one check was not made, and that the order was what protected: close the
+  pull request, then land. If the pull request was closed before the
+  landing, nothing is left to do. [`tfbraid reconcile`](#reconcile) finds
+  what got through. A landing by the book, of a rollback whose pull request
+  was closed and its branch deleted, has no note on GitHub: the commits are
+  fetched, and the base branch has nothing of the change.
 - **The change was merged.** The rollback applied a commit that is the base
   branch without the change, and the base branch does not have that commit
   yet. Three steps, in this order:

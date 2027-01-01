@@ -828,6 +828,9 @@ func TestRunRollbackGivesTheRevertCommit(t *testing.T) {
 		a := newAction(t, command)
 		a.report(`{"schema_version": "1", "command": "` + command + `", "result": "ok", "rollback": {"revert_commit": "` + other + `"}}`)
 		a.env["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+		if command == "apply" {
+			a.env["INPUT_AUTO_APPROVE"] = "true"
+		}
 		if out, _ := a.run(); strings.Contains(a.read("output"), "revert") || !strings.Contains(a.read("output"), "result=") {
 			t.Errorf("%s: outputs %q\n%s", command, a.read("output"), out)
 		}

@@ -26,6 +26,47 @@ request, that refusal now also replaces the comment of the apply on the pull
 request with its own text, where the step wrote nothing there before. See
 [the GitHub Action](github-actions.md).
 
+Upgrading from v0.7.0 or older, if a job lands a rollback with `land -checked`, as the
+action does for a landing by `tx`: for a rollback of a change that was not merged,
+tfbraid now fetches the commits of that change from origin by their ID where the clone
+lacks them, as after the branch of its pull request was deleted. The fetch adds the
+commits and changes no branch and no tag. It uses the credentials of the clone, asks
+nothing at a terminal, and ends after two minutes, with the programs that git started
+for it. On Windows git alone is ended: such a program, as `git-remote-https` or `ssh`, can
+live on, and `ssh` can still ask at the console. Such a landing went through before,
+with `NOT_MERGED` as a note that said "this clone does not have the commits of that
+change". Now it is refused, `blocked` with exit code 3 and `NOT_MERGED`, where the
+pull request was merged after the rollback and the base branch has the whole change:
+take the change out of the base branch with a pull request that reverts it, and land
+then. Where the pull request was closed and not merged, the landing goes through as
+before, and without the note. Where origin does not give the commits, the note is still
+there, and names the commit. A landing without `-checked` fetches nothing, as before.
+See [Land a rollback by hand](github-actions.md#land-a-rollback-by-hand).
+
+Upgrading from v0.7.0 or older: `tfbraid apply` without `-digest` and without
+`-auto-approve` now plans the change and ends `blocked`, with exit code 3, a report, and
+the finding `PLAN_CHANGED`, as `rollback` and `reconcile -apply` do. **A job that ran
+`apply` with neither option and expected an error with exit code 1 now gets exit code 3
+and a report.** Before, it ended with "give the approved plan with -digest, or
+-auto-approve", and planned nothing. The report has the plan, its commit, and its
+digest, and the next action `reapprove` has the apply to run as its `command`, which is
+also `apply_command`. Nothing is reserved or applied. The report is not all that
+`tfbraid plan` gives: it has no forecast of what other transactions hold, and no `mode`.
+So such a run now plans whatever
+`-head` stands for: it runs the providers and the external programs of that commit, with
+the credentials that the run has, and opens the coordinator. A job with the credentials
+of an apply that could be started without an approval, and relied on that error, has to
+be kept from starting. **The action does not do this: it refuses.** A step with
+`command: apply` and neither `digest` nor `auto-approve: "true"` fails with exit code 1,
+as before, and `tfbraid` is not started for the apply, so nothing is planned with the
+credentials of the job. The step now leaves a report that says so.
+
+Upgrading from v0.7.0 or older: `-digest` together with `-auto-approve` is an error,
+with exit code 1, for `apply`, `rollback`, and `reconcile -apply`, and nothing is
+planned. Before, `-auto-approve` won and the digest was not compared. Give one of them.
+In the action that is `digest` together with `auto-approve: "true"` for apply and for
+reconcile.
+
 Upgrading from v0.6.0 or older, if a file with settings of AWS that a job uses has a
 `credential_process`, wherever that file is: while another commit than the base is
 checked out, as in a job for a pull request, the command is no longer compared with the

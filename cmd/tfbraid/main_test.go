@@ -55,7 +55,8 @@ func TestRun(t *testing.T) {
 		{"plan with an unknown option", []string{"plan", "-target", "x"}, exitError, "", "not defined: -target"},
 		{"plan with an unknown coordinator", []string{"plan", "-base", "main", "-coordinator", "redis://x"}, exitError, "", "want s3://bucket/prefix"},
 		{"plan failure as JSON", []string{"plan", "-json"}, exitError, `"result": "error"`, "-base is required"},
-		{"apply without approval", []string{"apply", "-base", "main"}, exitError, "", "-digest, or -auto-approve"},
+		// No usage error any more: it plans, and here it gets as far as the coordinator.
+		{"apply without approval", []string{"apply", "-base", "main"}, exitError, "", "-coordinator is required"},
 		{"apply without a coordinator", []string{"apply", "-base", "main", "-auto-approve"}, exitError, "", "-coordinator is required"},
 		{"apply with a bad actor", []string{"apply", "-base", "main", "-auto-approve", "-actor", "claude"}, exitError, "", "want kind:name"},
 		{"land without a transaction", []string{"land"}, exitError, "", "name the transaction"},
@@ -126,6 +127,10 @@ func TestRun(t *testing.T) {
 		{"reconcile with an approval of nothing", []string{"reconcile", "-auto-approve"}, exitError, "", "give -apply with them"},
 		{"reconcile with a digest for nothing", []string{"reconcile", "-digest", "sha256:x"}, exitError, "", "give -apply with them"},
 		{"reconcile that applies in a dry run", []string{"reconcile", "-apply", "-dry-run"}, exitError, "", "exclude each other"},
+		{"reconcile with two approvals", []string{"reconcile", "-apply", "-digest", "sha256:x", "-auto-approve"}, exitError, "", "-digest and -auto-approve exclude each other"},
+		{"apply with two approvals", []string{"apply", "-base", "main", "-digest", "sha256:x", "-auto-approve"}, exitError, "", "-digest and -auto-approve exclude each other"},
+		{"rollback with two approvals", []string{"rollback", "tx1", "-digest", "sha256:x", "-auto-approve"}, exitError, "", "-digest and -auto-approve exclude each other"},
+		{"apply help has the run without an approval", []string{"apply", "-help"}, exitOK, "", "Without -digest and -auto-approve it plans the change"},
 		{"reconcile with a bad actor", []string{"reconcile", "-apply", "-actor", "claude"}, exitError, "", "want kind:name"},
 		{"reconcile that applies without a coordinator", []string{"reconcile", "-apply", "-auto-approve"}, exitError, "", "-coordinator is required"},
 		{"reconcile failure as JSON", []string{"reconcile", "-json", "-dry-run", "-coordinator", "x://y"}, exitError, `"command": "reconcile"`, "want s3://bucket/prefix"},
@@ -266,6 +271,39 @@ git commit -q -a -m change`)
 		t.Errorf("comment: %v\n%s", err, md)
 	}
 	tfbraid(3, "apply", "-dir", dir, "-base", "main", "-head", planned.HeadSHA, "-digest", "sha256:"+strings.Repeat("0", 64), "-pr", "o/r#1")
+	// Without an approval the apply plans, and answers blocked with what to
+	// approve: the commit and the digest of the plan, as the apply that takes
+	// them. The head may be a name, since no approval binds a commit yet.
+	// Nothing is reserved.
+	var asked struct {
+		Result       string
+		HeadSHA      string   `json:"head_sha"`
+		ApplyCommand []string `json:"apply_command"`
+		Transaction  struct {
+			Status     string
+			PlanDigest string `json:"plan_digest"`
+		}
+		Findings []struct {
+			Code        string
+			Blocking    bool
+			NextActions []struct {
+				Action  string
+				Command []string
+			} `json:"next_actions"`
+		}
+	}
+	if err := json.Unmarshal([]byte(tfbraid(3, "apply", "-dir", dir, "-base", "main", "-head", "pr", "-pr", "o/r#1", "-json", "-markdown", comment)), &asked); err != nil ||
+		asked.Result != "blocked" || asked.HeadSHA != planned.HeadSHA || asked.Transaction.Status != "PLANNED" || asked.Transaction.PlanDigest != planned.Transaction.PlanDigest ||
+		!slices.Equal(asked.ApplyCommand, approval) || len(asked.Findings) != 1 || asked.Findings[0].Code != "PLAN_CHANGED" || !asked.Findings[0].Blocking ||
+		len(asked.Findings[0].NextActions) != 1 || asked.Findings[0].NextActions[0].Action != "reapprove" || !slices.Equal(asked.Findings[0].NextActions[0].Command, approval) {
+		t.Errorf("apply without an approval: %v\n%s", err, stdout.String())
+	}
+	if md, err := os.ReadFile(comment); err != nil || !strings.Contains(string(md), "```\n"+strings.Join(approval, " ")+"\n```") || !strings.Contains(string(md), "given no approval") {
+		t.Errorf("comment: %v\n%s", err, md)
+	}
+	if got := tfbraid(exitOK, "status"); strings.Contains(got, "o/r#1") {
+		t.Errorf("an apply without an approval left a transaction: %s", got)
+	}
 	// With a digest, a name in place of the commit is refused before anything
 	// is planned: HEAD, which is the default, a branch, and a short ID.
 	for _, head := range [][]string{nil, {"-head", "pr"}, {"-head", planned.HeadSHA[:12]}} {
