@@ -13,6 +13,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
 	"github.com/yusukensanta/tfbraid/internal/trace"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // reservedApply is what an apply and a rollback do alike once the footprint is
@@ -126,7 +127,7 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 			opt.logf("%d resources can get another provider configuration: the state takes the name of it from the engine", n)
 		}
 		applied := a.m.during(&a.m.a.Applying)
-		spans := trace.Start(ctx, "apply").Resources()
+		spans := trace.Start(ctx, "apply").Resources(verify.Shown{Secret: key}.InstanceKey)
 		applyErr = p.engineApply(ctx, opt.logf, func(e engine.ApplyEvent) {
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
@@ -253,7 +254,13 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 // registry with the reservation as it was granted.
 func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, m *measured, p *prepared, last bool, id func() string,
 	reserve func(registry.Registry) (registry.Registry, registry.Decision, error), refuse func() bool) (reserved registry.Registry, ended, again bool, err error) {
-	defer trace.Start(ctx, "reserve").End() // with the time in the queue
+	span := trace.Start(ctx, "reserve") // with the time in the queue
+	defer func() {
+		if err != nil {
+			span.Fail()
+		}
+		span.End()
+	}()
 	deadline := opt.now().Add(opt.Wait)
 	var decision registry.Decision
 	for {

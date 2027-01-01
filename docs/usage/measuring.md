@@ -474,8 +474,7 @@ it.
 
 `plan`, `apply`, `land`, `rollback`, `recover`, and `reconcile` can send an
 OpenTelemetry trace. It is off until the environment of the job names an
-endpoint with one of the standard variables, and nothing in the repository can
-name one:
+endpoint, and nothing in the repository can name one:
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com:4318
@@ -483,19 +482,59 @@ export OTEL_EXPORTER_OTLP_HEADERS="authorization=Bearer%20$TOKEN"   # if the col
 tfbraid apply -base origin/main -head "$COMMIT" -digest "$DIGEST"
 ```
 
-tfbraid sends OTLP over HTTP, not gRPC, so the port of a collector is mostly
-4318. Also read are the variables of the same name with `_TRACES_` in them,
-`OTEL_EXPORTER_OTLP_CERTIFICATE`, `..._CLIENT_CERTIFICATE`, `..._CLIENT_KEY`,
-`..._INSECURE`, `..._COMPRESSION`, `OTEL_SERVICE_NAME`,
-`OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`, and `HTTPS_PROXY` and
-`NO_PROXY`. `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` switch it
-off.
+**tfbraid sends OTLP as JSON over HTTP** (`http/json`), and no other protocol.
+The specification's default for an unset protocol is protobuf; tfbraid sends
+JSON all the same, so the receiver has to take it, as the OTLP receiver of the
+OpenTelemetry Collector does on port 4318. Check this for a vendor's endpoint.
+
+### Variables
+
+These are read, and no other variable of OpenTelemetry. Where there is a form
+with `_TRACES_`, such as `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, it goes in place
+of the other.
+
+| Variable | What it does |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the `http` or `https` URL of the collector; `/v1/traces` is added to its path |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | the URL of traces, used as it is |
+| `OTEL_EXPORTER_OTLP_HEADERS` | `name=value,name=value`, a value percent-encoded |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | a file of PEM certificates, trusted in place of the roots of the system |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `..._CLIENT_KEY` | the client certificate and its key, both or neither |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` compresses; anything else does not |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | unset or `http/json`; with any other value nothing is sent |
+| `OTEL_SDK_DISABLED` | `true` switches tracing off |
+| `OTEL_TRACES_EXPORTER` | a list without `otlp`, such as `none`, switches tracing off |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | the name of the service, `tfbraid` by default, and other attributes of it |
+
+The spans and the headers go through the proxy that `HTTP_PROXY`,
+`HTTPS_PROXY`, and `NO_PROXY` (or their lowercase forms) name; a loopback
+address is never reached through one. The roots of the system are those that
+`SSL_CERT_FILE` and `SSL_CERT_DIR` change.
+
+**Nothing is sent, and one line of the log says why,** if the endpoint is no
+`http` or `https` URL, has a user or a password in it, the list of headers
+cannot be read, or a file of TLS may not be used. The files have to be files of
+the job: not one that a repository tracks, nor one in the checkout or the
+workspace of the job, and it has to be readable. They are read before anything
+of the change runs; a command that ends before it reads its settings sends no
+trace where such a file is named.
+
+**Time and failures.** The spans are sent once, after the report, within 5
+seconds in all, whatever the environment says. Nothing is tried again and no
+redirect is followed. A failure is one line of the log, which says how many of
+the requests were sent; the exit code and the report are as without tracing. A
+second interrupt ends the export at once. A command that is killed sends
+nothing.
+
+### What is in a trace
 
 **One trace for a transaction.** The apply, the landing, and a recover of one
 transaction are in one trace, though they run in different jobs. Its ID is a
 hash of the transaction ID. Each command is a span of it (`tfbraid apply`,
 `tfbraid land`), and they are children of a span that nobody sends: a backend
-shows them side by side, and may say that the root span is missing.
+shows them side by side, and may say that the root span is missing. The times
+come from the clock of each job, so where the clocks differ, the commands do
+not line up exactly.
 
 A `tfbraid plan` is not of a transaction yet: the ID in its report is never
 registered. Its trace goes by the plan digest, and the apply that is given this
@@ -511,16 +550,25 @@ the trace of the one that it undoes.
 | `resource` | one resource of it: address, type, action |
 | `commit` | writing the state to the backend |
 
-A span holds no attribute value and no ID of a resource, no credential, and no
-text that the engine printed. It does hold resource addresses, with their
-instance keys, as a report does.
+`land`, `recover`, and `reconcile` without `-apply` have the span of the command
+only.
 
-**When the endpoint does not answer.** The spans are sent once, after the
-report, within 5 seconds, and nothing is tried again. A failure is one line of
-the log; the exit code and the report are as without tracing. A process that is
-killed sends nothing.
+A span holds no attribute value and no ID of a resource, and no text that the
+engine printed. An address has its modules, type, and name, and a number of
+`count`; a key that is a string, such as `["alice@example.com"]`, is replaced by
+a keyed digest of it, `[hmac:…]`. The names of modules and resources are sent as
+they are. At most 10,000 resources have a span, and
+`tfbraid.resources.omitted` counts the others.
+
+### What a trace is not
+
+**A trace is no evidence.** Its IDs are computed from transaction IDs and plan
+digests, which comments on pull requests show, so whoever can write to the
+backend can add spans to the trace of a transaction. What happened is in the
+journal ([Finding out what happened](#finding-out-what-happened)).
 
 A token of the collector in `OTEL_EXPORTER_OTLP_HEADERS` is a variable of the
-job like any other: the engine and the code of the change can read it. With
-[`plan -isolate`](isolation.md#running-the-engine-apart) they get no `OTEL_`
-variable.
+job like any other: the engine and the code of the change can read it. Give a
+job that plans no token, or one of its own that can only write. With
+[`plan -isolate`](isolation.md#running-the-engine-apart) the engine gets no
+`OTEL_` variable, unless `-isolate-env` names it.

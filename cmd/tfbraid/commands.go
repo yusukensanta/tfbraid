@@ -281,6 +281,10 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		return err
 	}
 	c.settings = rev
+	// The files that the environment names for tracing: before anything of a
+	// change runs, which could write others, and after the check of the
+	// settings of git that a plan with -isolate makes before it runs git.
+	trace.From(ctx).Load(ctx, dir)
 	file, commit, err := config.Load(ctx, dir, rev)
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
@@ -520,8 +524,6 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 			rep.Error = public.Error()
 		}
 	}
-	// Sent when the command has ended (run). Nothing of it is in the report.
-	trace.From(ctx).Report(rep)
 	// The JSON is made before anything is shown: a report that cannot be
 	// written as JSON is answered as any internal error is, with an error
 	// report and exit code 1, and the comment then says the same. Nothing on
@@ -541,6 +543,9 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 			}
 		}
 	}
+	// The result that the command ends with. It is sent when every store is
+	// closed and the report is written (run). Nothing of it is in the report.
+	trace.From(ctx).Report(rep)
 	if *c.markdown != "" {
 		if err := os.WriteFile(*c.markdown, []byte(rep.Markdown()), 0o644); err != nil {
 			c.logf("%v", err)

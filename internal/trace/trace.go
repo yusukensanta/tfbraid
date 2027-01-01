@@ -1,48 +1,56 @@
 // Package trace sends one OpenTelemetry trace per transaction (DESIGN.md 9,
-// "Tracing").
+// "Tracing"): OTLP as JSON over HTTP, with the standard library. It does not
+// use the SDK of OpenTelemetry, which would bring gRPC into a program that
+// holds the credentials of a cloud, and would decide itself where to follow,
+// which files to read, and what to log.
 //
 // Nothing is set up and nothing is sent unless the environment of the job
 // names an endpoint. No file of the repository can.
 //
-// A command records its spans in memory and hands them to the SDK when it has
-// ended, because only then is the transaction known: an apply can go on under
-// the ID of another one than it began with. So one export, with one bound, is
-// made after the report, and a process that is killed sends nothing.
+// A command records its spans in memory and they are sent when it has ended,
+// because only then is the transaction known: an apply can go on under the ID
+// of another one than it began with. So one export, with one bound, is made
+// after the report, and a process that is killed sends nothing.
 //
 // What a span holds is named here, attribute by attribute. No value of a
-// resource, no ID of an object, no name of a credential, and no text that an
-// engine, git, or a server printed is among them.
+// resource, no ID of an object, no name of a credential, no key of an
+// instance as it is written, and no text that an engine, git, or a server
+// printed is among them.
 package trace
 
 import (
 	"context"
-	"crypto/sha256"
-	"net/url"
+	"crypto/tls"
+	"net/http"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
-	"github.com/go-logr/logr"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
-	"go.opentelemetry.io/otel/sdk/resource"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	oteltrace "go.opentelemetry.io/otel/trace"
-
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
 // Timeout bounds the export at the end of a command: all of it, however many
-// requests it takes. Nothing is tried again.
+// requests it takes, and whatever the environment says. Nothing is tried
+// again.
 const Timeout = 5 * time.Second
 
-// batch is how many spans go into one request, so that a large apply does not
-// exceed what a collector takes.
-const batch = 512
+const (
+	// batch is how many spans go into one request, so that a large apply does
+	// not exceed what a collector takes.
+	batch = 512
+	// maxResources bounds the spans of resources of one command. The others
+	// are counted.
+	maxResources = 10000
+	// maxText bounds an address in a span, in bytes.
+	maxText = 1024
+)
 
 // Recorder collects the spans of one command. A nil Recorder records nothing,
 // which is what there is where tracing is off: every method may be called on
@@ -50,13 +58,16 @@ const batch = 512
 type Recorder struct {
 	command, version string
 	logf             func(format string, args ...any)
-	exporter         sdktrace.SpanExporter // nil but in tests
+	settings         *settings
+	tls              *tls.Config       // nil until Load where files are named
+	transport        http.RoundTripper // nil but in tests
 
-	mu       sync.Mutex
-	root     *Span
-	spans    []*Span
-	approved string
-	rep      *report.Report
+	mu                 sync.Mutex
+	root               *Span
+	spans              []*Span
+	resources, omitted int
+	approved           string
+	rep                *report.Report
 }
 
 // Span is one step of a command.
@@ -65,69 +76,42 @@ type Span struct {
 	name       string
 	parent     *Span
 	start, end time.Time
-	attrs      []attribute.KeyValue
+	attrs      []attr
 	failed     bool
 }
 
-type (
-	recorderKey struct{}
-	exporterKey struct{}
-)
-
-// WithExporter makes New send to e in place of the endpoint of the
-// environment, which still has to name one: for tests.
-func WithExporter(ctx context.Context, e sdktrace.SpanExporter) context.Context {
-	return context.WithValue(ctx, exporterKey{}, e)
-}
+type recorderKey struct{}
 
 // New returns the recorder of a command, or nil where tracing is off. logf
 // writes a line of the log of the command: one, if the environment asks for
-// tracing in a way that cannot be done.
-func New(ctx context.Context, command, version string, logf func(format string, args ...any)) *Recorder {
-	if !enabled(os.Getenv, logf) {
+// tracing in a way that cannot be done. Where the environment names files of
+// TLS, Load has to follow before anything can be sent.
+func New(command, version string, logf func(format string, args ...any)) *Recorder {
+	s := fromEnvironment(os.Getenv, logf)
+	if s == nil {
 		return nil
 	}
-	r := &Recorder{command: command, version: version, logf: logf}
-	r.exporter, _ = ctx.Value(exporterKey{}).(sdktrace.SpanExporter)
+	r := &Recorder{command: command, version: version, logf: logf, settings: s}
+	if s.ca.name == "" && s.certificate.name == "" {
+		r.tls = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
 	r.root = &Span{r: r, name: "tfbraid " + command, start: time.Now()}
 	r.spans = []*Span{r.root}
 	return r
 }
 
-// enabled reports whether the standard variables of OpenTelemetry ask for
-// traces, in a way that this program can send them. The value of an endpoint
-// can have a password and is never repeated.
-func enabled(getenv func(string) string, logf func(string, ...any)) bool {
-	get := func(name string) string { return strings.TrimSpace(getenv(name)) }
-	if strings.EqualFold(get("OTEL_SDK_DISABLED"), "true") {
-		return false
+// Load reads the files of TLS that the environment names, before anything of
+// a change runs, which could write another one. dir is the directory of the
+// command. Where a file may not be used, nothing is sent, and the log says so
+// in one line.
+func (r *Recorder) Load(ctx context.Context, dir string) {
+	if r == nil || r.tls != nil { // nothing to read, or read already
+		return
 	}
-	name := "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
-	if get(name) == "" {
-		name = "OTEL_EXPORTER_OTLP_ENDPOINT"
+	var problem string
+	if r.tls, problem = r.settings.tlsConfig(ctx, dir); problem != "" {
+		r.logf("warning: no trace is sent: %s", problem)
 	}
-	endpoint := get(name)
-	if endpoint == "" {
-		return false
-	}
-	if list := get("OTEL_TRACES_EXPORTER"); list != "" && !slices.Contains(strings.Split(strings.ReplaceAll(list, " ", ""), ","), "otlp") {
-		return false
-	}
-	protocol := get("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
-	if protocol == "" {
-		protocol = get("OTEL_EXPORTER_OTLP_PROTOCOL")
-	}
-	if protocol != "" && protocol != "http/protobuf" && protocol != "http/json" {
-		logf("warning: no trace is sent: tfbraid sends OTLP over HTTP only, and OTEL_EXPORTER_OTLP_PROTOCOL asks for another protocol")
-		return false
-	}
-	// The SDK would fall back to localhost for a value that it cannot read,
-	// and send the headers there.
-	if u, err := url.Parse(endpoint); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
-		logf("warning: no trace is sent: %s is no http or https URL", name)
-		return false
-	}
-	return true
 }
 
 // With returns ctx with the recorder r.
@@ -147,13 +131,14 @@ func Start(ctx context.Context, name string) *Span {
 	if r == nil {
 		return nil
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.child(r.root, name)
 }
 
-func (r *Recorder) child(parent *Span, name string, attrs ...attribute.KeyValue) *Span {
+// child adds a span. r.mu is held.
+func (r *Recorder) child(parent *Span, name string, attrs ...attr) *Span {
 	s := &Span{r: r, name: name, parent: parent, start: time.Now(), attrs: attrs}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.spans = append(r.spans, s)
 	return s
 }
@@ -189,12 +174,14 @@ var actions = []string{"create", "read", "update", "delete", "noop", "no-op", "i
 // apply, out of the events of the engine.
 type Resources struct {
 	parent *Span
-	open   map[[2]string][]*Span
+	digest func(string) string
+	open   map[[2]string][]*Span // a nil span is one over the bound
 }
 
-// Resources returns the spans of the resources of the apply s.
-func (s *Span) Resources() *Resources {
-	return &Resources{parent: s, open: map[[2]string][]*Span{}}
+// Resources returns the spans of the resources of the apply s. digest gives
+// what stands for the key of an instance, which is data of the change.
+func (s *Span) Resources(digest func(string) string) *Resources {
+	return &Resources{parent: s, digest: digest, open: map[[2]string][]*Span{}}
 }
 
 // Event takes an event of the engine: apply_start, apply_complete, or
@@ -209,11 +196,7 @@ func (rs *Resources) Event(event, address, resourceType, action string) {
 	key := [2]string{address, action}
 	open := rs.open[key]
 	if event == "apply_start" || len(open) == 0 {
-		s := rs.parent.r.child(rs.parent, "resource",
-			attribute.String("tfbraid.resource.address", address),
-			attribute.String("tfbraid.resource.type", resourceType),
-			attribute.String("tfbraid.resource.action", action))
-		open = append(open, s)
+		open = append(open, rs.start(address, resourceType, action))
 		rs.open[key] = open
 		if event == "apply_start" {
 			return
@@ -225,6 +208,66 @@ func (rs *Resources) Event(event, address, resourceType, action string) {
 		s.Fail()
 	}
 	s.End()
+}
+
+func (rs *Resources) start(address, resourceType, action string) *Span {
+	r := rs.parent.r
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.resources == maxResources {
+		r.omitted++
+		return nil
+	}
+	r.resources++
+	return r.child(rs.parent, "resource",
+		text("tfbraid.resource.address", shown(address, rs.digest)),
+		text("tfbraid.resource.type", bounded(resourceType)),
+		text("tfbraid.resource.action", action))
+}
+
+// shown is an address as a span has it: the modules, the type, and the name,
+// and for each key that is a string what stands for it. A key that is a
+// number, as of count, is kept.
+func shown(address string, digest func(string) string) string {
+	tokens, err := footprint.SplitAddress(address)
+	if err != nil {
+		return "(withheld)"
+	}
+	var b strings.Builder
+	for i, t := range tokens {
+		index, isIndex := strings.CutPrefix(t, "[")
+		switch {
+		case !isIndex:
+			if i > 0 {
+				b.WriteByte('.')
+			}
+			b.WriteString(t)
+		case strings.Trim(index, "0123456789") == "]":
+			b.WriteString(t)
+		default:
+			b.WriteString("[" + digest(t) + "]")
+		}
+		if b.Len() > maxText {
+			break
+		}
+	}
+	return bounded(b.String())
+}
+
+// bounded writes a text of a change as the log does, without a control
+// character or a byte that is no UTF-8, and cuts it.
+func bounded(s string) string { return cut(logline.OneLine(cut(s))) }
+
+// cut shortens s to maxText bytes, at the start of a character.
+func cut(s string) string {
+	if len(s) <= maxText {
+		return s
+	}
+	n := maxText
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // Fail marks the apply as failed.
@@ -259,118 +302,77 @@ func (r *Recorder) Report(rep report.Report) {
 	}
 }
 
-// The name of what a trace is derived from. A plan that was not registered
-// has an ID that no other command will ever know, so its trace goes by the
-// digest of the plan, which an apply of it is given.
-const (
-	ofTransaction = "transaction"
-	ofPlan        = "plan"
-)
-
-// parentOf is the span context that every command of one transaction makes its
-// spans a child of. Nothing is stored: the trace and the span ID are a hash of
-// what the commands have anyway. No span of that ID is ever sent.
-func parentOf(kind, id string) oteltrace.SpanContext {
-	sum := sha256.Sum256([]byte("tfbraid trace v1\n" + kind + "\n" + id))
-	return oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
-		TraceID:    oteltrace.TraceID(sum[:16]),
-		SpanID:     oteltrace.SpanID(sum[16:24]),
-		TraceFlags: oteltrace.FlagsSampled,
-		Remote:     true,
-	})
-}
-
-// TraceID returns the ID of the trace of a transaction, as a backend shows it.
-func TraceID(transaction string) string {
-	return parentOf(ofTransaction, transaction).TraceID().String()
-}
-
 // Finish ends the command with its exit code and sends the trace. It takes no
 // longer than Timeout and changes nothing about the command: a failure is one
-// line of the log. It does not stop for an interrupt, which would only lose
-// the trace of the command that was interrupted.
+// line of the log, and a panic too. An interrupt or a signal to terminate that
+// arrives now ends it at once.
 func (r *Recorder) Finish(exitCode int) {
-	if r == nil || r.rep == nil {
+	if r == nil || r.rep == nil || r.tls == nil {
 		return
 	}
-	r.root.End()
-	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
+	defer func() {
+		if recover() != nil {
+			r.logf("warning: the trace was not sent: tfbraid failed while it sent it")
+		}
+	}()
+	interrupted, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(interrupted, Timeout)
 	defer cancel()
-	// The SDK writes to standard error by itself, with whatever a server
-	// answered and with the address it sent to.
-	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) {}))
-	otel.SetLogger(logr.Discard())
-	if err := r.send(ctx, exitCode); err != nil {
-		// The error is not repeated: it can have the address, with a
-		// password, and the body of an answer, which can have the headers.
-		if ctx.Err() != nil {
-			r.logf("warning: the trace was not sent: the endpoint did not take it within %s", Timeout)
-		} else {
-			r.logf("warning: the trace was not sent: the endpoint could not be reached or did not take it")
-		}
+	r.root.End()
+	taken, batches, rejected, why := r.export(ctx, exitCode)
+	if why != "" {
+		r.logf("warning: the trace was not sent whole: %d of %d batches were sent within %s: %s", taken, batches, Timeout, why)
+	}
+	if rejected > 0 {
+		r.logf("warning: the endpoint rejected %d spans of the trace", rejected)
 	}
 }
 
-func (r *Recorder) send(ctx context.Context, exitCode int) error {
-	exporter := r.exporter
-	if exporter == nil {
-		var err error
-		exporter, err = otlptracehttp.New(ctx,
-			otlptracehttp.WithTimeout(Timeout),
-			otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}))
-		if err != nil {
-			return err
-		}
-		defer exporter.Shutdown(ctx)
-	}
-	spans := r.build(ctx, exitCode)
-	for part := range slices.Chunk(spans, batch) {
-		if err := exporter.ExportSpans(ctx, part); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ended collects the spans of the SDK as they end.
-type ended struct{ spans []sdktrace.ReadOnlySpan }
-
-func (e *ended) OnStart(context.Context, sdktrace.ReadWriteSpan) {}
-func (e *ended) OnEnd(s sdktrace.ReadOnlySpan)                   { e.spans = append(e.spans, s) }
-func (e *ended) Shutdown(context.Context) error                  { return nil }
-func (e *ended) ForceFlush(context.Context) error                { return nil }
-
-// build makes the spans of the SDK from what was recorded.
-func (r *Recorder) build(ctx context.Context, exitCode int) []sdktrace.ReadOnlySpan {
+// build makes the spans of the request from what was recorded: the command
+// first, then its steps, then the resources, so that a trace that is not sent
+// whole lacks resources.
+func (r *Recorder) build(exitCode int) (otlpResource, []otlpSpan) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rep := r.rep
-	// OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES go over the name here.
-	// An error leaves out what could not be read, and nothing else.
-	res, _ := resource.New(ctx,
-		resource.WithAttributes(attribute.String("service.name", "tfbraid"), attribute.String("service.version", r.version)),
-		resource.WithTelemetrySDK(), resource.WithFromEnv())
-	collected := &ended{}
-	options := []sdktrace.TracerProviderOption{sdktrace.WithSpanProcessor(collected)}
-	if res != nil {
-		options = append(options, sdktrace.WithResource(res))
-	}
-	tracer := sdktrace.NewTracerProvider(options...).Tracer("github.com/yusukensanta/tfbraid")
 
-	common := []attribute.KeyValue{attribute.String("tfbraid.command", r.command)}
-	var links []oteltrace.Link
-	parent := context.Background()
+	var resource otlpResource
+	attributes := map[string]string{"service.name": "tfbraid", "service.version": r.version}
+	order := []string{"service.name", "service.version"}
+	for _, a := range r.settings.attributes {
+		if _, ok := attributes[a.key]; !ok {
+			order = append(order, a.key)
+		}
+		attributes[a.key] = a.value
+	}
+	if r.settings.service != "" {
+		attributes["service.name"] = r.settings.service
+	}
+	for _, key := range order {
+		resource.Attributes = append(resource.Attributes, text(key, attributes[key]))
+	}
+
+	common := []attr{text("tfbraid.command", r.command)}
+	traceID, parent := random(16), ""
+	var links []otlpLink
 	if t := rep.Transaction; t != nil {
-		common = append(common, attribute.String("tfbraid.transaction.id", t.ID))
+		common = append(common, text("tfbraid.transaction.id", t.ID))
+		var from *otlpLink
 		switch {
 		case t.Status != "PLANNED" && t.ID != "":
-			parent = oteltrace.ContextWithSpanContext(parent, parentOf(ofTransaction, t.ID))
+			p := parentOf(ofTransaction, t.ID)
+			from = &p
 		case t.PlanDigest != "":
-			parent = oteltrace.ContextWithSpanContext(parent, parentOf(ofPlan, t.PlanDigest))
+			p := parentOf(ofPlan, t.PlanDigest)
+			from = &p
+		}
+		if from != nil {
+			traceID, parent = from.TraceID, from.SpanID
 		}
 	}
 	if r.approved != "" {
-		links = append(links, oteltrace.Link{SpanContext: parentOf(ofPlan, r.approved)})
+		links = append(links, parentOf(ofPlan, r.approved))
 	}
 
 	blocking := 0
@@ -379,48 +381,56 @@ func (r *Recorder) build(ctx context.Context, exitCode int) []sdktrace.ReadOnlyS
 			blocking++
 		}
 	}
-	rootAttrs := []attribute.KeyValue{
-		attribute.String("tfbraid.result", rep.Result),
-		attribute.Int("tfbraid.exit_code", exitCode),
-		attribute.Int("tfbraid.writes", len(rep.Writes)),
-		attribute.Int("tfbraid.findings", len(rep.Findings)),
-		attribute.Int("tfbraid.findings.blocking", blocking),
+	rootAttrs := []attr{
+		text("tfbraid.result", rep.Result),
+		number("tfbraid.exit_code", exitCode),
+		number("tfbraid.writes", len(rep.Writes)),
+		number("tfbraid.findings", len(rep.Findings)),
+		number("tfbraid.findings.blocking", blocking),
 	}
 	if name, version, ok := strings.Cut(rep.Engine, " "); ok {
-		rootAttrs = append(rootAttrs, attribute.String("tfbraid.engine.name", name), attribute.String("tfbraid.engine.version", version))
+		rootAttrs = append(rootAttrs, text("tfbraid.engine.name", name), text("tfbraid.engine.version", version))
+	}
+	if r.omitted > 0 {
+		rootAttrs = append(rootAttrs, number("tfbraid.resources.omitted", r.omitted))
 	}
 	if back := rep.Rollback; back != nil && back.Reverts != "" {
-		rootAttrs = append(rootAttrs, attribute.String("tfbraid.rollback.reverts", back.Reverts))
-		links = append(links, oteltrace.Link{SpanContext: parentOf(ofTransaction, back.Reverts)})
+		rootAttrs = append(rootAttrs, text("tfbraid.rollback.reverts", back.Reverts))
+		links = append(links, parentOf(ofTransaction, back.Reverts))
 	}
-	if rep.Result == report.Error || rep.Result == report.NeedsAttention {
-		r.root.failed = true
-	}
+	// Exit code 1 is an error, whatever the report says: it could not be
+	// written, for one.
+	failed := rep.Result == report.Error || rep.Result == report.NeedsAttention || exitCode == 1
 
-	// The spans are in the order in which they began, so a parent is before
-	// its children.
-	contexts := map[*Span]context.Context{}
-	var made []oteltrace.Span
+	ids := map[*Span]string{}
 	for _, s := range r.spans {
-		from, opts := parent, []oteltrace.SpanStartOption{oteltrace.WithTimestamp(s.start), oteltrace.WithAttributes(common...), oteltrace.WithAttributes(s.attrs...)}
-		if s.parent != nil {
-			from = contexts[s.parent]
-		} else {
-			opts = append(opts, oteltrace.WithAttributes(rootAttrs...), oteltrace.WithLinks(links...))
-		}
-		next, span := tracer.Start(from, s.name, opts...)
-		contexts[s] = next
-		if s.failed {
-			span.SetStatus(codes.Error, "")
-		}
-		made = append(made, span)
+		ids[s] = random(8)
 	}
-	for i, span := range made {
-		end := r.spans[i].end
+	steps, resources := []otlpSpan{}, []otlpSpan{}
+	for _, s := range r.spans {
+		end := s.end
 		if end.IsZero() {
 			end = r.root.end
 		}
-		span.End(oteltrace.WithTimestamp(end))
+		out := otlpSpan{
+			TraceID: traceID, SpanID: ids[s], ParentSpanID: parent, Name: s.name, Kind: 1,
+			Start: nanos(r.root.start, s.start), End: nanos(r.root.start, end),
+			Attributes: slices.Concat(common, s.attrs),
+		}
+		if s.parent != nil {
+			out.ParentSpanID = ids[s.parent]
+		} else {
+			out.Attributes = append(out.Attributes, rootAttrs...)
+			out.Links = links
+		}
+		if s.failed || s == r.root && failed {
+			out.Status.Code = 2
+		}
+		if s.name == "resource" {
+			resources = append(resources, out)
+		} else {
+			steps = append(steps, out)
+		}
 	}
-	return collected.spans
+	return resource, append(steps, resources...)
 }

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,14 +14,16 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/trace"
+	"github.com/yusukensanta/tfbraid/internal/trace/collector"
 )
 
 // traceScene is a repository with a change on the branch "pr": one resource
@@ -97,53 +101,30 @@ func (s *traceScene) tfbraid(ctx context.Context, wantCode int, args ...string) 
 const twoResources = `resource "terraform_data" "a" { input = "` + secretValue + `-1" }
 resource "terraform_data" "n" { input = "` + secretValue + `-2" }`
 
-func stubNamed(t *testing.T, spans tracetest.SpanStubs, name string) tracetest.SpanStub {
+func stubNamed(t *testing.T, spans []collector.Span, name string) collector.Span {
 	t.Helper()
 	for _, s := range spans {
 		if s.Name == name {
 			return s
 		}
 	}
-	t.Fatalf("no span %q in %v", name, names(spans))
-	return tracetest.SpanStub{}
-}
-
-func names(spans tracetest.SpanStubs) (out []string) {
+	var names []string
 	for _, s := range spans {
-		out = append(out, s.Name)
+		names = append(names, s.Name)
 	}
-	return out
+	t.Fatalf("no span %q in %q", name, names)
+	return collector.Span{}
 }
 
-func attrs(s tracetest.SpanStub) map[string]string {
-	out := map[string]string{}
-	for _, a := range s.Attributes {
-		out[string(a.Key)] = a.Value.Emit()
+// collect makes the commands of a test send to a collector on loopback.
+func collect(t *testing.T) *collector.Collector {
+	t.Helper()
+	c, url := collector.Start(t)
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+		t.Setenv(name, "")
 	}
-	return out
-}
-
-// everything is all the text that a backend gets of the spans.
-func everything(spans tracetest.SpanStubs) string {
-	var out strings.Builder
-	for _, s := range spans {
-		out.WriteString(s.Name + " " + s.Status.Description + "\n")
-		kv := s.Attributes
-		for _, e := range s.Events {
-			out.WriteString(e.Name + "\n")
-			kv = append(kv, e.Attributes...)
-		}
-		for _, l := range s.Links {
-			kv = append(kv, l.Attributes...)
-		}
-		if s.Resource != nil {
-			kv = append(kv, s.Resource.Attributes()...)
-		}
-		for _, a := range kv {
-			out.WriteString(string(a.Key) + "=" + a.Value.Emit() + "\n")
-		}
-	}
-	return out.String()
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", url)
+	return c
 }
 
 // One trace holds the apply and the landing of a transaction, with the spans
@@ -151,39 +132,42 @@ func everything(spans tracetest.SpanStubs) string {
 // a value or the ID of a resource.
 func TestOneTraceForATransaction(t *testing.T) {
 	s := newTraceScene(t, twoResources)
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
-	spans := tracetest.NewInMemoryExporter()
-	ctx := trace.WithExporter(context.Background(), spans)
+	backend := collect(t)
+	ctx := context.Background()
 
 	planned := s.tfbraid(ctx, exitOK, "plan", "-base", "main", "-head", "pr", "-pr", "o/r#1")
-	ofPlan := spans.GetSpans()
-	spans.Reset()
+	ofPlan := backend.Take()
 	applied := s.tfbraid(ctx, exitOK, "apply", "-base", "main", "-head", planned.HeadSHA, "-digest", planned.Transaction.PlanDigest, "-pr", "o/r#1")
-	ofApply := spans.GetSpans()
-	spans.Reset()
+	ofApply := backend.Take()
+	// A reservation that fails has a span that says so.
+	s.sh(`git checkout -q -b more && echo 'resource "terraform_data" "m" {}' > m.tf && git add -A && git commit -q -m more && git checkout -q pr`)
+	s.tfbraid(ctx, exitError, "apply", "-base", "main", "-head", "more", "-auto-approve", "-tx", "01NONE")
+	if sp := stubNamed(t, backend.Take(), "reserve"); sp.Status.Code != 2 {
+		t.Errorf("%+v", sp)
+	}
 	s.sh("git checkout -q main && git merge -q pr")
 	s.tfbraid(ctx, exitOK, "land", applied.Transaction.ID)
-	ofLand := spans.GetSpans()
+	ofLand := backend.Take()
 
 	id := trace.TraceID(applied.Transaction.ID)
 	all := append(slices.Clone(ofApply), ofLand...)
 	for _, sp := range all {
-		if got := sp.SpanContext.TraceID().String(); got != id {
+		if got := sp.TraceID; got != id {
 			t.Errorf("%s: trace %s, want %s", sp.Name, got, id)
 		}
-		if a := attrs(sp); a["tfbraid.transaction.id"] != applied.Transaction.ID {
+		if a := sp.Attrs(); a["tfbraid.transaction.id"] != applied.Transaction.ID {
 			t.Errorf("%s: %v", sp.Name, a)
 		}
 	}
 	// The two commands are children of one span, which nobody sends.
 	root, landing := stubNamed(t, ofApply, "tfbraid apply"), stubNamed(t, ofLand, "tfbraid land")
-	if !root.Parent.IsRemote() || root.Parent.SpanID() != landing.Parent.SpanID() || !root.Parent.HasSpanID() {
-		t.Errorf("parents: %v and %v", root.Parent, landing.Parent)
+	if root.ParentSpanID == "" || root.ParentSpanID != landing.ParentSpanID {
+		t.Errorf("parents: %q and %q", root.ParentSpanID, landing.ParentSpanID)
 	}
 	for _, name := range []string{"plan", "reserve", "apply", "commit"} {
 		sp := stubNamed(t, ofApply, name)
-		if sp.Parent.SpanID() != root.SpanContext.SpanID() || sp.EndTime.Before(sp.StartTime) || sp.EndTime.After(root.EndTime) {
-			t.Errorf("%s: parent %v, from %s to %s", name, sp.Parent, sp.StartTime, sp.EndTime)
+		if sp.ParentSpanID != root.SpanID || sp.Start < root.Start || sp.End < sp.Start || sp.End > root.End {
+			t.Errorf("%s: parent %s, from %d to %d", name, sp.ParentSpanID, sp.Start, sp.End)
 		}
 	}
 	var resources []string
@@ -192,17 +176,17 @@ func TestOneTraceForATransaction(t *testing.T) {
 		if sp.Name != "resource" {
 			continue
 		}
-		a := attrs(sp)
+		a := sp.Attrs()
 		resources = append(resources, a["tfbraid.resource.address"]+" "+a["tfbraid.resource.type"]+" "+a["tfbraid.resource.action"])
-		if sp.Parent.SpanID() != applying.SpanContext.SpanID() || sp.Status.Code == codes.Error {
-			t.Errorf("resource: %v %v", sp.Parent, sp.Status)
+		if sp.ParentSpanID != applying.SpanID || sp.Status.Code != 0 {
+			t.Errorf("resource: %s %v", sp.ParentSpanID, sp.Status)
 		}
 	}
 	slices.Sort(resources)
 	if want := []string{"terraform_data.a terraform_data update", "terraform_data.n terraform_data create"}; !slices.Equal(resources, want) {
 		t.Errorf("resources %q, want %q", resources, want)
 	}
-	a := attrs(root)
+	a := root.Attrs()
 	for key, want := range map[string]string{"tfbraid.command": "apply", "tfbraid.result": "ok", "tfbraid.exit_code": "0", "tfbraid.writes": "2", "tfbraid.findings": "0"} {
 		if a[key] != want {
 			t.Errorf("%s = %q, want %q", key, a[key], want)
@@ -215,22 +199,20 @@ func TestOneTraceForATransaction(t *testing.T) {
 	// The plan is a trace of its own, which the apply links to.
 	planRoot := stubNamed(t, ofPlan, "tfbraid plan")
 	stubNamed(t, ofPlan, "plan")
-	if len(root.Links) != 1 || root.Links[0].SpanContext.TraceID() != planRoot.SpanContext.TraceID() ||
-		root.Links[0].SpanContext.SpanID() != planRoot.Parent.SpanID() {
-		t.Errorf("links %v, plan %v under %v", root.Links, planRoot.SpanContext, planRoot.Parent)
+	if len(root.Links) != 1 || root.Links[0].TraceID != planRoot.TraceID || root.Links[0].SpanID != planRoot.ParentSpanID {
+		t.Errorf("links %v, plan %+v", root.Links, planRoot)
 	}
 
 	// A rollback is a transaction of its own, with a trace that links to the
 	// trace of what it undoes.
-	spans.Reset()
 	undone := s.tfbraid(ctx, exitOK, "rollback", applied.Transaction.ID, "-auto-approve")
-	ofRollback := spans.GetSpans()
+	ofRollback := backend.Take()
 	back := stubNamed(t, ofRollback, "tfbraid rollback")
-	if got := back.SpanContext.TraceID().String(); got != trace.TraceID(undone.Transaction.ID) || got == id {
+	if got := back.TraceID; got != trace.TraceID(undone.Transaction.ID) || got == id {
 		t.Errorf("rollback: trace %s", got)
 	}
-	if len(back.Links) != 1 || back.Links[0].SpanContext.TraceID().String() != id || attrs(back)["tfbraid.rollback.reverts"] != applied.Transaction.ID {
-		t.Errorf("rollback: links %v, %v", back.Links, attrs(back))
+	if len(back.Links) != 1 || back.Links[0].TraceID != id || back.Attrs()["tfbraid.rollback.reverts"] != applied.Transaction.ID {
+		t.Errorf("rollback: links %v, %v", back.Links, back.Attrs())
 	}
 	for _, name := range []string{"plan", "reserve", "apply", "resource", "commit"} {
 		stubNamed(t, ofRollback, name)
@@ -238,7 +220,7 @@ func TestOneTraceForATransaction(t *testing.T) {
 	all = append(all, ofRollback...)
 
 	// Values and IDs of resources are in the state, and nowhere in a trace.
-	text := everything(append(all, ofPlan...))
+	text := fmt.Sprint(append(all, ofPlan...)) + attributeText(append(all, ofPlan...))
 	var state struct {
 		Resources []struct {
 			Instances []struct{ Attributes struct{ ID string } }
@@ -272,43 +254,40 @@ func TestATraceOfAFailedApplyHasNoTextOfTheEngine(t *testing.T) {
 resource "terraform_data" "n" {
   provisioner "local-exec" { command = "echo PRINTED-BY-A-PROVISIONER; exit 1" }
 }`)
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
-	spans := tracetest.NewInMemoryExporter()
-	ctx := trace.WithExporter(context.Background(), spans)
-	s.tfbraid(ctx, 4, "apply", "-base", "main", "-head", "pr", "-auto-approve")
-	got := spans.GetSpans()
+	backend := collect(t)
+	s.tfbraid(context.Background(), 4, "apply", "-base", "main", "-head", "pr", "-auto-approve")
+	sent := backend.Text()
+	got := backend.Take()
 	for _, name := range []string{"tfbraid apply", "apply", "resource"} {
-		if sp := stubNamed(t, got, name); sp.Status.Code != codes.Error {
+		if sp := stubNamed(t, got, name); sp.Status.Code != 2 {
 			t.Errorf("%s: %v", name, sp.Status)
 		}
 	}
-	if a := attrs(stubNamed(t, got, "tfbraid apply")); a["tfbraid.result"] != "needs_attention" || a["tfbraid.exit_code"] != "4" || a["tfbraid.findings.blocking"] != "1" {
+	if a := stubNamed(t, got, "tfbraid apply").Attrs(); a["tfbraid.result"] != "needs_attention" || a["tfbraid.exit_code"] != "4" || a["tfbraid.findings.blocking"] != "1" {
 		t.Errorf("%v", a)
 	}
 	if !strings.Contains(s.stderr.String(), "PRINTED-BY-A-PROVISIONER") {
 		t.Fatalf("the provisioner did not run:\n%s", s.stderr.String())
 	}
-	if text := everything(got); strings.Contains(text, "PRINTED") || strings.Contains(text, secretValue) {
-		t.Errorf("%s", text)
+	if strings.Contains(sent, "PRINTED") || strings.Contains(sent, secretValue) {
+		t.Errorf("%s", sent)
 	}
 }
 
 // Without an endpoint, and with the SDK switched off, nothing is sent.
 func TestNothingIsSentWhereTracingIsOff(t *testing.T) {
 	s := newTraceScene(t, twoResources)
-	spans := tracetest.NewInMemoryExporter()
-	ctx := trace.WithExporter(context.Background(), spans)
-	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
-	defer server.Close()
-
+	backend := collect(t)
+	url := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+	ctx := context.Background()
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	s.tfbraid(ctx, exitOK, "plan", "-base", "main", "-head", "pr")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", server.URL)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", url)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
 	s.tfbraid(ctx, exitOK, "plan", "-base", "main", "-head", "pr")
-	s.tfbraid(context.Background(), exitOK, "apply", "-base", "main", "-head", "pr", "-auto-approve")
-	if n := len(spans.GetSpans()); n != 0 || requests.Load() != 0 {
-		t.Errorf("%d spans and %d requests", n, requests.Load())
+	s.tfbraid(ctx, exitOK, "apply", "-base", "main", "-head", "pr", "-auto-approve")
+	if n := len(backend.Requests()); n != 0 {
+		t.Errorf("%d requests", n)
 	}
 }
 
@@ -345,9 +324,193 @@ func TestAnApplySucceedsWithoutItsEndpoint(t *testing.T) {
 			if with > without+trace.Timeout+4*time.Second {
 				t.Errorf("%s with the endpoint, %s without", with, without)
 			}
-			if n := strings.Count(s.stderr.String(), "the trace was not sent"); n != 1 {
+			if n := strings.Count(s.stderr.String(), "the trace was not sent whole: 0 of 1 batches"); n != 1 {
 				t.Errorf("%d lines:\n%s", n, s.stderr.String())
 			}
 		})
+	}
+}
+
+func attributeText(spans []collector.Span) string {
+	var out strings.Builder
+	for _, s := range spans {
+		for k, v := range s.Attrs() {
+			out.WriteString(k + "=" + v + "\n")
+		}
+	}
+	return out.String()
+}
+
+// The commands that need no engine here: a landing, a recover that releases,
+// and a rollback of a transaction of which nothing was recorded. Each sends
+// the span of the command, and so does a reconcile that fails. The export
+// begins when the report is written and the coordinator is closed.
+func TestTheTraceOfCommandsWithoutAnEngine(t *testing.T) {
+	plainEnvironment(t)
+	dir := gitRepository(t, `echo 'resource "terraform_data" "a" {}' > main.tf; git add -A; git commit -q -m base`)
+	fakeEngines(t)
+	path := filepath.Join(t.TempDir(), "log.db")
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = coord.Update(ctx, store, func(reg registry.Registry) (registry.Registry, error) {
+		now, opt := time.Now(), registry.DefaultOptions()
+		for id, last := range map[string]registry.Status{"LAND": registry.Committed, "LOST": registry.Quarantined, "UNDO": registry.Committed} {
+			var err error
+			reg, _, err = registry.Reserve(reg, registry.Tx{
+				ID: id, Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "test"},
+				Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data." + id), Mode: footprint.Write}},
+			}, false, now, opt)
+			steps := []registry.Status{registry.Applying, registry.Applied, last}
+			if last == registry.Quarantined {
+				steps = []registry.Status{registry.Applying} // until its lease runs out, below
+			}
+			for _, to := range steps {
+				if err == nil {
+					reg, err = registry.Advance(reg, id, 1, to, now, opt)
+				}
+			}
+			if err != nil {
+				return reg, err
+			}
+		}
+		return registry.Expire(reg, now.Add(24*time.Hour)), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	var stdout lockedBuffer
+	var stderr lockedBuffer
+	// What there was when a request arrived.
+	var reported, open bool
+	backend := &collector.Collector{Answer: func(w http.ResponseWriter, _ int) {
+		reported = strings.Contains(stdout.String(), `"result"`)
+		open = isOpen(path)
+		io.WriteString(w, "{}")
+	}}
+	server := httptest.NewServer(backend)
+	defer server.Close()
+	collect(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", server.URL)
+
+	for _, test := range []struct {
+		args   []string
+		code   int
+		id     string // of the trace, or empty where the report names none
+		failed bool
+	}{
+		{[]string{"land", "LAND", "-skip-outputs"}, exitOK, "LAND", false},
+		{[]string{"recover", "LOST", "-release"}, exitOK, "LOST", false},
+		{[]string{"rollback", "UNDO"}, 5, "", false},
+		{[]string{"reconcile"}, exitError, "", true},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		args := append(test.args, "-dir", dir, "-coordinator", "sqlite:"+path, "-json")
+		if code := run(ctx, args, &stdout, &stderr); code != test.code {
+			t.Fatalf("%v: exit code %d\n%s%s", args, code, stdout.String(), stderr.String())
+		}
+		spans := backend.Take()
+		if len(spans) != 1 || spans[0].Name != "tfbraid "+test.args[0] {
+			t.Fatalf("%v: %+v\n%s", test.args, spans, stderr.String())
+		}
+		s := spans[0]
+		if test.id != "" && s.TraceID != trace.TraceID(test.id) || test.id == "" && s.ParentSpanID != "" || (s.Status.Code == 2) != test.failed {
+			t.Errorf("%v: %+v %v", test.args, s, s.Attrs())
+		}
+		if test.args[0] == "rollback" && (len(s.Links) != 1 || s.Links[0].TraceID != trace.TraceID("UNDO")) {
+			t.Errorf("rollback: links %v, %v", s.Links, s.Attrs())
+		}
+		if !reported || open {
+			t.Errorf("%v: when the trace was sent, the report was written: %t, the log was open: %t", test.args, reported, open)
+		}
+	}
+}
+
+// isOpen reports whether this process has the file open, where that can be
+// told (Linux).
+func isOpen(path string) bool {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if target, err := os.Readlink(filepath.Join("/proc/self/fd", e.Name())); err == nil && target == path {
+			return true
+		}
+	}
+	return false
+}
+
+type panicsOnWrite struct{}
+
+func (panicsOnWrite) Write([]byte) (int, error) { panic("the command fails") }
+
+// A command that panics sends nothing, and the panic is what it was.
+func TestACommandThatPanicsSendsNothing(t *testing.T) {
+	plainEnvironment(t)
+	backend := collect(t)
+	var stderr lockedBuffer
+	defer func() {
+		if got := recover(); got != "the command fails" {
+			t.Errorf("recovered %v", got)
+		}
+		if n := len(backend.Requests()); n != 0 {
+			t.Errorf("%d requests", n)
+		}
+	}()
+	run(context.Background(), []string{"apply", "-base", "main", "-json"}, panicsOnWrite{}, &stderr)
+}
+
+// The trace has the result that the command ends with, also where the report
+// of the command cannot be written and another takes its place.
+func TestTheTraceHasTheReportThatWasShown(t *testing.T) {
+	plainEnvironment(t)
+	backend := collect(t)
+	traced := trace.New("apply", "v", t.Logf)
+	var stdout, stderr bytes.Buffer
+	c := newCommand("apply", "apply", &stdout, &stderr)
+	c.flags.String("dir", t.TempDir(), "")
+	code := c.run(trace.With(context.Background(), traced), []string{"-json"}, 0, func([]string) (report.Report, error) { return unwritable(), nil })
+	traced.Finish(code)
+	spans := backend.Take()
+	if len(spans) != 1 || spans[0].Attrs()["tfbraid.result"] != "error" || spans[0].Attrs()["tfbraid.findings"] != "0" || spans[0].Status.Code != 2 {
+		t.Errorf("%+v", spans)
+	}
+}
+
+// A plan that cannot be made has a span that says so.
+func TestAPlanThatFails(t *testing.T) {
+	plainEnvironment(t)
+	dir := gitRepository(t, `echo 'resource "terraform_data" "a" {}' > main.tf; git add -A; git commit -q -m base`)
+	fakeEngines(t)
+	backend := collect(t)
+	var stdout, stderr lockedBuffer
+	if code := run(context.Background(), []string{"plan", "-dir", dir, "-base", "main"}, &stdout, &stderr); code != exitError {
+		t.Fatalf("exit code %d\n%s", code, stderr.String())
+	}
+	if s := stubNamed(t, backend.Take(), "plan"); s.Status.Code != 2 {
+		t.Errorf("%+v", s)
+	}
+}
+
+// A command reads the files of TLS, and one that may not be used is a line of
+// its log, no trace, and the same exit code.
+func TestAFileOfTLSThatACommandCannotUse(t *testing.T) {
+	plainEnvironment(t)
+	dir := gitRepository(t, `echo a > a; git add -A; git commit -q -m base`)
+	backend := collect(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", filepath.Join(t.TempDir(), "none.pem"))
+	var stdout, stderr lockedBuffer
+	args := []string{"land", "01NONE", "-dir", dir, "-coordinator", "sqlite:" + filepath.Join(t.TempDir(), "log.db")}
+	if code := run(context.Background(), args, &stdout, &stderr); code != exitError {
+		t.Fatalf("exit code %d\n%s", code, stderr.String())
+	}
+	if n := strings.Count(stderr.String(), "tfbraid land: warning: no trace is sent: the file of OTEL_EXPORTER_OTLP_CERTIFICATE cannot be read\n"); n != 1 || len(backend.Requests()) != 0 {
+		t.Errorf("%d lines, %d requests\n%s", n, len(backend.Requests()), stderr.String())
 	}
 }

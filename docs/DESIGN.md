@@ -472,22 +472,34 @@ that changes the configuration is not built: 13.9.
 | Testing | `terraform_data` for protocol tests, moto for AWS | Protocol tests need no network or credentials |
 | Tracing | OpenTelemetry, one trace per transaction (built; below) | Off by default; no phone-home |
 
-**Tracing** (`internal/trace`).
+**Tracing** (`internal/trace`). How to switch it on, and every variable that is
+read, is in [measuring.md](usage/measuring.md#tracing).
 
+- *Without the SDK of OpenTelemetry.* tfbraid writes OTLP as JSON over HTTP with
+  the standard library. The SDK's exporter would link gRPC into a program that
+  holds the credentials of a cloud, and would decide itself which redirects to
+  follow, which files to read, and what to log.
 - *Switched on by the environment of the job alone*, with
   `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. There
   is no field in `.tfbraid/config.yaml`: a file of the repository must not name a
-  server that a job with credentials sends to. Without an endpoint, or with
-  `OTEL_SDK_DISABLED=true` or an `OTEL_TRACES_EXPORTER` without `otlp`, no SDK
-  is set up and nothing is sent. So it is with a value that is no http or https
-  URL, for which the SDK would send to `localhost`, and with the protocol gRPC:
-  the export is OTLP over HTTP only, to keep the binary small.
+  server that a job with credentials sends to. What cannot be done as asked,
+  such as another protocol than JSON or a password in the URL, switches tracing
+  off with one line of the log, and nothing is sent in another way instead.
+- *The files of TLS are the job's.* A CA, a client certificate, and a client key
+  that the environment names are refused if a repository tracks them, or they
+  are in the checkout of the command or the workspace of the job, by the rule
+  that holds for the files of a coordinator (13.6) and one more for the
+  checkout. One that cannot be read switches tracing off; the roots of the
+  system do not stand in for a CA. They are read before anything of the change
+  runs.
 - *One trace across processes, with nothing new stored.* The trace ID is the
   first 16 bytes of a SHA-256 of the transaction ID, and the span ID of a parent
   that nobody sends is the next 8. Each command (`plan`, `apply`, `land`,
   `rollback`, `recover`, `reconcile`) makes its spans as children of it. A
   backend shows the commands side by side under a parent that it never got, and
-  some say that the root span is missing.
+  some say that the root span is missing. Since both IDs can be computed from
+  what comments show, whoever can write to the backend can add spans to a
+  trace: it is no evidence, and the journal is (13.3).
 - *A plan has no transaction that another command knows* (it reserves nothing,
   and its ID is new in every run), so its trace is derived from the plan digest
   in the same way, and an apply that is given a digest links its command span to
@@ -497,21 +509,28 @@ that changes the configuration is not built: 13.9.
   refused for its digest, goes by the plan digest too.
 - *Spans.* `tfbraid <command>`, and below it `plan`, `reserve` (with the time in
   the queue), `apply`, with a `resource` for each resource from the events of
-  the engine, and `commit`. Landing, recover, and the runs of reconcile have
-  what of these they do, and `tfbraid land` is the span of the landing.
-  Attributes are the transaction ID, the command, the engine and its version,
-  numbers of writes and findings, the result and the exit code, and of a resource
-  its address, type, and action. No attribute value or ID of a resource, no name
-  of a credential, and no text that an engine printed (13.10).
+  the engine, and `commit`: for an apply, a rollback, and the repair of
+  `reconcile -apply`. `land`, `recover`, and `reconcile` without `-apply` have
+  the span of the command only. Attributes are the transaction ID, the command,
+  the engine and its version, numbers of writes and findings, the result and the
+  exit code, and of a resource its address, type, and action.
+- *No data in them* (13.10). No attribute value or ID of a resource, no name of
+  a credential, and no text that an engine printed. A key of an instance that is
+  a string is replaced by a keyed digest of it, made with the digest key of the
+  coordinator: a backend is often somebody else's, and keeps what it gets. An
+  address is at most 1 KiB, without control characters, and at most 10,000
+  resources have a span.
 - *The export is bounded and never a result.* The spans are kept in memory and
-  sent once, after the report, within 5 seconds, without a retry. A failure is
-  one line of the log in the words of tfbraid: neither the error of the SDK,
-  which can have the address and the answer of the server, nor anything that the
-  SDK logs by itself is written. It is never an error of the command and changes
-  no exit code and no report. A process that is killed sends nothing.
+  sent after the report, when the stores are closed: the command and its steps
+  first, then the resources, 512 to a request, within 5 seconds in all, without
+  a retry and without following a redirect. An interrupt or a signal to
+  terminate ends it. A failure is one line of the log in the words of tfbraid,
+  with how many requests were sent; of what the endpoint answered only the
+  status and the number of rejected spans are repeated. It changes no exit code
+  and no report. A command that panics or is killed sends nothing.
 - *The engine* gets the `OTEL_*` variables of the job as before, as every other
-  variable; an engine that is run apart (13.10) gets none of them, since the
-  headers can hold a token.
+  variable; an engine that is run apart (13.10) gets none of them, unless
+  `-isolate-env` names one, since the headers can hold a token.
 
 ## 10. Prior Art: Stategraph
 
@@ -8556,7 +8575,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/report` | JSON report, PR comment | — |
 | `internal/errtext` | errors with one text for the log and one for a report (13.10); pure; every package can use it, also those of which this table says "nothing" | nothing |
 | `internal/logline` | the lines of the log on standard error: one line for a message, a mark before what is passed on, escapes for what a name could break a line with (13.10); pure | nothing |
-| `internal/trace` | the spans of a command and their export, where the environment asks for it (9, "Tracing") | report |
+| `internal/trace` | the spans of a command and their export as OTLP JSON, with the standard library, where the environment asks for it (9, "Tracing"); `collector` is the endpoint of the tests | config, footprint, logline, regular, report |
 | `internal/metrics` | the rates of 13.9 from the log, as JSON and for Prometheus; pure | coord, registry |
 | `internal/txrecord` | everything that a coordinator has about one transaction, as JSON and as text, for `tfbraid show` (13.11); reads only | coord, registry, footprint, logline |
 | `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); the import ID of a type (13.4); pure | footprint |

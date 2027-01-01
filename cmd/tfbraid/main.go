@@ -78,12 +78,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (code int
 	// changes nothing about how the command ends.
 	switch args[0] {
 	case "plan", "apply", "land", "rollback", "recover", "reconcile":
-		traced := trace.New(ctx, args[0], buildVersion(), func(format string, a ...any) {
+		traced := trace.New(args[0], buildVersion(), func(format string, a ...any) {
 			logline.Printf(stderr, "tfbraid "+args[0]+": ", format, a...)
 		})
-		ctx = trace.With(ctx, traced)
-		defer func() { traced.Finish(code) }()
+		// Not deferred: where the command panics, nothing is sent.
+		code = dispatch(trace.With(ctx, traced), args, stdout, stderr)
+		traced.Finish(code)
+		return code
 	}
+	return dispatch(ctx, args, stdout, stderr)
+}
+
+func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "plan":
 		return plan(ctx, args[1:], stdout, stderr)
