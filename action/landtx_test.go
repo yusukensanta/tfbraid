@@ -41,6 +41,7 @@ func newLandByTx(t *testing.T) *action {
 // the log, in the summary, and in the outputs, as for every landing, and no
 // comment is written.
 func TestRunLandByTransaction(t *testing.T) {
+	t.Parallel()
 	a := newLandByTx(t)
 	// What a job could have as well: the number of a pull request, and a token.
 	a.env["PR_NUMBER"] = "7"
@@ -89,6 +90,7 @@ func TestRunLandByTransaction(t *testing.T) {
 // -skip-outputs is what a landing with pr passes as well, and it leaves the
 // checks as they are.
 func TestRunLandByTransactionPassesNothingElse(t *testing.T) {
+	t.Parallel()
 	a := newLandByTx(t)
 	for _, row := range inputsTable(t) {
 		if row.forAll || notForAll[row.variable] != "" || slices.Contains([]string{"tx", "base", "pr", "comment-author", "working-directory", "unfinished", "unmerged"}, row.name) {
@@ -191,6 +193,7 @@ func TestRunLandByTransactionPassesNothingElse(t *testing.T) {
 // meant, and tfbraid is not started. With neither, it is the landing of a
 // pull request that lacks one, as before.
 func TestRunLandTakesAPullRequestOrATransaction(t *testing.T) {
+	t.Parallel()
 	a := newLandByTx(t)
 	a.env["INPUT_PR"] = "o/r#7"
 	if out, code := a.run(); code != 1 || a.read("args") != "" || !strings.HasPrefix(out, "::error title=tfbraid::land takes pr or tx, and not both, and nothing was landed") {
@@ -217,6 +220,7 @@ func TestRunLandTakesAPullRequestOrATransaction(t *testing.T) {
 // that the action runs it on. A landing with pr runs on every event, as
 // before.
 func TestRunLandByTransactionNeedsAPersonToStartIt(t *testing.T) {
+	t.Parallel()
 	events := []string{
 		"workflow_dispatch", "", " ", "workflow_call", "merge_group", "schedule", "workflow_run", "issue_comment", "push", "pull_request",
 		"pull_request_target", "pull_request_review", "repository_dispatch", "deployment", "deployment_status", "check_suite", "release", "dynamic",
@@ -263,6 +267,7 @@ func TestRunLandByTransactionNeedsAPersonToStartIt(t *testing.T) {
 // printed nowhere: it could be an option, or a line that the runner takes for
 // a command.
 func TestRunLandByTransactionTakesOnlyTheIDOfATransaction(t *testing.T) {
+	t.Parallel()
 	for name, value := range map[string]string{
 		"an ID": landedTx, "one letter": "a", "small letters": strings.ToLower(landedTx), "40 characters": strings.Repeat("Z", 40),
 		"41 characters": strings.Repeat("Z", 41), "space": " ", "the option of what is not merged": "-unmerged", "an option with two": "--unmerged",
@@ -272,6 +277,7 @@ func TestRunLandByTransactionTakesOnlyTheIDOfATransaction(t *testing.T) {
 		"a hyphen": "01KD4N7C-3W5X8Y0Z2A4B6D8F9G", "a pull request": "o/r#7", "a letter of another script": "01KD4N7C3W5X8Y0Z2A4B6D8F9Г",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newLandByTx(t)
 			a.env["INPUT_TX"] = value
 			out, code := a.run()
@@ -300,6 +306,7 @@ func TestRunLandByTransactionTakesOnlyTheIDOfATransaction(t *testing.T) {
 // pushed to. tfbraid cannot tell that commit from the base branch after a
 // fast-forward (internal/tx, TestLandWithCheckedTakesTheBaseBranchAtItsWord).
 func TestRunLandByTransactionTakesTheBaseBranchAsItIsNow(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one && git branch tfbraid-rollback-"+rolledBackTx)
 	const cannot = "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
@@ -369,6 +376,7 @@ func TestRunLandByTransactionTakesTheBaseBranchAsItIsNow(t *testing.T) {
 // to change, before tfbraid is started. And no head of a pull request is fetched for a landing
 // with tx, whatever number the job has.
 func TestRunLandByTransactionRefusesAShallowClone(t *testing.T) {
+	t.Parallel()
 	remote := t.TempDir()
 	head := sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two
 git checkout -q --detach; git commit -q --allow-empty -m 'a pull request'; git update-ref refs/pull/7/head HEAD; git rev-parse HEAD; git checkout -q main`)
@@ -399,6 +407,7 @@ git checkout -q --detach; git commit -q --allow-empty -m 'a pull request'; git u
 // base branch lacks the commit, the clone cannot tell, or the apply is not
 // finished. A landing with pr says what it said before, in both.
 func TestRunLandByTransactionSaysWhatItFound(t *testing.T) {
+	t.Parallel()
 	transaction := func(status string) string {
 		return `"transaction": {"id": "` + landedTx + `", "kind": "rollback", "status": "` + status + `"}`
 	}
@@ -416,6 +425,7 @@ func TestRunLandByTransactionSaysWhatItFound(t *testing.T) {
 		"a code with a line": {transaction("LANDED") + `, "findings": [{"code": "NOT_MERGED\n::error::worded"}]`, "ok", "", 0, 0, "result ok, transaction " + landedTx + " LANDED"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newLandByTx(t)
 			a.stub(c.code)
 			a.report(`{"schema_version": "1", "command": "land", "result": "` + c.result + `", ` + c.fields + `}`)
@@ -457,6 +467,7 @@ func TestRunLandByTransactionSaysWhatItFound(t *testing.T) {
 // names the transaction and the base branch and nothing else: neither of the
 // two words that land what a check refuses.
 func TestLandARollbackExample(t *testing.T) {
+	t.Parallel()
 	w := handExample(t, "tfbraid land a rollback")
 	want := map[string]any{"workflow_dispatch": map[string]any{"inputs": map[string]any{
 		"tx": map[string]any{"description": "ID of the rollback, as the output transaction of its run and tfbraid status show it", "required": true},

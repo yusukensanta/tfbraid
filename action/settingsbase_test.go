@@ -48,8 +48,10 @@ func (a *action) inPullRequestJob(dir string) {
 // no branch of origin. The action fetches it, and tfbraid, the real one,
 // reads what the base branch says and not what the change says.
 func TestRunFetchesTheBaseOfThePullRequestForItsSettings(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"status", "export"} {
 		t.Run(command, func(t *testing.T) {
+			t.Parallel()
 			remote, clone, places := pullRequestJob(t)
 			// Without the fetch, tfbraid ends with the error that asks for it.
 			a := newAction(t, command)
@@ -88,6 +90,7 @@ func TestRunFetchesTheBaseOfThePullRequestForItsSettings(t *testing.T) {
 // its base is HEAD, and the job is one for a pull request. A command that is
 // given another base reads that one, and nothing is fetched for its settings.
 func TestRunFetchesTheBaseOfThePullRequestWhereTfbraidNeedsIt(t *testing.T) {
+	t.Parallel()
 	const dispatch = "workflow_dispatch"
 	for name, tt := range map[string]struct {
 		command, base, baseRef, event string
@@ -119,6 +122,7 @@ func TestRunFetchesTheBaseOfThePullRequestWhereTfbraidNeedsIt(t *testing.T) {
 		"plan with HEAD":         {"plan", "HEAD", "main", "pull_request", true, "HEAD"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			remote, clone := t.TempDir(), t.TempDir()
 			sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one && git branch release")
 			// A whole clone, at the commit of the change, with the branches
@@ -154,8 +158,10 @@ func TestRunFetchesTheBaseOfThePullRequestWhereTfbraidNeedsIt(t *testing.T) {
 // the branch as the clone has it, and says so. Where the clone has none,
 // tfbraid would read no settings, and the step fails before it is started.
 func TestRunSaysThatTheBaseOfThePullRequestCouldNotBeFetched(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"status", "export", "reconcile", "land"} {
 		t.Run(command+", the clone has the branch", func(t *testing.T) {
+			t.Parallel()
 			remote, clone := t.TempDir(), t.TempDir()
 			sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one")
 			sh(t, clone, "git clone -q 'file://"+remote+"' . && git checkout -q --detach && git commit -q --allow-empty -m change && git remote set-url origin 'file://"+remote+"/gone'")
@@ -170,6 +176,7 @@ func TestRunSaysThatTheBaseOfThePullRequestCouldNotBeFetched(t *testing.T) {
 			}
 		})
 		t.Run(command+", the clone lacks the branch", func(t *testing.T) {
+			t.Parallel()
 			_, clone, _ := pullRequestJob(t)
 			sh(t, clone, "git remote set-url origin 'file://"+clone+"/gone'")
 			a := newAction(t, command)
@@ -198,6 +205,7 @@ func TestRunSaysThatTheBaseOfThePullRequestCouldNotBeFetched(t *testing.T) {
 // set at every place that passes -base: a place without would have the base
 // of the pull request fetched, or not, by a base that tfbraid does not have.
 func TestRunNotesEveryBaseThatItPasses(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("run.sh")
 	if err != nil {
 		t.Fatal(err)

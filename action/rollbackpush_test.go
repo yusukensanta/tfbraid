@@ -42,6 +42,7 @@ func pushOption(t *testing.T) (apply, push handJob, section, block string) {
 // may write, and nothing else: no environment, no role, no checkout, no
 // tfbraid.
 func TestRollbackPushOption(t *testing.T) {
+	t.Parallel()
 	apply, push, section, block := pushOption(t)
 	example := handExample(t, "tfbraid rollback")
 
@@ -254,6 +255,7 @@ func (s *pushScene) refs() string {
 // that tfbraid names for the rollback of that transaction, and nothing else
 // gets anywhere.
 func TestRollbackPushJob(t *testing.T) {
+	t.Parallel()
 	s := newPushScene(t)
 	onlyMain := "refs/heads/main " + s.base
 	branch := "refs/heads/tfbraid-rollback-" + rolledBackTx
@@ -413,6 +415,7 @@ func TestRollbackPushJob(t *testing.T) {
 // which GITHUB_SERVER_URL names, also where that is no github.com, and for no
 // other server: git asks the helper only for that address.
 func TestRollbackPushGivesTheTokenToOneServer(t *testing.T) {
+	t.Parallel()
 	_, push, _, _ := pushOption(t)
 	var line string
 	for l := range strings.SplitSeq(push.Steps[1].Run, "\n") {
@@ -452,6 +455,7 @@ func TestRollbackPushGivesTheTokenToOneServer(t *testing.T) {
 // another scheme is none that GitHub gives: the script refuses them before it
 // sets anything up, and the token is asked for by no git command.
 func TestRollbackPushRefusesAnAddressThatIsNoServer(t *testing.T) {
+	t.Parallel()
 	_, push, _, _ := pushOption(t)
 	script := push.Steps[1].Run
 	check, config := strings.Index(script, "[[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || refuse "), strings.Index(script, "git config \"credential.")

@@ -11,6 +11,7 @@ import (
 
 // Every git command about the repository goes through git_in_dir.
 func TestRunAsksGitInOnePlace(t *testing.T) {
+	t.Parallel()
 	script, err := os.ReadFile("run.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +80,7 @@ put() {
 // repository of the checkout alone: whatever else tfbraid finds there ends the
 // step, with the reason. internal/config has the tests of what it finds.
 func TestRunUsesTheRepositoryOfTheCheckout(t *testing.T) {
+	t.Parallel()
 	const own, link = "for a repository of its own", "goes through a symbolic link in the work tree of a repository"
 	for name, tt := range map[string]struct{ text, want string }{
 		"the directory":                      {"put env/prod", own},
@@ -98,6 +100,7 @@ git checkout -q -b two && git rm -q -r env/prod && add below-$$ env/prod && git 
 	} {
 		for _, command := range []string{"plan", "land", "status"} {
 			t.Run(name+"/"+command, func(t *testing.T) {
+				t.Parallel()
 				a, started := inEnvProd(t, command, repositoryIn+tt.text)
 				out, code := a.run()
 				if code != 1 || !strings.Contains(out, tt.want) || !strings.Contains(out, "\n::error title=tfbraid::working-directory cannot be used") || started() {
@@ -107,6 +110,7 @@ git checkout -q -b two && git rm -q -r env/prod && add below-$$ env/prod && git 
 		}
 	}
 	t.Run("with the option alone", func(t *testing.T) {
+		t.Parallel()
 		// Git says no, where it would have said that the repository of the
 		// directory is shallow. tfbraid has checks of its own.
 		a, _ := inEnvProd(t, "plan", repositoryIn+"put env/prod .")
@@ -119,12 +123,14 @@ git checkout -q -b two && git rm -q -r env/prod && add below-$$ env/prod && git 
 
 // What people have goes on working.
 func TestRunInTheRepositoryOfTheCheckout(t *testing.T) {
+	t.Parallel()
 	for name, text := range map[string]string{
 		"a clone":               "",
 		"an unused submodule":   `git init -q -b main ../sub-$$ && git -C ../sub-$$ commit -q --allow-empty -m s && git -c protocol.file.allow=always submodule --quiet add "$PWD/../sub-$$" sub`,
 		"a file with that name": "echo x > env/prod/HEAD",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a, started := inEnvProd(t, "plan", text)
 			if out, code := a.run(); code != 0 || !started() {
 				t.Errorf("exit code %d\n%s", code, out)
@@ -132,6 +138,7 @@ func TestRunInTheRepositoryOfTheCheckout(t *testing.T) {
 		})
 	}
 	t.Run("a linked work tree, through a link of the user, relative", func(t *testing.T) {
+		t.Parallel()
 		a, started := inEnvProd(t, "plan", `git worktree add -q "$PWD-linked" && ln -s "$PWD-linked" "$PWD-home"`)
 		a.env["INPUT_WORKING_DIRECTORY"] = filepath.Base(a.dir) + "-home/env/prod"
 		if out, code := a.runIn(filepath.Dir(a.dir)); code != 0 || !started() {
@@ -144,6 +151,7 @@ func TestRunInTheRepositoryOfTheCheckout(t *testing.T) {
 // that step used the action at an older commit. Such a tfbraid does not know
 // what the script asks, and nothing is run by git or by tfbraid on that.
 func TestRunNeedsATfbraidThatKnowsTheQuestion(t *testing.T) {
+	t.Parallel()
 	const old = "echo \"tfbraid: unknown command \\\"$1\\\". Run \\\"tfbraid help\\\".\" >&2; exit 1"
 	for name, tt := range map[string]struct{ answer, isolate, want string }{
 		"older":                       {old, "false", "older than this action"},
@@ -152,6 +160,7 @@ func TestRunNeedsATfbraidThatKnowsTheQuestion(t *testing.T) {
 		"one that cannot be run":      {"exit 126", "false", "ended with exit code 126"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "plan")
 			a.env["INPUT_ISOLATE"] = tt.isolate
 			for name, script := range map[string]string{
@@ -173,6 +182,7 @@ func TestRunNeedsATfbraidThatKnowsTheQuestion(t *testing.T) {
 // What tfbraid says about the directory can have a name that a commit chose.
 // The runner takes no line of it for a command.
 func TestRunPrintsNoCommandOfARefusal(t *testing.T) {
+	t.Parallel()
 	a, _ := inEnvProd(t, "plan", "mkdir 'env/##[error]x' && ln -s '../prod' 'env/##[error]x/way'")
 	a.env["INPUT_WORKING_DIRECTORY"] = filepath.Join(a.dir, "env", "##[error]x", "way")
 	out, code := a.run()

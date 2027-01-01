@@ -266,6 +266,7 @@ func (m *merge) requests() int { return strings.Count(m.read("gh"), " -X PUT ") 
 // The request names the commit, does not use a queue, and passes no rule; and
 // the pull request is asked afterwards, because it alone says what happened.
 func TestMergeOfTheAppliedCommit(t *testing.T) {
+	t.Parallel()
 	for _, method := range []string{"merge", "squash", "rebase"} {
 		m := newMerge(t)
 		m.env["INPUT_MERGE_METHOD"] = method
@@ -303,6 +304,7 @@ func TestMergeOfTheAppliedCommit(t *testing.T) {
 		"no word about a stack":          func(m *merge) { m.answers("pull", openPull(func(p object) { p["stack"] = nil }), mergedPull(nil)) },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := newMerge(t)
 			change(m)
 			m.mustMerge()
@@ -343,6 +345,7 @@ func TestMergeOfTheAppliedCommit(t *testing.T) {
 // Merged already: by a person who was faster, or by an earlier attempt that
 // was killed before it could say so. Nothing is requested, in any attempt.
 func TestMergeFindsAMergeThatIsThere(t *testing.T) {
+	t.Parallel()
 	for _, attempt := range []string{"1", "2"} {
 		m := newMerge(t)
 		m.env["GITHUB_RUN_ATTEMPT"] = attempt
@@ -367,6 +370,7 @@ func TestMergeFindsAMergeThatIsThere(t *testing.T) {
 // that the change is applied is of the first attempt, and the transaction can
 // have been rolled back since.
 func TestMergeOfASecondAttempt(t *testing.T) {
+	t.Parallel()
 	m := newMerge(t)
 	m.env["GITHUB_RUN_ATTEMPT"] = "2"
 	m.answers("pull", openPull(nil))
@@ -378,6 +382,7 @@ func TestMergeOfASecondAttempt(t *testing.T) {
 
 // What is seen before the request refuses, and nothing is requested.
 func TestMergeRefusesBeforeItAsks(t *testing.T) {
+	t.Parallel()
 	pull := func(change func(object)) func(*merge) {
 		return func(m *merge) { m.answers("pull", openPull(change)) }
 	}
@@ -431,6 +436,7 @@ func TestMergeRefusesBeforeItAsks(t *testing.T) {
 // What GitHub refuses, or does not say, after the request. It is asked for
 // once, whatever the answer.
 func TestMergeThatGitHubRefuses(t *testing.T) {
+	t.Parallel()
 	failed := func(state any) func(*merge) {
 		return func(m *merge) {
 			m.answers("result", result("failed"))
@@ -508,6 +514,7 @@ func TestMergeThatGitHubRefuses(t *testing.T) {
 
 // The words of a refusal are those that action.yml and the page of the examples name.
 func TestMergeRefusalsAreDocumented(t *testing.T) {
+	t.Parallel()
 	script, err := os.ReadFile("merge.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -551,6 +558,7 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 // other event it refuses with the word event before it asks GitHub anything:
 // no question, no comment, and no merge, whatever else the job is given.
 func TestMergeTakesTheEventsItIsMadeFor(t *testing.T) {
+	t.Parallel()
 	events := []string{
 		"workflow_run", "workflow_dispatch", "issue_comment",
 		"", " ", "pull_request", "pull_request_target", "pull_request_review", "pull_request_review_comment", "discussion_comment",
@@ -627,6 +635,7 @@ func TestMergeTakesTheEventsItIsMadeFor(t *testing.T) {
 }
 
 func TestMergeNeedsItsInputs(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct{ key, value, want string }{
 		"no head":                {"INPUT_HEAD", "", "set head to the commit that was applied"},
 		"a short head":           {"INPUT_HEAD", approvedCommit[:12], "set head to the commit that was applied"},
@@ -647,6 +656,7 @@ func TestMergeNeedsItsInputs(t *testing.T) {
 		"no repository":          {"GITHUB_REPOSITORY_ID", "x", "GITHUB_REPOSITORY_ID"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := newMerge(t)
 			m.env[c.key] = c.value
 			out, code := m.run()
@@ -660,6 +670,7 @@ func TestMergeNeedsItsInputs(t *testing.T) {
 // A comment on a refusal replaces only one that this token wrote, and a refusal
 // that cannot be posted is a refusal all the same.
 func TestMergeCommentsOnARefusal(t *testing.T) {
+	t.Parallel()
 	m := newMerge(t)
 	m.env["GITHUB_RUN_ATTEMPT"] = "2"
 	m.answers("pull", openPull(nil))
@@ -680,6 +691,7 @@ func TestMergeCommentsOnARefusal(t *testing.T) {
 }
 
 func TestMergeGivesTheTokenToGhAlone(t *testing.T) {
+	t.Parallel()
 	m := newMerge(t)
 	m.answers("pull", openPull(nil))
 	m.answers("result", result("failed"))
@@ -700,6 +712,7 @@ func TestMergeGivesTheTokenToGhAlone(t *testing.T) {
 // The paragraph of a plan comment says that an approval also merges, exactly
 // if the output that the merge needs is set.
 func TestCommentSaysThatTheRunMerges(t *testing.T) {
+	t.Parallel()
 	use := func(set map[string]string, report string) *action {
 		a := newComment(t, report, planComment)
 		a.env["GITHUB_SERVER_URL"], a.env["GITHUB_RUN_ID"], a.env["INPUT_ENVIRONMENT"] = "https://github.com", "4242", gateEnvironment
@@ -746,6 +759,7 @@ func TestCommentSaysThatTheRunMerges(t *testing.T) {
 
 // A change counts as applied only if the report says all of it.
 func TestCommentSaysWhetherAChangeIsCommitted(t *testing.T) {
+	t.Parallel()
 	report := func(change func(rep, tx object)) string {
 		tx := object{"id": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "kind": "change", "status": "COMMITTED", "pr_ref": "o/r#7", "plan_digest": approvedDigest}
 		rep := object{"schema_version": "1", "command": "apply", "result": "ok", "head_sha": approvedCommit, "transaction": tx}
@@ -801,6 +815,7 @@ func TestCommentSaysWhetherAChangeIsCommitted(t *testing.T) {
 
 // action.yml passes on what merge.sh reads, and installs nothing for it.
 func TestActionRunsTheMerge(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -864,6 +879,7 @@ func mergeText(t *testing.T, section string) string {
 // The job with the strongest token has one step, and gets everything from the
 // jobs before it that ran no code of the pull request.
 func TestMergeIsAJobOfItsOwn(t *testing.T) {
+	t.Parallel()
 	const committed, method = "${{ steps.applied.outputs.committed }}", "${{ steps.comment.outputs.merge-method }}"
 	example, section := mergeExample(t)
 	for _, line := range []string{"`merge-method: " + method + "`", "`outputs: { committed: \"" + committed + "\" }`"} {
@@ -924,6 +940,7 @@ func TestMergeIsAJobOfItsOwn(t *testing.T) {
 // GitHub said that it merged, and the pull request cannot be read, or does not
 // show it: the text says what GitHub reported, and not that nothing happened.
 func TestMergeThatGitHubReportedAndNobodySees(t *testing.T) {
+	t.Parallel()
 	for name, after := range map[string]any{"open": openPull(nil), "no answer": failing{""}} {
 		m := newMerge(t)
 		m.answers("pull", openPull(nil), after)
@@ -936,6 +953,7 @@ func TestMergeThatGitHubReportedAndNobodySees(t *testing.T) {
 
 // What a refusal says to do fits how things stand.
 func TestMergeRefusalsSayWhatToDo(t *testing.T) {
+	t.Parallel()
 	put := func(answer any) func(*merge) {
 		return func(m *merge) { m.answers("pull", openPull(nil)); m.answers("put", answer) }
 	}
@@ -960,6 +978,7 @@ func TestMergeRefusalsSayWhatToDo(t *testing.T) {
 		"the method": {put(failing{object{"status": "422"}}), []string{"did not accept the request", "does not allow the method `squash`"}, "Enterprise"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := newMerge(t)
 			c.change(m)
 			out, code := m.run()
@@ -979,6 +998,7 @@ func TestMergeRefusalsSayWhatToDo(t *testing.T) {
 // waited for, and what comes of it at the applied commit is landed; but the
 // log and a comment say what it did not follow.
 func TestMergeByTheRequestOfSomebodyElse(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		key   string
 		value any
@@ -992,6 +1012,7 @@ func TestMergeByTheRequestOfSomebodyElse(t *testing.T) {
 		"for another commit": {"expected_head_sha", strings.Repeat("e", 40), "the commit"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := newMerge(t)
 			m.answers("put", failing{with(result("pending"), c.key, c.value)})
 			out, code := m.run()
@@ -1018,6 +1039,7 @@ func TestMergeByTheRequestOfSomebodyElse(t *testing.T) {
 // The comment of a refusal does not outlive the merge, and a merge makes no
 // comment of its own. Neither can fail the job, or nobody would land.
 func TestMergeBringsItsCommentUpToDate(t *testing.T) {
+	t.Parallel()
 	for _, attempt := range []string{"1", "2"} {
 		m := newMerge(t)
 		m.env["GITHUB_RUN_ATTEMPT"] = attempt
@@ -1152,6 +1174,7 @@ func (c controlFile) entry() object {
 // An approval of an apply is about resources. What decides about later runs is
 // merged by a person, and the comment before the approval says so.
 func TestMergeLeavesControlFilesToAPerson(t *testing.T) {
+	t.Parallel()
 	for name, c := range controlFiles {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1204,6 +1227,7 @@ func TestMergeLeavesControlFilesToAPerson(t *testing.T) {
 
 // A list that is not certainly the whole one of the applied commit refuses.
 func TestMergeNeedsTheWholeListOfFiles(t *testing.T) {
+	t.Parallel()
 	one := []any{file("main.tf", nil)}
 	with := func(change func(object)) []any { return []any{file("main.tf", change)} }
 	count := func(n any) object { return openPull(func(p object) { p["changed_files"] = n }) }

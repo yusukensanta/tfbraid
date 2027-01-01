@@ -308,12 +308,14 @@ func (r *runner) onlyLeft(want ...string) {
 }
 
 func TestInstallRelease(t *testing.T) {
+	t.Parallel()
 	for name, ref := range map[string]string{
 		"commit":                 releaseCommit,
 		"release tag":            "v1.2.3",
 		"other tag of a release": "v1",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRunner(t)
 			r.env["ACTION_REF"] = ref
 			r.mustInstall()
@@ -348,6 +350,7 @@ func TestInstallRelease(t *testing.T) {
 
 // macOS has no timeout, and may have no sha256sum.
 func TestInstallWithoutGNUTools(t *testing.T) {
+	t.Parallel()
 	r := newRunner(t)
 	for _, dir := range filepath.SplitList(r.env["PATH"]) {
 		os.Remove(filepath.Join(dir, "timeout"))
@@ -360,6 +363,7 @@ func TestInstallWithoutGNUTools(t *testing.T) {
 }
 
 func TestInstallAsksForTheArchiveOfTheRunner(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ os, arch, want string }{
 		{"Linux", "X64", "tfbraid_1.2.3_linux_amd64.tar.gz"},
 		{"Linux", "ARM64", "tfbraid_1.2.3_linux_arm64.tar.gz"},
@@ -380,6 +384,7 @@ func TestInstallAsksForTheArchiveOfTheRunner(t *testing.T) {
 // Without a release for the runner and the commit, the script says so in a
 // plain line and downloads nothing.
 func TestInstallNoRelease(t *testing.T) {
+	t.Parallel()
 	tests := map[string]map[string]string{
 		"commit without a release":    {"ACTION_REF": noRelease},
 		"commit without a tag":        {"ACTION_REF": unknown},
@@ -398,6 +403,7 @@ func TestInstallNoRelease(t *testing.T) {
 	}
 	for name, env := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRunner(t)
 			for k, v := range env {
 				r.env[k] = v
@@ -416,6 +422,7 @@ func TestInstallNoRelease(t *testing.T) {
 	}
 
 	t.Run("tag without a published release", func(t *testing.T) {
+		t.Parallel()
 		r := newRunner(t)
 		r.env["ACTION_REF"] = otherCommit
 		if err := os.Remove(filepath.Join(r.fake, "release", "checksums.txt")); err != nil {
@@ -428,6 +435,7 @@ func TestInstallNoRelease(t *testing.T) {
 }
 
 func TestInstallRefuses(t *testing.T) {
+	t.Parallel()
 	good := entry{name: folder + "/tfbraid", content: binary("v1.2.3")}
 	tests := map[string]struct {
 		change func(*runner)
@@ -517,6 +525,7 @@ func TestInstallRefuses(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRunner(t)
 			test.change(r)
 			out := r.mustRefuse()
@@ -533,6 +542,7 @@ func TestInstallRefuses(t *testing.T) {
 
 // An entry that points outside is never unpacked, whatever else is right.
 func TestInstallUnpacksOnlyTheBinary(t *testing.T) {
+	t.Parallel()
 	r := newRunner(t)
 	absolute := filepath.Join(r.fake, "absolute")
 	r.publish(tarGz(t,
@@ -551,6 +561,7 @@ func TestInstallUnpacksOnlyTheBinary(t *testing.T) {
 // A script that is killed while it verifies leaves nothing where the action
 // looks for a binary, and the next run is not disturbed by what is left.
 func TestInstallKilled(t *testing.T) {
+	t.Parallel()
 	r := newRunner(t)
 	kill := filepath.Join(r.fake, "kill")
 	r.write(kill, "")
