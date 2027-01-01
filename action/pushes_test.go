@@ -23,10 +23,12 @@ type wayToApprove struct {
 func bothWays(t *testing.T, test func(*testing.T, *wayToApprove)) {
 	t.Helper()
 	t.Run("review", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		test(t, &wayToApprove{g, g.mustPass, g.mustRefuse, func() string { out, _ := g.ask(); return out }})
 	})
 	t.Run("comment", func(t *testing.T) {
+		t.Parallel()
 		g := newCommentGate(t)
 		test(t, &wayToApprove{g.gate, g.mustPass, func(want string) { g.t.Helper(); g.mustRefuse(want, asksPushes) }, func() string { out, _ := g.ask(); return out }})
 	})
@@ -35,6 +37,7 @@ func bothWays(t *testing.T, test func(*testing.T, *wayToApprove)) {
 const pushedOwn = "the approver pushed to the branch of the pull request, and this counts also if the commit is not in it any more: someone else has to approve"
 
 func TestApprovalIsOfSomebodyWhoDidNotPush(t *testing.T) {
+	t.Parallel()
 	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	other := person(pusher, "pusher")
 	// Under a login that no other answer has: it was changed since.
@@ -54,6 +57,7 @@ func TestApprovalIsOfSomebodyWhoDidNotPush(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			bothWays(t, func(t *testing.T, w *wayToApprove) {
 				w.pushes = pushes
 				w.refuse(pushedOwn)
@@ -72,6 +76,7 @@ func TestApprovalIsOfSomebodyWhoDidNotPush(t *testing.T) {
 		})
 	}
 	t.Run("on the second page", func(t *testing.T) {
+		t.Parallel()
 		bothWays(t, func(t *testing.T, w *wayToApprove) {
 			w.pushes = []any{pushOf("push", a, approvedCommit, other)}
 			w.write("pushes-2", []any{pushOf("branch_creation", noCommit, a, me)})
@@ -92,6 +97,7 @@ func TestApprovalIsOfSomebodyWhoDidNotPush(t *testing.T) {
 		"who only deleted an earlier": {pushOf("branch_creation", noCommit, approvedCommit, other), pushOf("branch_deletion", a, noCommit, me), pushOf("branch_creation", noCommit, a, other)},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			bothWays(t, func(t *testing.T, w *wayToApprove) {
 				w.pushes = pushes
 				w.pass("reviewer")
@@ -100,6 +106,7 @@ func TestApprovalIsOfSomebodyWhoDidNotPush(t *testing.T) {
 	}
 	// Of two reviewers the one who did not push is enough.
 	t.Run("another reviewer", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.approvals = []any{
 			approvalOf("approved", gateEnvironment, person(reviewer, "reviewer")), approvalOf("approved", gateEnvironment, person(22, "second")),
@@ -109,6 +116,7 @@ func TestApprovalIsOfSomebodyWhoDidNotPush(t *testing.T) {
 	})
 	// Who is refused anyway is told so, and nothing more is asked.
 	t.Run("who opened the pull request", func(t *testing.T) {
+		t.Parallel()
 		bothWays(t, func(t *testing.T, w *wayToApprove) {
 			w.pull["user"] = me
 			if out := w.print(); !strings.Contains(out, "the approver started the plan or opened the pull request: someone else") || strings.Contains(w.read("gh"), "/activity") {
@@ -117,6 +125,7 @@ func TestApprovalIsOfSomebodyWhoDidNotPush(t *testing.T) {
 		})
 	})
 	t.Run("one started the plan and the other pushed", func(t *testing.T) {
+		t.Parallel()
 		g := newGate(t)
 		g.approvals = []any{
 			approvalOf("approved", gateEnvironment, person(restarter, "restarter")), approvalOf("approved", gateEnvironment, person(reviewer, "reviewer")),
@@ -129,6 +138,7 @@ func TestApprovalIsOfSomebodyWhoDidNotPush(t *testing.T) {
 // A list that may lack a push, or that nobody can read, is no list in which
 // the approver is not.
 func TestApprovalNeedsToKnowEveryPush(t *testing.T) {
+	t.Parallel()
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	other := person(pusher, "pusher")
 	first := func() object { return pushOf("branch_creation", noCommit, approvedCommit, other) }
@@ -182,6 +192,7 @@ func TestApprovalNeedsToKnowEveryPush(t *testing.T) {
 		"null":                           {"null", unreadable},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			bothWays(t, func(t *testing.T, w *wayToApprove) {
 				w.pushes = c.pushes
 				w.refuse(c.want)
@@ -194,12 +205,14 @@ func TestApprovalNeedsToKnowEveryPush(t *testing.T) {
 		})
 	}
 	t.Run("1000 pushes", func(t *testing.T) {
+		t.Parallel()
 		bothWays(t, func(t *testing.T, w *wayToApprove) {
 			w.pushes = many(1000)
 			w.pass("reviewer")
 		})
 	})
 	t.Run("more over two pages", func(t *testing.T) {
+		t.Parallel()
 		bothWays(t, func(t *testing.T, w *wayToApprove) {
 			w.pushes = many(600)
 			w.write("pushes-2", many(401))
@@ -208,12 +221,14 @@ func TestApprovalNeedsToKnowEveryPush(t *testing.T) {
 	})
 	// As gh does it for an answer of 403, or after a page.
 	t.Run("an error", func(t *testing.T) {
+		t.Parallel()
 		bothWays(t, func(t *testing.T, w *wayToApprove) {
 			w.write("pushes-fail", "")
 			w.refuse("GitHub did not say who pushed to the branch of the pull request (permission contents: read?)")
 		})
 	})
 	t.Run("a list without an end", func(t *testing.T) {
+		t.Parallel()
 		bothWays(t, func(t *testing.T, w *wayToApprove) {
 			w.write("pushes-endless", "")
 			w.refuse(long)
@@ -227,6 +242,7 @@ func TestApprovalNeedsToKnowEveryPush(t *testing.T) {
 // The name of a branch is text of who made it. It is asked for as a value of a
 // URL, compared whole, and never printed.
 func TestApprovalAsksForTheBranchByItsWholeName(t *testing.T) {
+	t.Parallel()
 	for name, coded := range map[string]string{
 		"claude/issue-1":            "claude%2Fissue-1",
 		"x&ref=main":                "x%26ref%3Dmain",
@@ -237,6 +253,7 @@ func TestApprovalAsksForTheBranchByItsWholeName(t *testing.T) {
 		"refs/heads/change":         "refs%2Fheads%2Fchange",
 	} {
 		t.Run(coded, func(t *testing.T) {
+			t.Parallel()
 			bothWays(t, func(t *testing.T, w *wayToApprove) {
 				at(w.pull, "head")["ref"] = name
 				w.branch = coded
@@ -250,6 +267,7 @@ func TestApprovalAsksForTheBranchByItsWholeName(t *testing.T) {
 	}
 	for what, ref := range map[string]any{"null": nil, "a number": 7, "empty": ""} {
 		t.Run(what, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			at(g.pull, "head")["ref"] = ref
 			g.mustRefuse("cannot be read: it names no branch")
@@ -262,8 +280,10 @@ func TestApprovalAsksForTheBranchByItsWholeName(t *testing.T) {
 // can tell: it is a refusal that names the machine, with the word runner, and
 // not one that sends the reader to the permissions of the token.
 func TestApprovalRefusesWhereTheSizeOfTheAnswerIsNotTold(t *testing.T) {
+	t.Parallel()
 	for name, wc := range map[string]string{"wc fails": "cat >/dev/null; exit 1", "wc says no number": "cat >/dev/null; echo many"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			if err := os.WriteFile(filepath.Join(g.fake, "bin", "wc"), []byte("#!/usr/bin/env bash\n"+wc+"\n"), 0o700); err != nil {
 				t.Fatal(err)

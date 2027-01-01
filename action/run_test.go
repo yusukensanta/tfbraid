@@ -6,11 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -109,9 +112,34 @@ func TestMain(m *testing.M) {
 	if buildDir, err = os.MkdirTemp("", "tfbraid-action-test-"); err != nil {
 		panic(err)
 	}
+	moreAtOnce()
 	code := m.Run()
 	os.RemoveAll(buildDir)
 	os.Exit(code)
+}
+
+// moreAtOnce lets twice as many tests run at once as the machine has
+// processors, where -parallel is not given. A test of these waits for the
+// processes of a script for most of its time, and for some it waits for a
+// limit of seconds to pass: with as many tests as processors, which go test
+// takes by itself, the processors stand still and the package takes half as
+// long again. Not more than twice: a test of a call that hangs gives the calls
+// that answer two seconds.
+//
+// Because tests and their subtests run at once, what a function looks at when
+// every subtest of it is over belongs into t.Cleanup: a parallel subtest runs
+// after the function has returned, so a statement after the loop sees nothing
+// that it did.
+func moreAtOnce() {
+	flag.Parse()
+	given := false
+	flag.Visit(func(f *flag.Flag) { given = given || f.Name == "test.parallel" })
+	if given {
+		return
+	}
+	if err := flag.Set("test.parallel", strconv.Itoa(2*runtime.GOMAXPROCS(0))); err != nil {
+		panic(err)
+	}
 }
 
 func newAction(t *testing.T, command string) *action {
@@ -260,8 +288,10 @@ func (a *action) read(name string) string {
 // to the engine, and the engine to the providers, provisioners, and external
 // programs of a pull request: none of them gets the token, under any name.
 func TestRunKeepsTheTokenFromTfbraid(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"plan", "apply", "land", "status", "reconcile", "export", "recover", "rollback"} {
 		t.Run(command, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, command)
 			a.env["INPUT_AUTO_APPROVE"] = "true"
 			if command == "reconcile" || command == "status" || command == "export" || command == "land" || command == "recover" || command == "rollback" {
@@ -303,6 +333,7 @@ func TestRunKeepsTheTokenFromTfbraid(t *testing.T) {
 
 // A variable of the job itself is the job's own: a provider may need it.
 func TestRunLeavesTheTokensOfTheJob(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "plan")
 	a.env["GITHUB_TOKEN"], a.env["GH_TOKEN"] = "of-the-job", "also-of-the-job"
 	if out, code := a.run(); code != 0 {
@@ -320,12 +351,14 @@ func TestRunLeavesTheTokensOfTheJob(t *testing.T) {
 // is: the file of the output comment-file, for a job that may write to the
 // pull request and runs no code of it. So does a job that asks for none.
 func TestRunWithoutATokenWritesNoComment(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string]map[string]string{
 		"no token":            {"INPUT_GITHUB_TOKEN": ""},
 		"no comment":          {"INPUT_COMMENT": "false", "INPUT_GITHUB_TOKEN": ""},
 		"no comment, a token": {"INPUT_COMMENT": "false"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "plan")
 			for k, v := range set {
 				a.env[k] = v
@@ -358,6 +391,7 @@ func TestRunWithoutATokenWritesNoComment(t *testing.T) {
 // The comment goes to gh as text, with the marker by which the next run
 // finds it.
 func TestRunPostsTheComment(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "plan")
 	if out, code := a.run(); code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
@@ -370,6 +404,7 @@ func TestRunPostsTheComment(t *testing.T) {
 // run.sh, where it comments itself, replaces only a comment of the token's
 // own as well: see TestCommentReplacesOnlyACommentOfItsOwn.
 func TestRunReplacesOnlyACommentOfItsOwn(t *testing.T) {
+	t.Parallel()
 	marker := func(a *action) string {
 		sum := sha256.Sum256([]byte(a.dir))
 		return "<!-- tfbraid:plan:" + hex.EncodeToString(sum[:])[:12] + " -->\n"
@@ -461,6 +496,7 @@ cat "$FAKE/report"
 // engine would inherit it. The command comment has a step of its own, which
 // installs and runs nothing but its script, and so has the command approval.
 func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -587,6 +623,7 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 // that runs tfbraid has the others, and its token only for a comment
 // (TestActionPassesTheTokenForTheCommentOnly).
 func TestEveryStepHasTheInputsOfItsCommands(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
 	if err != nil {
 		t.Fatal(err)

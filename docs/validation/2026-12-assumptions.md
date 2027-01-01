@@ -2233,3 +2233,25 @@ azurerm backend" above says what that leaves open), and any other backend than
 stores other than S3, encrypted OpenTofu state, and states with thousands of
 instances. On
 real AWS: security groups, rollback, and anything beyond the two runs above.
+
+## The release v0.7.0
+
+31 December 2026, the tag `v0.7.0` on commit d9a6cd0, made by the workflow
+`tag` (run 53054523877), after its run without publishing said that everything was
+ready (run 53054448218). Before it, `verify.yml` passed on that commit in all 29
+jobs (run 53051102198). The release run (53054539435) tested the commit once more,
+in every job, and published. It was the first release by the jobs as they are
+since this version: `binaries` and `image` build with permission to read only, and
+the job `publish`, which runs for a tag alone, writes the release. All four ended
+with success.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.7.0` print `tfbraid v0.7.0`; the image tags `0.7.0`, `0.7`,
+and `latest` name one image (`sha256:e321140f…`), and `0.6.0` names another
+(`sha256:8906a1e7…`); GitHub has an attestation for the archive for Linux on
+amd64 and for the image; the page has the version as its title and the text of
+docs/releases/v0.7.0.md, and it is the latest release.
+
+Not checked: what the lines above leave out, and what "The checks before v0.7.0"
+names as not checked.

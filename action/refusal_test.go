@@ -103,6 +103,7 @@ func refusalOf(t *testing.T, out string) string {
 // Every word, each by one way to it, written out here and not taken from what
 // the script printed.
 func TestApprovalSaysWhyInOneWord(t *testing.T) {
+	t.Parallel()
 	someone := person(22, "second")
 	after := map[string]func(*gate){
 		"input":             func(g *gate) { g.env["INPUT_BASE"] = "" },
@@ -170,6 +171,7 @@ func TestApprovalSaysWhyInOneWord(t *testing.T) {
 	for word, change := range after {
 		said = append(said, word)
 		t.Run("after a review, "+word, func(t *testing.T) {
+			t.Parallel()
 			g := newGate(t)
 			change(g)
 			out, code := g.ask()
@@ -179,6 +181,7 @@ func TestApprovalSaysWhyInOneWord(t *testing.T) {
 	for word, change := range byComment {
 		said = append(said, word)
 		t.Run("by a comment, "+word, func(t *testing.T) {
+			t.Parallel()
 			g := newCommentGate(t)
 			change(g)
 			out, code := g.ask()
@@ -212,6 +215,7 @@ func sameWords(a, b []string) bool {
 // the page of the examples. Every refusal of the scripts names one, and the
 // list of the test has an error for each.
 func TestApprovalRefusalsAreDocumented(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		text, err := os.ReadFile(name)
 		if err != nil {

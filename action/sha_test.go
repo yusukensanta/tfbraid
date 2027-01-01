@@ -62,6 +62,7 @@ func commenters(t *testing.T) map[string]*action {
 // macOS has shasum, and may have no sha256sum. The name of a comment is the
 // same with either, so that a run on one runner finds the comment of another.
 func TestCommentIsNamedWithoutSha256sum(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("shasum"); err != nil {
 		t.Skip("no shasum on this machine")
 	}
@@ -85,6 +86,7 @@ func TestCommentIsNamedWithoutSha256sum(t *testing.T) {
 // refusal, since neither depends on its comment; command comment, which is
 // there to post, fails.
 func TestCommentIsNotWrittenWithoutAName(t *testing.T) {
+	t.Parallel()
 	for name, a := range commenters(t) {
 		t.Run(name, func(t *testing.T) {
 			a.without("sha256sum", "shasum")
@@ -116,6 +118,7 @@ func TestCommentIsNotWrittenWithoutAName(t *testing.T) {
 // The helper itself: the digest of what it reads, and nothing where the
 // program says something else than a digest.
 func TestSha256OfTheScripts(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "plan")
 	shared, err := filepath.Abs("shared.sh")
 	if err != nil {

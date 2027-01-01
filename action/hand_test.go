@@ -51,6 +51,7 @@ func handExample(t *testing.T, name string) (w handWorkflow) {
 }
 
 func TestLandExample(t *testing.T) {
+	t.Parallel()
 	w := handExample(t, "tfbraid land")
 	// A push to the default branch, and no event of a pull request.
 	if want := map[string]any{"push": map[string]any{"branches": []any{"main"}}}; !reflect.DeepEqual(w.On, want) {
@@ -91,6 +92,7 @@ func TestLandExample(t *testing.T) {
 		"a number with words": {`[{"number": "7 x", "merged_at": "2026-12-27T07:40:00Z"}]`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a, out, code := runStep(t, pr.Run, c.answer, map[string]string{"GITHUB_SHA": approvedCommit})
 			if code != 0 || a.read("output") != c.output {
 				t.Errorf("exit %d, outputs %q\n%s", code, a.read("output"), out)
@@ -103,6 +105,7 @@ func TestLandExample(t *testing.T) {
 }
 
 func TestReconcileExample(t *testing.T) {
+	t.Parallel()
 	w := handExample(t, "tfbraid reconcile")
 	if _, pull := w.On["pull_request"]; pull || len(w.On) != 2 || w.On["schedule"] == nil || w.Concurrency != "tfbraid-reconcile" {
 		t.Errorf("it runs on %v, concurrency %v", w.On, w.Concurrency)
@@ -135,6 +138,7 @@ func TestReconcileExample(t *testing.T) {
 // The job check of this example has its own test, with its script, in
 // example_test.go.
 func TestApplyByHandExample(t *testing.T) {
+	t.Parallel()
 	w := handExample(t, "tfbraid apply")
 	inputs, _ := w.On["workflow_dispatch"].(map[string]any)["inputs"].(map[string]any)
 	names := slices.Sorted(maps.Keys(inputs))

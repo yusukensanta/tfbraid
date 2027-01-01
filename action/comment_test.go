@@ -67,6 +67,7 @@ const (
 // paragraph that the script writes: which commit, where the rest comes from,
 // and what to read. The outputs are those of the report.
 func TestCommentPostsTheReportUnderItsOwnWords(t *testing.T) {
+	t.Parallel()
 	a := newComment(t, planReport(approvedCommit), planComment)
 	out, code := a.run()
 	if code != 0 {
@@ -101,6 +102,7 @@ func TestCommentPostsTheReportUnderItsOwnWords(t *testing.T) {
 // nothing is posted, nothing becomes an output, and the log says which two
 // commits there were.
 func TestCommentRefusesAReportOfAnotherCommit(t *testing.T) {
+	t.Parallel()
 	other := strings.Repeat("e", 40)
 	a := newComment(t, planReport(other), planComment)
 	out, code := a.run()
@@ -122,6 +124,7 @@ func TestCommentRefusesAReportOfAnotherCommit(t *testing.T) {
 
 // What is no report of the command that the workflow says is not posted.
 func TestCommentRefusesWhatIsNoReport(t *testing.T) {
+	t.Parallel()
 	for name, report := range map[string]string{
 		"not JSON":                "### a plan",
 		"empty":                   "",
@@ -134,6 +137,7 @@ func TestCommentRefusesWhatIsNoReport(t *testing.T) {
 		"a commit that is null":   `{"schema_version": "1", "command": "plan", "result": "ok", "head_sha": null}`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newComment(t, report, planComment)
 			out, code := a.run()
 			if code != 1 || !strings.Contains(out, "::error title=tfbraid::the report is not a report of tfbraid plan: ") || !strings.Contains(out, "Nothing was posted") {
@@ -150,6 +154,7 @@ func TestCommentRefusesWhatIsNoReport(t *testing.T) {
 // it had one: the first paragraph says so, with the commit of the workflow,
 // and neither a digest nor a commit becomes an output.
 func TestCommentOfAReportWithoutACommit(t *testing.T) {
+	t.Parallel()
 	a := newComment(t, `{"schema_version": "1", "command": "plan", "result": "error", "error": "git rev-parse: exit status 128", "transaction": {"plan_digest": "`+approvedDigest+`"}}`,
 		"### tfbraid plan: error\n")
 	out, code := a.run()
@@ -173,6 +178,7 @@ func TestCommentOfAReportWithoutACommit(t *testing.T) {
 // heading of the line above, a definition of a link, or an unclosed comment
 // come after it and change nothing of it.
 func TestCommentFileCannotChangeTheFirstParagraph(t *testing.T) {
+	t.Parallel()
 	forged := strings.Join([]string{
 		"===",
 		"<!-- tfbraid:plan:cdb4ee2aea69 -->",
@@ -210,6 +216,7 @@ func TestCommentFileCannotChangeTheFirstParagraph(t *testing.T) {
 // report that has not the form of what it is said to be becomes no output,
 // so that a report cannot add a line, and with it an output of its own.
 func TestCommentGivesOnlyOutputsOfTheExpectedForm(t *testing.T) {
+	t.Parallel()
 	other := strings.Repeat("e", 40)
 	a := newComment(t, `{"schema_version": "1", "command": "plan", "result": "ok\ncommit=`+other+`", "head_sha": "`+approvedCommit+`", `+
 		`"transaction": {"id": "T1\ndigest=sha256:`+strings.Repeat("0", 64)+`", "plan_digest": "`+approvedDigest+`\ncommit=`+other+`"}}`, planComment)
@@ -227,6 +234,7 @@ func TestCommentGivesOnlyOutputsOfTheExpectedForm(t *testing.T) {
 // A comment has a limit. What does not fit is cut at a line, and the script
 // says so, and where the whole report is. The summary has all that was read.
 func TestCommentCutsWhatDoesNotFit(t *testing.T) {
+	t.Parallel()
 	line := strings.Repeat("x", 99) + "\n"
 	a := newComment(t, planReport(approvedCommit), strings.Repeat(line, 1000))
 	if out, code := a.run(); code != 0 {
@@ -246,6 +254,7 @@ func TestCommentCutsWhatDoesNotFit(t *testing.T) {
 // a token, a pull request of the repository, the two files, and which
 // command the report is of.
 func TestCommentNeedsItsInputs(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		set  map[string]string
 		want string
@@ -266,6 +275,7 @@ func TestCommentNeedsItsInputs(t *testing.T) {
 		"another command":       {map[string]string{"INPUT_ABOUT": "status"}, "about must be plan, apply, or land"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newComment(t, planReport(approvedCommit), planComment)
 			for k, v := range c.set {
 				a.env[k] = v
@@ -304,6 +314,7 @@ func TestCommentNeedsItsInputs(t *testing.T) {
 // the workflow would stand where its author can change it afterwards, and
 // the comment of the workflow itself would go stale.
 func TestCommentReplacesOnlyACommentOfItsOwn(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		comments [][3]string
 		author   string
@@ -343,6 +354,7 @@ func TestCommentReplacesOnlyACommentOfItsOwn(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newComment(t, planReport(approvedCommit), planComment)
 			a.comments(c.comments...)
 			a.env["INPUT_COMMENT_AUTHOR"] = c.author
@@ -364,6 +376,7 @@ func TestCommentReplacesOnlyACommentOfItsOwn(t *testing.T) {
 // its environment, under any name, and gh has it under the one name that it
 // reads.
 func TestCommentGivesTheTokenToGhAlone(t *testing.T) {
+	t.Parallel()
 	a := newComment(t, planReport(approvedCommit), planComment)
 	a.wrapTools("jq", "awk", "head", "tail", "sha256sum", "cut", "rm")
 	a.comments([3]string{"111", bot, markerOfPlan + "x"})
@@ -380,9 +393,11 @@ func TestCommentGivesTheTokenToGhAlone(t *testing.T) {
 // have the job post a file of the runner: neither is followed. A path that
 // climbs with ".." is not taken either.
 func TestCommentFollowsNoLink(t *testing.T) {
+	t.Parallel()
 	for _, input := range []string{"INPUT_REPORT_FILE", "INPUT_COMMENT_FILE"} {
 		for _, how := range []string{"the file is a link", "a directory on the way is a link", "the path climbs"} {
 			t.Run(input+", "+how, func(t *testing.T) {
+				t.Parallel()
 				a := newComment(t, planReport(approvedCommit), planComment)
 				// What the runner holds, outside of the download.
 				outside := filepath.Join(a.fake, "outside")
@@ -436,6 +451,7 @@ func TestCommentFollowsNoLink(t *testing.T) {
 // report of tfbraid is none, and of a comment that is one endless line only
 // the bound is read, and nothing of it fits.
 func TestCommentReadsNoMoreThanItsBounds(t *testing.T) {
+	t.Parallel()
 	large := strings.Replace(planReport(approvedCommit), `"result"`, `"padding": "`+strings.Repeat("x", 5<<20)+`", "result"`, 1)
 	a := newComment(t, large, planComment)
 	out, code := a.run()
@@ -471,6 +487,7 @@ func TestCommentReadsNoMoreThanItsBounds(t *testing.T) {
 // the same: the report that the command gives on is what it read itself,
 // written out again, where every key is there once.
 func TestCommentGivesOnTheReportThatItChecked(t *testing.T) {
+	t.Parallel()
 	other := strings.Repeat("e", 40)
 	twice := `{"schema_version": "1", "command": "plan", "result": "ok", "head_sha": "%s", "head_sha": "%s", ` +
 		`"transaction": {"id": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "plan_digest": "` + approvedDigest + `"}}`
@@ -516,6 +533,7 @@ func TestCommentGivesOnTheReportThatItChecked(t *testing.T) {
 // After an apply or a landing there is nothing left to approve, so the first
 // paragraph does not ask for it. Whom the text below comes from it still says.
 func TestCommentAsksToReadBeforeAnApprovalOnly(t *testing.T) {
+	t.Parallel()
 	from, before, found := strings.Cut(ownWords, " Before you approve, ")
 	if !found || before == "" {
 		t.Fatalf("the first paragraph of a plan: %q", ownWords)

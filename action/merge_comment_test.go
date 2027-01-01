@@ -221,6 +221,7 @@ func (c *commentMerge) refused(out string, code int, word, check string) {
 // their own change, whether or not a review of an environment is on record,
 // and whatever the job is told that an earlier job found.
 func TestACommentThatApprovesTheApplyAloneNeverMerges(t *testing.T) {
+	t.Parallel()
 	for _, body := range []string{approvalLine, approvalLine + "\r\n \t\n"} {
 		for _, method := range mergeMethods {
 			for _, self := range []string{"false", "true"} {
@@ -256,6 +257,7 @@ func TestACommentThatApprovesTheApplyAloneNeverMerges(t *testing.T) {
 		"a pull request that could be merged at once": func(c *commentMerge) { c.m.answers("put", result("merged")) },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCommentMerge(t, approvalLine, "squash")
 			change(c)
 			c.mustRefuse("apply-only", "approved")
@@ -283,6 +285,7 @@ func TestACommentThatApprovesTheApplyAloneNeverMerges(t *testing.T) {
 // own method and with no other. A review of an environment that is on record
 // is not asked for, and changes nothing.
 func TestMergeAfterACommentThatApprovesIt(t *testing.T) {
+	t.Parallel()
 	for _, said := range mergeMethods {
 		for _, set := range mergeMethods {
 			for _, review := range []bool{false, true} {
@@ -291,6 +294,7 @@ func TestMergeAfterACommentThatApprovesIt(t *testing.T) {
 					name += ", a review on record"
 				}
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
 					c := newCommentMerge(t, mergeLine(said), set)
 					if review {
 						c.reviewOnRecord()
@@ -310,6 +314,7 @@ func TestMergeAfterACommentThatApprovesIt(t *testing.T) {
 // approval asks, in its order and with the token, and only then for the files
 // and the rules, and to merge.
 func TestMergeAsksAboutTheCommentItself(t *testing.T) {
+	t.Parallel()
 	c := newCommentMerge(t, mergeLine("squash"), "squash")
 	c.mustMerge("squash")
 	var asked []string
@@ -335,6 +340,7 @@ func TestMergeAsksAboutTheCommentItself(t *testing.T) {
 // refuses where command approval would refuse now, with the word approval and
 // the word of that command, and asks GitHub for no merge.
 func TestMergeAfterACommentRefusesWhatTheApprovalRefuses(t *testing.T) {
+	t.Parallel()
 	other := strings.Repeat("e", 40)
 	moved := openPull(func(p object) { pullOfBoth(p); at(p, "head")["sha"] = other })
 	withReport := func(report string) func(*commentMerge) {
@@ -405,6 +411,7 @@ func TestMergeAfterACommentRefusesWhatTheApprovalRefuses(t *testing.T) {
 		"GitHub does not answer it": {func(c *commentMerge) { c.write("runs-fail", "") }, "unavailable"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
 			tc.change(c)
 			c.mustRefuse("approval", tc.check)
@@ -421,6 +428,7 @@ func TestMergeAfterACommentRefusesWhatTheApprovalRefuses(t *testing.T) {
 		"in a quote":               "> " + mergeLine("squash"),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCommentMerge(t, body, "squash")
 			c.mustRefuse("approval", "form")
 		})
@@ -429,6 +437,7 @@ func TestMergeAfterACommentRefusesWhatTheApprovalRefuses(t *testing.T) {
 	// Who approves their own change does so only where the workflow says that
 	// one person works alone, as for the apply.
 	t.Run("the author pushed, and may approve alone", func(t *testing.T) {
+		t.Parallel()
 		c := newCommentMerge(t, mergeLine("squash"), "squash")
 		pushedBy(person(reviewer, "reviewer"))(c)
 		c.env["INPUT_SELF_APPROVAL"] = "true"
@@ -442,6 +451,7 @@ func TestMergeAfterACommentRefusesWhatTheApprovalRefuses(t *testing.T) {
 // approval of a comment is asked about resources as well, and its plan shows
 // no file that decides about later runs.
 func TestMergeAfterACommentKeepsEveryCheckOfAMerge(t *testing.T) {
+	t.Parallel()
 	other := strings.Repeat("e", 40)
 	pull := func(change func(object)) object {
 		return openPull(func(p object) {
@@ -551,6 +561,7 @@ func TestMergeAfterACommentKeepsEveryCheckOfAMerge(t *testing.T) {
 		}, "unreadable", "approved", "which rules `main` has"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
 			tc.change(c)
 			c.mustRefuse(tc.word, tc.check)
@@ -578,13 +589,16 @@ func TestMergeAfterACommentKeepsEveryCheckOfAMerge(t *testing.T) {
 // What is merged is what the comment names and what was applied: the commit,
 // the plan digest, and the pull request of the job are those of the comment.
 func TestMergeAfterACommentIsOfWhatWasApproved(t *testing.T) {
+	t.Parallel()
 	other := strings.Repeat("e", 40)
 	t.Run("a push before the job, which is after the comment", func(t *testing.T) {
+		t.Parallel()
 		c := newCommentMerge(t, mergeLine("squash"), "squash")
 		c.pulls(openPull(func(p object) { pullOfBoth(p); at(p, "head")["sha"] = other }))
 		c.mustRefuse("moved", "not asked")
 	})
 	t.Run("another digest was applied", func(t *testing.T) {
+		t.Parallel()
 		c := newCommentMerge(t, mergeLine("squash"), "squash")
 		c.env["INPUT_DIGEST"] = "sha256:" + strings.Repeat("0", 64)
 		c.mustRefuse("approval", "approved")
@@ -595,6 +609,7 @@ func TestMergeAfterACommentIsOfWhatWasApproved(t *testing.T) {
 	// The job is told of another commit, and the pull request has that commit
 	// when the job looks, and the commit of the comment when the check looks.
 	t.Run("another commit was applied", func(t *testing.T) {
+		t.Parallel()
 		c := newCommentMerge(t, mergeLine("squash"), "squash")
 		c.env["INPUT_HEAD"] = other
 		c.pulls(openPull(func(p object) { pullOfBoth(p); at(p, "head")["sha"] = other }), openPull(pullOfBoth))
@@ -604,12 +619,14 @@ func TestMergeAfterACommentIsOfWhatWasApproved(t *testing.T) {
 		}
 	})
 	t.Run("the job names another pull request", func(t *testing.T) {
+		t.Parallel()
 		c := newCommentMerge(t, mergeLine("squash"), "squash")
 		at(c.event, "issue")["number"] = 8
 		c.mustRefuse("approval", "not asked")
 	})
 	for name, digest := range map[string]string{"no digest": "", "a digest without its kind": approvedDigest[7:], "a short digest": approvedDigest[:40]} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
 			c.env["INPUT_DIGEST"] = digest
 			if out, code := c.ask(); code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::set digest to the plan digest that was applied") || c.read("gh") != "" || c.read("output") != "" {
@@ -625,6 +642,7 @@ func TestMergeAfterACommentIsOfWhatWasApproved(t *testing.T) {
 // merges, and the run of the other does not, in either order. What takes an
 // approval back is an edit or the deletion of its comment.
 func TestMergeIsOfTheCommentOfItsRun(t *testing.T) {
+	t.Parallel()
 	for _, order := range [][]string{{mergeLine("squash"), approvalLine}, {approvalLine, mergeLine("squash")}} {
 		for i, body := range order {
 			c := newCommentMerge(t, body, "squash")
@@ -648,9 +666,11 @@ func TestMergeIsOfTheCommentOfItsRun(t *testing.T) {
 // Whatever keeps the check of the approval from an answer is a refusal, and
 // an answer in another form than the check gives is none.
 func TestMergeAfterACommentFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"unzip", "wc", "mktemp"} {
 		for how, script := range map[string]string{"succeeds with nothing": "exit 0", "cannot run": "exit 127"} {
 			t.Run(tool+" "+how, func(t *testing.T) {
+				t.Parallel()
 				c := newCommentMerge(t, mergeLine("squash"), "squash")
 				if err := os.WriteFile(filepath.Join(c.fake, "bin", tool), []byte("#!/bin/bash\n"+script+"\n"), 0o700); err != nil {
 					t.Fatal(err)
@@ -680,6 +700,7 @@ func TestMergeAfterACommentFailsClosed(t *testing.T) {
 		"the method under a prefix":    "approver=reviewer\ncommit=" + approvedCommit + "\ndigest=" + approvedDigest + "\nx-merge-method=squash\n",
 	} {
 		t.Run("a check that leaves "+name, func(t *testing.T) {
+			t.Parallel()
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
 			// The scripts as they are, but for the one that checks.
 			dir := filepath.Join(c.fake, "action")
@@ -714,6 +735,7 @@ func TestMergeAfterACommentFailsClosed(t *testing.T) {
 // of its own in the log, and nothing that a shell or a program says; and it
 // asks for no merge.
 func TestMergeAfterACommentNeedsThePlaceOfTheAnswer(t *testing.T) {
+	t.Parallel()
 	mustRefuseCleanly := func(t *testing.T, c *commentMerge, check string) {
 		t.Helper()
 		out, code := c.ask()
@@ -746,6 +768,7 @@ func TestMergeAfterACommentNeedsThePlaceOfTheAnswer(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
 			c.write("summary", "")
 			change(c)
@@ -775,6 +798,7 @@ func TestMergeAfterACommentNeedsThePlaceOfTheAnswer(t *testing.T) {
 	} {
 		for _, event := range []string{"workflow_run", "workflow_dispatch"} {
 			t.Run(name+", after a review, on "+event, func(t *testing.T) {
+				t.Parallel()
 				m := newMerge(t)
 				m.env["GITHUB_EVENT_NAME"] = event
 				temp(m)
@@ -805,6 +829,7 @@ func TestMergeAfterACommentNeedsThePlaceOfTheAnswer(t *testing.T) {
 		"leaves a file that cannot be removed": {yes + `echo "$GITHUB_OUTPUT" >"$FAKE/stays"` + "\n", true},
 	} {
 		t.Run("a check that "+name, func(t *testing.T) {
+			t.Parallel()
 			c := newCommentMerge(t, mergeLine("squash"), "squash")
 			dir := filepath.Join(c.fake, "action")
 			if err := os.Mkdir(dir, 0o700); err != nil {
@@ -845,6 +870,7 @@ func TestMergeAfterACommentNeedsThePlaceOfTheAnswer(t *testing.T) {
 
 // The check gets the token as a step does, and gives it to gh alone.
 func TestMergeAfterACommentGivesTheTokenToGhAlone(t *testing.T) {
+	t.Parallel()
 	c := newCommentMerge(t, mergeLine("squash"), "squash")
 	c.wrapTools("jq", "unzip", "head", "wc", "tail", "cut", "mktemp", "rm")
 	c.mustMerge("squash")
@@ -858,6 +884,7 @@ func TestMergeAfterACommentGivesTheTokenToGhAlone(t *testing.T) {
 // were compared. A merge there is as it was. On an event that the command does
 // not take, these inputs change nothing: it refuses with the word event.
 func TestMergeAfterAReviewTakesNothingOfAComment(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string][2]string{
 		"a digest":               {"INPUT_DIGEST", approvedDigest},
 		"the workflow of a plan": {"INPUT_PLAN_WORKFLOW", "tfbraid-plan.yml"},
@@ -865,6 +892,7 @@ func TestMergeAfterAReviewTakesNothingOfAComment(t *testing.T) {
 	} {
 		for _, event := range []string{"workflow_run", "workflow_dispatch"} {
 			t.Run(name+" on "+event, func(t *testing.T) {
+				t.Parallel()
 				m := newMerge(t)
 				m.env[set[0]], m.env["GITHUB_EVENT_NAME"] = set[1], event
 				out, code := m.run()
@@ -875,6 +903,7 @@ func TestMergeAfterAReviewTakesNothingOfAComment(t *testing.T) {
 		}
 		for _, event := range []string{"", "pull_request_review", "issue_comment "} {
 			t.Run(name+" on "+event, func(t *testing.T) {
+				t.Parallel()
 				m := newMerge(t)
 				m.env[set[0]], m.env["GITHUB_EVENT_NAME"] = set[1], event
 				out, code := m.run()
@@ -1023,6 +1052,7 @@ func TestMergeThatIsStoppedWithoutALogHasTheOutputs(t *testing.T) {
 // The check runs beside the job, and what it says is in the log of the step
 // all the same: its lines, and what a shell or a program says on its errors.
 func TestMergeShowsWhatTheCheckSays(t *testing.T) {
+	t.Parallel()
 	c := newCommentMerge(t, mergeLine("squash"), "squash")
 	dir := filepath.Join(c.fake, "action")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -1147,6 +1177,7 @@ func TestMergeThatIsStoppedAfterTheCheckSaysNothingOfTheCheck(t *testing.T) {
 // and where sh does not say it either. The copy is made here: it does what a
 // signal has the job do, while the check runs.
 func TestCopyOfAMergeThatIsStoppedWritesNothing(t *testing.T) {
+	t.Parallel()
 	const copy = `( stopped 143 ) || true; echo "$?" >"$FAKE/copy-code"`
 	real := "exec " + realSh(t) + ` "$@"`
 	for name, tc := range map[string]struct {

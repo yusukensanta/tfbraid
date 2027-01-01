@@ -61,6 +61,7 @@ func inputsTable(t *testing.T) []inputRow {
 // The table has every input of action.yml, with its default, and nothing
 // else; its commands are those of the action, each once.
 func TestInputsTableIsThatOfTheAction(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -136,40 +137,47 @@ const given = "sEcReT-of-a-pull-request"
 // and as a line of the log, with the input and the command and without what
 // was given; one that it uses gives none. The run goes on.
 func TestInputsWarnAboutWhatACommandDoesNotUse(t *testing.T) {
+	t.Parallel()
 	rows := inputsTable(t)
+	// One subtest for each command, at once: each row starts the script on its
+	// own, so that each warning is seen alone.
 	for _, command := range rows[0].commands {
-		for _, row := range rows {
-			if row.forAll || notForAll[row.variable] != "" {
-				continue // refused, or used: TestInputsAreRefusedWithAnotherCommand
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			for _, row := range rows {
+				if row.forAll || notForAll[row.variable] != "" {
+					continue // refused, or used: TestInputsAreRefusedWithAnotherCommand
+				}
+				for _, value := range []string{given, " \n" + given + "\n"} {
+					a := newInputs(t, command)
+					a.env[row.variable] = value
+					out, code := a.run()
+					want := ""
+					if command == "reconcile" && row.name == "actor" {
+						// Used with apply-base only, which this step does not set:
+						// TestInputsWarnAboutAnActorThatReconcileDoesNotRecord.
+						want = "::warning title=tfbraid::the command reconcile does not use the input actor without apply-base, and nothing was done with it: " +
+							"take it out of the step, or set apply-base to \"true\"\n" +
+							"tfbraid: warning: the command reconcile does not use the input actor without apply-base\n"
+					}
+					if !slices.Contains(row.commands, command) {
+						want = "::warning title=tfbraid::the command " + command + " does not use the input " + row.name +
+							", and nothing was done with it: take it out of the step. A later version of tfbraid refuses it\n" +
+							"tfbraid: warning: the command " + command + " does not use the input " + row.name + "\n"
+					}
+					if code != 0 || out != want {
+						t.Errorf("%s with %s: exit %d\n%s\nwant\n%s", command, row.name, code, out, want)
+					}
+				}
 			}
-			for _, value := range []string{given, " \n" + given + "\n"} {
-				a := newInputs(t, command)
-				a.env[row.variable] = value
-				out, code := a.run()
-				want := ""
-				if command == "reconcile" && row.name == "actor" {
-					// Used with apply-base only, which this step does not set:
-					// TestInputsWarnAboutAnActorThatReconcileDoesNotRecord.
-					want = "::warning title=tfbraid::the command reconcile does not use the input actor without apply-base, and nothing was done with it: " +
-						"take it out of the step, or set apply-base to \"true\"\n" +
-						"tfbraid: warning: the command reconcile does not use the input actor without apply-base\n"
-				}
-				if !slices.Contains(row.commands, command) {
-					want = "::warning title=tfbraid::the command " + command + " does not use the input " + row.name +
-						", and nothing was done with it: take it out of the step. A later version of tfbraid refuses it\n" +
-						"tfbraid: warning: the command " + command + " does not use the input " + row.name + "\n"
-				}
-				if code != 0 || out != want {
-					t.Errorf("%s with %s: exit %d\n%s\nwant\n%s", command, row.name, code, out, want)
-				}
-			}
-		}
+		})
 	}
 }
 
 // Each input has a warning of its own, in the order of the table, and none of
 // them has a value.
 func TestInputsWarnAboutEachInput(t *testing.T) {
+	t.Parallel()
 	a := newInputs(t, "status")
 	for _, row := range inputsTable(t) {
 		if !row.forAll && notForAll[row.variable] == "" {
@@ -196,6 +204,7 @@ func TestInputsWarnAboutEachInput(t *testing.T) {
 // also where the default is not empty. Another value than the default does,
 // also one that turns the input off.
 func TestInputsWarnAboutWhatDiffersFromTheDefault(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		command, variable, value string
 		warns                    bool
@@ -232,6 +241,7 @@ func TestInputsWarnAboutWhatDiffersFromTheDefault(t *testing.T) {
 // run it, and nothing is said about its inputs here: its name would be text
 // of the workflow in an annotation.
 func TestInputsWarnAboutNoUnknownCommand(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"", "Plan", "plan ", "plan apply", "*", "show", "Rollback", "Recover", "plan\n::error::x", "command"} {
 		a := newInputs(t, command)
 		a.env["INPUT_DIGEST"], a.env["INPUT_WAIT"] = approvedDigest, "15m"
@@ -244,6 +254,7 @@ func TestInputsWarnAboutNoUnknownCommand(t *testing.T) {
 // Without its table the step does not go on as if nothing were unused, and
 // without what the scripts share it does not begin.
 func TestInputsNeedTheTable(t *testing.T) {
+	t.Parallel()
 	for missing, others := range map[string][]string{"inputs.txt": {"inputs.sh", "shared.sh"}, "shared.sh": {"inputs.sh", "inputs.txt"}} {
 		a := newInputs(t, "plan")
 		dir := t.TempDir()
@@ -292,6 +303,7 @@ func usesOfTheAction(node *yaml.Node, found *[]map[string]string) {
 // The workflows of this repository and the examples of docs/usage.md and its pages give a
 // command only inputs that it uses: none of them would get the warning.
 func TestExamplesGiveNoInputThatIsNotUsed(t *testing.T) {
+	t.Parallel()
 	rows := inputsTable(t)
 	texts := map[string]string{}
 	files, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.yml"))
@@ -366,6 +378,7 @@ func TestExamplesGiveNoInputThatIsNotUsed(t *testing.T) {
 // or is "all"; what follows the command, such as "with `digest`", narrows it
 // and is not compared.
 func TestInputsOfTheGuideAreThoseOfTheTable(t *testing.T) {
+	t.Parallel()
 	rows := inputsTable(t)
 	all := rows[0].commands
 	data, err := os.ReadFile(filepath.Join("..", "docs", "usage", "github-actions.md"))
@@ -438,6 +451,7 @@ func TestInputsOfTheGuideAreThoseOfTheTable(t *testing.T) {
 // With apply-base, and for every other command that records who ran it,
 // nothing is said.
 func TestInputsWarnAboutAnActorThatReconcileDoesNotRecord(t *testing.T) {
+	t.Parallel()
 	const warning = "::warning title=tfbraid::the command reconcile does not use the input actor without apply-base, and nothing was done with it: " +
 		"take it out of the step, or set apply-base to \"true\"\n" +
 		"tfbraid: warning: the command reconcile does not use the input actor without apply-base\n"
