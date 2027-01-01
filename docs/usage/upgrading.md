@@ -26,6 +26,23 @@ request, that refusal now also replaces the comment of the apply on the pull
 request with its own text, where the step wrote nothing there before. See
 [the GitHub Action](github-actions.md).
 
+Upgrading from v0.7.0 or older, if a job lands a rollback with `land -checked`, as the
+action does for a landing by `tx`: for a rollback of a change that was not merged,
+tfbraid now fetches the commits of that change from origin by their ID where the clone
+lacks them, as after the branch of its pull request was deleted. The fetch adds the
+commits and changes no branch and no tag. It uses the credentials of the clone, asks
+nothing at a terminal, and ends after two minutes, with the programs that git started
+for it. On Windows git alone is ended: such a program, as `git-remote-https` or `ssh`, can
+live on, and `ssh` can still ask at the console. Such a landing went through before,
+with `NOT_MERGED` as a note that said "this clone does not have the commits of that
+change". Now it is refused, `blocked` with exit code 3 and `NOT_MERGED`, where the
+pull request was merged after the rollback and the base branch has the whole change:
+take the change out of the base branch with a pull request that reverts it, and land
+then. Where the pull request was closed and not merged, the landing goes through as
+before, and without the note. Where origin does not give the commits, the note is still
+there, and names the commit. A landing without `-checked` fetches nothing, as before.
+See [Land a rollback by hand](github-actions.md#land-a-rollback-by-hand).
+
 Upgrading from v0.6.0 or older, if a file with settings of AWS that a job uses has a
 `credential_process`, wherever that file is: while another commit than the base is
 checked out, as in a job for a pull request, the command is no longer compared with the
@@ -55,23 +72,6 @@ base whose tracked files are as the base has them, nothing changes. tfbraid also
 a path between quotes, a comment behind ` #` or ` ;`, and a value that goes on in
 indented lines count as the SDK takes them. See
 [Settings in the repository](settings.md#settings-in-the-repository).
-
-Upgrading from v0.7.0 or older, if a job lands a rollback with `land -checked`, as the
-action does for a landing by `tx`: for a rollback of a change that was not merged,
-tfbraid now fetches the commits of that change from origin by their ID where the clone
-lacks them, as after the branch of its pull request was deleted. The fetch adds the
-commits and changes no branch and no tag. It uses the credentials of the clone, asks
-nothing at a terminal, and ends after two minutes, with the programs that git started
-for it. On Windows git alone is ended: such a program, as `git-remote-https` or `ssh`, can
-live on, and `ssh` can still ask at the console. Such a landing went through before,
-with `NOT_MERGED` as a note that said "this clone does not have the commits of that
-change". Now it is refused, `blocked` with exit code 3 and `NOT_MERGED`, where the
-pull request was merged after the rollback and the base branch has the whole change:
-take the change out of the base branch with a pull request that reverts it, and land
-then. Where the pull request was closed and not merged, the landing goes through as
-before, and without the note. Where origin does not give the commits, the note is still
-there, and names the commit. A landing without `-checked` fetches nothing, as before.
-See [Land a rollback by hand](github-actions.md#land-a-rollback-by-hand).
 
 Upgrading from v0.6.0 or older, if the settings of AWS of a job name a file of the
 repository: the token of `AWS_WEB_IDENTITY_TOKEN_FILE`,
