@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +59,17 @@ func toEmulator(emulator string) http.RoundTripper {
 }
 
 func TestTheGuardsOfTheEmulator(t *testing.T) {
+	// The check of the interfaces is part of what lets the test run.
+	old := interfacesOf
+	defer func() { interfacesOf = old }()
+	interfacesOf = func() ([]net.Interface, error) { return []net.Interface{{Name: "eth0", Flags: net.FlagUp}}, nil }
+	if _, err := emulatorAddress("http://127.0.0.1:5000"); err == nil || !strings.Contains(err.Error(), "eth0") {
+		t.Errorf("a machine with a way out was let in: %v", err)
+	}
+	interfacesOf = func() ([]net.Interface, error) { return nil, nil }
+	if _, err := emulatorAddress("http://192.0.2.1:5000"); err == nil {
+		t.Error("an emulator on another machine was taken")
+	}
 	up, loopback := net.FlagUp, net.FlagUp|net.FlagLoopback
 	if err := routeOut([]net.Interface{{Name: "lo", Flags: loopback}, {Name: "eth0"}}); err != nil {
 		t.Error(err)
@@ -78,29 +91,63 @@ func TestTheGuardsOfTheEmulator(t *testing.T) {
 	}
 }
 
+// interfacesOf lists the interfaces of the machine. A test of the guard puts
+// its own here.
+var interfacesOf = net.Interfaces
+
+// emulatorAddress is the address of the emulator that a value of
+// TFBRAID_TEST_MOTO names, or why the test must not run: the address is not of
+// loopback, or this machine has a way out.
+func emulatorAddress(value string) (string, error) {
+	moto := strings.TrimPrefix(value, "http://")
+	if host, _, err := net.SplitHostPort(moto); err != nil || !net.ParseIP(host).IsLoopback() {
+		return "", fmt.Errorf("TFBRAID_TEST_MOTO must be an address of loopback, not %q", moto)
+	}
+	interfaces, err := interfacesOf()
+	if err != nil {
+		return "", err
+	}
+	return moto, routeOut(interfaces)
+}
+
+// noDNS fails the test if the resolver of the system is asked.
+func noDNS(t *testing.T) {
+	t.Helper()
+	old := net.DefaultResolver
+	var asked atomic.Int32
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		asked.Add(1)
+		return nil, errors.New("a test asks the resolver of the system")
+	}}
+	t.Cleanup(func() {
+		net.DefaultResolver = old
+		if n := asked.Load(); n > 0 {
+			t.Errorf("the test asked the resolver of the system %d times", n)
+		}
+	})
+}
+
+// outside is a Resolve for the tests: every name is somewhere else.
+func outside(context.Context, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
+}
+
 // emulatedAWS makes moto, which TFBRAID_TEST_MOTO names, the whole of AWS for
 // this test: for the engines that are not observed, through a proxy of the
 // job that stands for the internet, and for the proxy of tfbraid. It refuses
 // to run where anything else could be reached.
 func emulatedAWS(t *testing.T) {
 	t.Helper()
-	moto := os.Getenv("TFBRAID_TEST_MOTO")
-	if moto == "" {
+	if os.Getenv("TFBRAID_TEST_MOTO") == "" {
 		t.Skip("TFBRAID_TEST_MOTO is not set")
 	}
-	moto = strings.TrimPrefix(moto, "http://")
-	if host, _, err := net.SplitHostPort(moto); err != nil || !net.ParseIP(host).IsLoopback() {
-		t.Fatalf("TFBRAID_TEST_MOTO must be an address of loopback, not %q", moto)
-	}
-	interfaces, err := net.Interfaces()
-	if err == nil {
-		err = routeOut(interfaces)
-	}
+	moto, err := emulatorAddress(os.Getenv("TFBRAID_TEST_MOTO"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	noDNS(t)
 	nowhere := func(context.Context, string) (net.Conn, error) { return nil, errors.New("not part of the test") }
-	stands := proxy.Options{Transport: toEmulator(moto), Dial: nowhere}
+	stands := proxy.Options{Transport: toEmulator(moto), Dial: nowhere, Resolve: outside}
 	internet, err := proxy.Start(stands)
 	if err != nil {
 		t.Fatal(err)

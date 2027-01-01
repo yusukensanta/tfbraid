@@ -106,7 +106,9 @@ func serviceOf(host string) service {
 	}
 	labels := strings.Split(rest, ".")
 	n := len(labels)
-	if n > 1 && region.MatchString(labels[n-1]) {
+	// Where IAM and STS have no region, a word can stand in its place.
+	if n > 1 && (region.MatchString(labels[n-1]) ||
+		(labels[n-1] == "global" || labels[n-1] == "us-gov") && slices.Contains([]string{"iam", "iam-fips", "sts", "sts-fips"}, labels[n-2])) {
 		n--
 	}
 	if n > 1 && labels[n-1] == "dualstack" {
@@ -139,9 +141,11 @@ func serviceOf(host string) service {
 	return service{}
 }
 
-// region is the form of the name of a region, and the two words that stand
-// where one would.
-var region = regexp.MustCompile(`^([a-z]{2}(-[a-z]+)+-\d+|global|us-gov)$`)
+// region is the form of the name of a region.
+var region = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d+$`)
+
+// Decoded reports whether the calls to a host are intercepted and decoded.
+func Decoded(host string) bool { return serviceOf(normalHost(host)).name != "" }
 
 // maxForm is how much of a body with parameters is looked at. A longer one is
 // sent on all the same, and the call is unknown.
@@ -259,6 +263,11 @@ func parameters(r *http.Request) (url.Values, bool) {
 	}
 	form, err := url.ParseQuery(string(body))
 	if err != nil {
+		return nil, false
+	}
+	// A call that names two actions is none that can be told.
+	if actions := slices.Concat(out["Action"], form["Action"]); len(out["Action"]) > 0 && len(form["Action"]) > 0 &&
+		slices.ContainsFunc(actions, func(a string) bool { return a != actions[0] }) {
 		return nil, false
 	}
 	for k, v := range form {

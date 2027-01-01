@@ -98,7 +98,7 @@ func TestOtherHostsAreNotIntercepted(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "own") }))
 	defer server.Close()
 	var asked []string
-	p := start(t, Options{Dial: func(_ context.Context, address string) (net.Conn, error) {
+	p := start(t, Options{Resolve: outside, Dial: func(_ context.Context, address string) (net.Conn, error) {
 		asked = append(asked, address)
 		return net.Dial("tcp", server.Listener.Addr().String())
 	}})

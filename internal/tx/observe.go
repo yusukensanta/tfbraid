@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -44,6 +45,8 @@ type observation struct {
 	proxy *proxy.Proxy
 	// bundle is the file that the engine gets as AWS_CA_BUNDLE.
 	bundle string
+	// hidden says that the job's NO_PROXY keeps calls to AWS from the proxy.
+	hidden bool
 }
 
 // observe starts the proxy and writes the certificates for the engine into the
@@ -86,7 +89,9 @@ func (opt PlanOptions) observe(tmp string) (*observation, error) {
 	if err != nil {
 		return nil, errtext.Errorf("proxy: observe: the proxy could not be started: %w", err)
 	}
-	o := &observation{proxy: started, bundle: filepath.Join(tmp, caFile)}
+	// As Go takes them: the first that is not empty.
+	noProxy := cmp.Or(os.Getenv("NO_PROXY"), os.Getenv("no_proxy"))
+	o := &observation{proxy: started, bundle: filepath.Join(tmp, caFile), hidden: noProxyHides(noProxy, proxy.Decoded)}
 	dir, err := os.OpenRoot(tmp)
 	if err == nil {
 		err = errors.Join(writeNew(dir, caFile, slices.Concat(started.Certificate(), trusted)), dir.Close())
@@ -98,12 +103,12 @@ func (opt PlanOptions) observe(tmp string) (*observation, error) {
 	return o, nil
 }
 
-// engine returns dir with its calls sent through the proxy.
+// engine returns dir with its calls sent through the proxy. Nothing else of the
+// job's environment is changed: what it reaches directly, or through a proxy of
+// its own over plain HTTP, stays so.
 func (o *observation) engine(dir *engine.Dir) *engine.Dir {
 	url := o.proxy.URL()
-	// A NO_PROXY of the job would lead the engine around the proxy, and the plan
-	// would go on unobserved. The proxy itself keeps to it on the way out.
-	return dir.Seeing(o.bundle, "HTTPS_PROXY="+url, "https_proxy="+url, "NO_PROXY=", "no_proxy=", "AWS_CA_BUNDLE="+o.bundle)
+	return dir.Seeing(o.bundle, "HTTPS_PROXY="+url, "https_proxy="+url, "AWS_CA_BUNDLE="+o.bundle)
 }
 
 // add puts what was read into the footprint, as claims in mode r. A key that
@@ -111,9 +116,10 @@ func (o *observation) engine(dir *engine.Dir) *engine.Dir {
 // writes the object, which is all that a read asks for. So the read set only
 // grows. A change that holds the whole state, or claims nothing, needs none.
 //
-// Two things take the whole state instead of a key: more reads than are kept
-// (proxy.MaxReads), and an object that is named by a value which a plan marks
-// as sensitive, since a key would store it.
+// Three things take the whole state instead of a key: a NO_PROXY of the job that
+// keeps calls to AWS from the proxy, so that the reads are not known; more reads
+// than are kept (proxy.MaxReads); and an object that is named by a value which a
+// plan marks as sensitive, since a key would store it.
 func (o *observation) add(found *discover.Result, in discover.Input, policy *verify.Policy, logf func(string, ...any)) {
 	seen := o.proxy.Seen()
 	claimed := map[footprint.Key]bool{}
@@ -124,7 +130,11 @@ func (o *observation) add(found *discover.Result, in discover.Input, policy *ver
 	if len(found.Claims) > 0 && !claimed[footprint.All] {
 		sensitive := sensitiveIn(in.Base, in.Head, in.Final)
 		var claims []footprint.Claim
-		if seen.Over {
+		switch {
+		case o.hidden:
+			whole = verify.ObservedRead + ": NO_PROXY of the job keeps calls to AWS from the proxy, so what the plan reads is not known, " +
+				"and the whole state is held"
+		case seen.Over:
 			whole = fmt.Sprintf("%s: more than %d objects were read, of %d that its calls named, so the whole state is held",
 				verify.ObservedRead, proxy.MaxReads, seen.Named)
 		}
@@ -132,9 +142,13 @@ func (o *observation) add(found *discover.Result, in discover.Input, policy *ver
 			if whole != "" {
 				break
 			}
-			if slices.ContainsFunc([]string{r.ID, r.Bucket, r.Key}, sensitive.names) {
-				whole = verify.ObservedRead + ": " + r.Service + ": an object is named by a value that is marked sensitive, " +
-					"and keys are published, so the whole state is held"
+			for _, id := range []string{r.ID, r.Bucket, r.Key} {
+				if where, marked := sensitive.names(id); marked && whole == "" {
+					whole = verify.ObservedRead + ": " + r.Service + ": an object is named by a value that is marked sensitive in " + where +
+						", and keys are published, so the whole state is held"
+				}
+			}
+			if whole != "" {
 				break
 			}
 			// The proxy decodes the calls of AWS alone, whose provider is aws.
@@ -157,29 +171,76 @@ func (o *observation) add(found *discover.Result, in discover.Input, policy *ver
 	}
 	logf("proxy: observe: %d calls of the plan were seen, of which %d could not be decoded, and %d connections to other hosts were passed on unread. "+
 		"What was not decoded adds nothing to the read set; %d keys were added", seen.Calls, seen.Unknown, seen.Tunnels, added)
-	if seen.Calls == 0 && usesAWS(in.Final) {
-		logf("warning: proxy: observe: the plan has resources or data sources of the aws provider, and no call of it came through the proxy, " +
-			"so nothing that they read was added to the read set. Endpoints over plain HTTP, on this machine, or of another form than " +
-			"those of AWS, and https_proxy or no_proxy in a provider block all lead around it")
+	for _, service := range servicesOf(in.Final) {
+		if seen.Services[service] == 0 {
+			logf("warning: proxy: observe: the plan has resources or data sources of "+service+" of the aws provider, and no call to "+
+				"%s came through the proxy, so nothing that they read there was added to the read set. Endpoints over plain HTTP, "+
+				"on this machine, or of another form than those of AWS, and NO_PROXY, or https_proxy or no_proxy in a provider block, "+
+				"lead around it", service)
+		}
 	}
 }
 
-// usesAWS reports whether a plan has a resource or a data source of the aws
-// provider.
-func usesAWS(p *tfjson.Plan) bool {
+// ec2Types are the resource types that the provider manages through EC2, by
+// their whole name, and ec2Prefixes by how their names begin.
+var (
+	ec2Types = []string{
+		"aws_ami", "aws_eip", "aws_instance", "aws_instances", "aws_internet_gateway", "aws_nat_gateway", "aws_route",
+		"aws_route_table", "aws_route_table_association", "aws_security_group", "aws_security_groups", "aws_subnet",
+		"aws_subnets", "aws_vpc", "aws_vpcs",
+	}
+	ec2Prefixes = []string{"aws_ec2_", "aws_ebs_", "aws_network_acl", "aws_network_interface", "aws_vpc_security_group_", "aws_vpc_endpoint"}
+)
+
+// serviceOfType returns which of the decoded services the provider asks for
+// objects of a type, or "". It names those that it is sure of: it is for a
+// warning.
+func serviceOfType(typ string) string {
+	switch {
+	case typ == "aws_iam_policy_document": // it makes no call
+		return ""
+	case strings.HasPrefix(typ, "aws_iam_"):
+		return "IAM"
+	case strings.HasPrefix(typ, "aws_s3_") && !strings.HasPrefix(typ, "aws_s3_access") && !strings.HasPrefix(typ, "aws_s3_account"):
+		return "S3"
+	case slices.Contains(ec2Types, typ), slices.ContainsFunc(ec2Prefixes, func(p string) bool { return strings.HasPrefix(typ, p) }):
+		return "EC2"
+	}
+	return ""
+}
+
+// servicesOf returns the services of the resources and data sources of the aws
+// provider that a plan has, sorted.
+func servicesOf(p *tfjson.Plan) []string {
 	if p == nil {
-		return false
+		return nil
 	}
-	isAWS := func(provider string) bool { return verify.Scope(provider) == "aws" }
-	if slices.ContainsFunc(p.ResourceChanges, func(rc *tfjson.ResourceChange) bool { return isAWS(rc.ProviderName) }) {
-		return true
+	var out []string
+	add := func(provider, typ string) {
+		if service := serviceOfType(typ); service != "" && verify.Scope(provider) == "aws" {
+			out = append(out, service)
+		}
 	}
-	var has func(*tfjson.StateModule) bool
-	has = func(m *tfjson.StateModule) bool {
-		return m != nil && (slices.ContainsFunc(m.Resources, func(r *tfjson.StateResource) bool { return isAWS(r.ProviderName) }) ||
-			slices.ContainsFunc(m.ChildModules, has))
+	for _, rc := range p.ResourceChanges {
+		add(rc.ProviderName, rc.Type)
 	}
-	return p.PriorState != nil && p.PriorState.Values != nil && has(p.PriorState.Values.RootModule)
+	var walk func(*tfjson.StateModule)
+	walk = func(m *tfjson.StateModule) {
+		if m == nil {
+			return
+		}
+		for _, r := range m.Resources {
+			add(r.ProviderName, r.Type)
+		}
+		for _, child := range m.ChildModules {
+			walk(child)
+		}
+	}
+	if p.PriorState != nil && p.PriorState.Values != nil {
+		walk(p.PriorState.Values.RootModule)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // reached is how a command ends a plan that was observed: it says in the log

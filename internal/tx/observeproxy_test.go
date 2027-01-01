@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -27,6 +29,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/proxy"
+	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
@@ -64,6 +67,139 @@ func TestPlanWithAProxyThatFails(t *testing.T) {
 	}
 }
 
+// The engine of the observed plan has the environment of the job, with the
+// proxy for HTTPS and its bundle and nothing else changed: what the job reaches
+// directly, such as where its credentials come from, it still does.
+func TestEngineKeepsTheEnvironmentOfTheJob(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the engine is wrapped in a shell script")
+	}
+	f := newFixture(t, ".", "", data("a", `input = "1"`))
+	f.branch("change", data("a", `input = "2"`))
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "engine")
+	script := `#!/bin/sh
+case "$*" in
+"plan "*-refresh=true*) env > '` + dir + `/observed' ;;
+"plan "*) env > '` + dir + `/other' ;;
+esac
+exec '` + f.bin + `' "$@"
+`
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const exempt = "169.254.169.254,169.254.170.2,vault.internal"
+	for name, value := range map[string]string{
+		"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "", "ALL_PROXY": "http://127.0.0.1:2", "NO_PROXY": exempt, "no_proxy": "",
+		"HTTPS_PROXY": "http://127.0.0.1:3", "AWS_CA_BUNDLE": "",
+	} {
+		t.Setenv(name, value)
+	}
+	var log bytes.Buffer
+	rep, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: wrapper, Observe: true, Log: &log})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if slices.ContainsFunc(rep.Footprint, func(k report.Key) bool { return k.Key == "*" }) {
+		t.Errorf("addresses in NO_PROXY hold the whole state: %+v", rep.Footprint)
+	}
+	environment := func(file string) map[string]string {
+		raw, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for line := range strings.Lines(string(raw)) {
+			name, value, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "=")
+			switch name {
+			case "HTTPS_PROXY", "https_proxy", "AWS_CA_BUNDLE", "PWD", "OLDPWD", "SHLVL", "_":
+			default:
+				out[name] = value
+			}
+		}
+		return out
+	}
+	observed, other := environment("observed"), environment("other")
+	if !maps.Equal(observed, other) || observed["NO_PROXY"] != exempt || observed["HTTP_PROXY"] != "http://127.0.0.1:1" {
+		for name := range observed {
+			if observed[name] != other[name] {
+				t.Errorf("%s differs", name)
+			}
+		}
+		t.Errorf("NO_PROXY=%q HTTP_PROXY=%q", observed["NO_PROXY"], observed["HTTP_PROXY"])
+	}
+	// What the engine, a program of Go, makes of it for the places where a job
+	// gets its credentials: none of them goes through a proxy. Asked in a
+	// process of its own, which reads the environment anew.
+	child := exec.Command(os.Args[0], "-test.run=^TestDirectPlaces$")
+	child.Env = append(os.Environ(), "TFBRAID_TEST_DIRECT=1")
+	for name, value := range observed {
+		child.Env = append(child.Env, name+"="+value)
+	}
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+func TestDirectPlaces(t *testing.T) {
+	if os.Getenv("TFBRAID_TEST_DIRECT") == "" {
+		t.Skip("run by TestEngineKeepsTheEnvironmentOfTheJob")
+	}
+	for _, address := range []string{"http://169.254.169.254/latest/api/token", "http://169.254.170.2/v2/credentials", "http://vault.internal/v1/secret"} {
+		r, err := http.NewRequest("GET", address, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if via, err := http.ProxyFromEnvironment(r); err != nil || via != nil {
+			t.Errorf("%s goes through %v, %v", address, via, err)
+		}
+	}
+}
+
+func TestNoProxyThatHides(t *testing.T) {
+	for value, hides := range map[string]bool{
+		"": false, "169.254.169.254,.corp.internal": false, "localhost,127.0.0.1,::1,169.254.0.0/16": false,
+		"example.com": false, "compute.amazonaws.com,.elb.amazonaws.com": false, "notamazonaws.com": false, "amazonaws.com:80": false,
+		"*": true, "corp, *": true, ".amazonaws.com": true, "amazonaws.com": true, "*.amazonaws.com": true, ".AmazonAWS.com ": true,
+		"s3.us-east-1.amazonaws.com": true, "us-east-1.amazonaws.com": true, "logs.s3.amazonaws.com": true, "iam.amazonaws.com:443": true,
+		".amazonaws.com.cn": true, "ec2.cn-north-1.amazonaws.com.cn": true, ".api.aws": true, "com": true,
+	} {
+		if got := noProxyHides(value, proxy.Decoded); got != hides {
+			t.Errorf("%q: %t", value, got)
+		}
+	}
+}
+
+// Where NO_PROXY keeps calls to AWS from the proxy, what is read is not known.
+func TestNoProxyHoldsTheWholeState(t *testing.T) {
+	for _, c := range []struct {
+		upper, lower string
+		held         bool
+	}{
+		{".amazonaws.com", "", true}, {"amazonaws.com", "", true}, {"*", "", true}, {"s3.us-east-1.amazonaws.com", "", true},
+		{"", "amazonaws.com", true}, {"169.254.169.254,.corp.internal", "", false}, {".corp.internal", "*", false},
+	} {
+		o, _, _, logf := observing(t, fine)
+		t.Setenv("NO_PROXY", c.upper)
+		t.Setenv("no_proxy", c.lower)
+		again, err := (PlanOptions{Dir: t.TempDir()}).observe(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		again.proxy.Close()
+		o.hidden = again.hidden
+		found := someClaim()
+		o.add(&found, discover.Input{}, builtinPolicy(t), logf)
+		at := slices.IndexFunc(found.Claims, func(c footprint.Claim) bool { return c.Key == footprint.All })
+		if (at >= 0) != c.held {
+			t.Errorf("NO_PROXY=%q no_proxy=%q: %+v", c.upper, c.lower, found.Claims)
+		}
+		if at >= 0 && (!strings.Contains(found.Claims[at].Reason, "NO_PROXY") || strings.Contains(found.Claims[at].Reason, "amazonaws")) {
+			t.Errorf("the reason: %s", found.Claims[at].Reason)
+		}
+	}
+}
+
 // The password of the proxy is given to the engine of the plan with refresh and
 // to no other command, and neither it nor a key is written anywhere.
 func TestProxyPasswordStaysWithItsPlan(t *testing.T) {
@@ -77,7 +213,7 @@ func TestProxyPasswordStaysWithItsPlan(t *testing.T) {
 	// After the observed plan, the files of the private workspaces are
 	// searched, but for what init fetched.
 	script := `#!/bin/sh
-echo "$* | HTTPS_PROXY=$HTTPS_PROXY https_proxy=$https_proxy NO_PROXY=$NO_PROXY no_proxy=$no_proxy" >> '` + record + `'
+echo "$* | HTTPS_PROXY=$HTTPS_PROXY https_proxy=$https_proxy" >> '` + record + `'
 case "$HTTPS_PROXY" in http://tfbraid:*) ;; *) exec '` + f.bin + `' "$@" ;; esac
 '` + f.bin + `' "$@"; status=$?
 password=${HTTPS_PROXY#http://tfbraid:}; password=${password%%@*}
@@ -90,7 +226,6 @@ exit $status
 	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NO_PROXY", ".amazonaws.com")
 	logFile := filepath.Join(t.TempDir(), "log.db")
 	c, err := sqlite.Open(ctx, logFile)
 	if err != nil {
@@ -120,9 +255,6 @@ exit $status
 			t.Errorf("the password is given to the wrong command: %s", line)
 		case refreshing:
 			observed, passwords = observed+1, append(passwords, m[1])
-			if !strings.Contains(line, "NO_PROXY= no_proxy=\n") {
-				t.Errorf("the engine of the plan can go around the proxy: %s", line)
-			}
 		}
 	}
 	if observed == 0 || !searched {
@@ -160,8 +292,11 @@ func observing(t *testing.T, transport http.RoundTripper) (*observation, *http.C
 	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(server.Close)
+	noDNS(t)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
 	withProxyOptions(t, proxy.Options{
-		Transport: transport,
+		Transport: transport, Resolve: outside,
 		Dial: func(context.Context, string) (net.Conn, error) {
 			return net.Dial("tcp", server.Listener.Addr().String())
 		},
@@ -258,61 +393,102 @@ func TestTooManyReadsHoldTheWholeState(t *testing.T) {
 }
 
 // An object that is named by a value which is marked sensitive gets no key,
-// and the whole state is held, as layer 1 does it.
+// and the whole state is held, as layer 1 does it. The reason says where the
+// value is marked, and not what it is.
 func TestSensitiveReadHoldsTheWholeState(t *testing.T) {
 	marked := func(attribute, value string) *tfjson.Plan {
 		return &tfjson.Plan{PriorState: &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
 			Resources: []*tfjson.StateResource{{
-				AttributeValues: map[string]any{attribute: value, "region": "us-east-1"},
+				Address: "aws_x.y", AttributeValues: map[string]any{attribute: value, "region": "us-east-1"},
 				SensitiveValues: json.RawMessage(`{"` + attribute + `": true}`),
 			}},
 		}}}}
 	}
+	const role = "https://iam.amazonaws.com/?Action=GetRole&RoleName="
+	const policy = "https://iam.amazonaws.com/?Action=GetPolicy&PolicyArn="
 	for name, c := range map[string]struct {
 		address string
 		plan    *tfjson.Plan
 		held    bool
 	}{
-		"a bucket":                {"https://Hidden-Bucket.s3.amazonaws.com/", marked("bucket", "hidden-bucket"), true},
-		"an object key":           {"https://logs.s3.amazonaws.com/a/hidden.txt", marked("key", "a/hidden.txt"), true},
-		"a part of an object key": {"https://logs.s3.amazonaws.com/a/hidden.txt", marked("key", "hidden.txt"), true},
-		"a part of an ARN":        {"https://iam.amazonaws.com/?Action=GetPolicy&PolicyArn=arn:aws:iam::1:policy/hidden", marked("name", "hidden"), true},
-		"a role":                  {"https://iam.amazonaws.com/?Action=GetRole&RoleName=hidden", marked("name", "hidden"), true},
-		"a variable": {"https://iam.amazonaws.com/?Action=GetRole&RoleName=hidden", &tfjson.Plan{
+		"a bucket":                       {"https://Hidden-Bucket.s3.amazonaws.com/", marked("bucket", "hidden-bucket"), true},
+		"a short name, as a whole":       {role + "prod", marked("name", "prod"), true},
+		"an ID that is in other letters": {role + "HiddenRole", marked("name", "hiddenrole"), true},
+		"an object key":                  {"https://logs.s3.amazonaws.com/a/hidden.txt", marked("key", "a/hidden.txt"), true},
+		"a part of an object key":        {"https://logs.s3.amazonaws.com/a/hidden.txt", marked("key", "hidden.txt"), true},
+		"a part of an ARN":               {policy + "arn:aws:iam::123456789012:policy/hidden-policy", marked("name", "hidden-policy"), true},
+		"the last part of a marked ARN":  {role + "hidden-role", marked("arn", "arn:aws:iam::123456789012:role/hidden-role"), true},
+		"the last part of a marked path": {role + "hidden-role", marked("name", "x/hidden-role"), true},
+		"a variable": {role + "hidden", &tfjson.Plan{
 			Variables: map[string]*tfjson.PlanVariable{"r": {Value: "hidden"}},
 			Config:    &tfjson.Config{RootModule: &tfjson.ConfigModule{Variables: map[string]*tfjson.ConfigVariable{"r": {Sensitive: true}}}},
 		}, true},
-		"a part of a name alone": {"https://iam.amazonaws.com/?Action=GetRole&RoleName=hidden-role", marked("name", "hidden"), false},
-		"another value":          {"https://iam.amazonaws.com/?Action=GetRole&RoleName=app", marked("name", "hidden"), false},
+		"a short part":                   {policy + "arn:aws:iam::123456789012:policy/prod", marked("name", "prod"), false},
+		"a short end of a marked ARN":    {role + "prod", marked("arn", "arn:aws:iam::123456789012:role/prod"), false},
+		"the account of an ARN":          {policy + "arn:aws:iam::123456789012:policy/app", marked("owner", "123456789012"), false},
+		"the type of resource of an ARN": {policy + "arn:aws:iam::123456789012:oidc-provider/app", marked("kind", "oidc-provider"), false},
+		"a part of a name alone":         {role + "hidden-role", marked("name", "hidden"), false},
+		"another value":                  {role + "app", marked("name", "hidden-role"), false},
 	} {
 		o, client, log, logf := observing(t, fine)
 		get(t, client, c.address)
 		found := someClaim()
 		o.add(&found, discover.Input{Final: c.plan}, builtinPolicy(t), logf)
-		held := slices.ContainsFunc(found.Claims, func(c footprint.Claim) bool { return c.Key == footprint.All })
-		if held != c.held {
-			t.Errorf("%s: held %t: %+v", name, held, found.Claims)
+		at := slices.IndexFunc(found.Claims, func(c footprint.Claim) bool { return c.Key == footprint.All })
+		if (at >= 0) != c.held {
+			t.Errorf("%s: %+v", name, found.Claims)
 		}
-		if c.held && (len(found.Claims) != 2 || strings.Contains(strings.ToLower(log.String()+found.Claims[1].Reason), "hidden")) {
-			t.Errorf("%s: the value is in a claim or in the log: %+v\n%s", name, found.Claims, log.String())
+		if at < 0 {
+			continue
+		}
+		reason := found.Claims[at].Reason
+		where := "sensitive in aws_x.y at "
+		if c.plan.Variables != nil {
+			where = "sensitive in var.r,"
+		}
+		if !strings.Contains(reason, where) || len(found.Claims) != 2 {
+			t.Errorf("%s: %s", name, reason)
+		}
+		if strings.Contains(strings.ToLower(log.String()+reason), "hidden") {
+			t.Errorf("%s: the value is in the reason or in the log: %s\n%s", name, reason, log.String())
 		}
 	}
 }
 
-// A plan with resources of AWS of which no call came through is said.
-func TestWarningOfAWSWithoutACall(t *testing.T) {
-	plan := func(provider string) *tfjson.Plan {
-		return &tfjson.Plan{PriorState: &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
-			ChildModules: []*tfjson.StateModule{{Resources: []*tfjson.StateResource{{ProviderName: provider}}}},
-		}}}}
+// A key of a map that cannot be the name of an attribute is not written out.
+func TestPathOfAMarkedValue(t *testing.T) {
+	s := sensitiveIn(&tfjson.Plan{ResourceChanges: []*tfjson.ResourceChange{{Address: "a.b", Change: &tfjson.Change{
+		After:          map[string]any{"env": []any{map[string]any{"a key: with a value": "the-value"}}},
+		AfterSensitive: map[string]any{"env": []any{map[string]any{"a key: with a value": true}}},
+	}}}})
+	if where, ok := s.names("the-value"); !ok || where != "a.b at env.0.*" {
+		t.Errorf("%q %t", where, ok)
 	}
-	for provider, warned := range map[string]bool{"registry.opentofu.org/hashicorp/aws": true, "terraform.io/builtin/terraform": false} {
-		o, client, log, logf := observing(t, fine)
-		get(t, client, "https://example.com/") // a tunnel is no call of AWS
-		found := someClaim()
-		o.add(&found, discover.Input{Final: plan(provider)}, builtinPolicy(t), logf)
-		if got := strings.Contains(log.String(), "no call of it came through the proxy"); got != warned {
-			t.Errorf("%s: warned %t\n%s", provider, got, log.String())
+}
+
+// A plan with resources of a service of which no call to it came through is
+// said, service by service.
+func TestWarningOfAWSWithoutACall(t *testing.T) {
+	resource := func(provider, typ string) *tfjson.StateResource {
+		return &tfjson.StateResource{ProviderName: provider, Type: typ}
+	}
+	const aws = "registry.opentofu.org/hashicorp/aws"
+	plan := &tfjson.Plan{PriorState: &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
+		ChildModules: []*tfjson.StateModule{{Resources: []*tfjson.StateResource{
+			resource(aws, "aws_s3_object"), resource(aws, "aws_iam_role"), resource(aws, "aws_iam_policy_document"),
+			resource("terraform.io/builtin/terraform", "terraform_data"),
+		}}},
+	}}}, ResourceChanges: []*tfjson.ResourceChange{{ProviderName: aws, Type: "aws_route"}, {ProviderName: aws, Type: "aws_route53_zone"}}}
+	if got := servicesOf(plan); !slices.Equal(got, []string{"EC2", "IAM", "S3"}) {
+		t.Errorf("services %v", got)
+	}
+	o, client, log, logf := observing(t, fine)
+	get(t, client, "https://iam.amazonaws.com/?Action=GetRole&RoleName=app")
+	found := someClaim()
+	o.add(&found, discover.Input{Final: plan}, builtinPolicy(t), logf)
+	for service, warned := range map[string]bool{"EC2": true, "S3": true, "IAM": false} {
+		if got := strings.Contains(log.String(), "no call to "+service+" came through the proxy"); got != warned {
+			t.Errorf("%s: warned %t\n%s", service, got, log.String())
 		}
 	}
 }

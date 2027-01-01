@@ -193,6 +193,11 @@ func TestOnlyWholeFormsAreIntercepted(t *testing.T) {
 		"logs.vpce-0a1.s3.us-east-1.vpce.amazonaws.com": "",
 		"vpce-0a1.ec2.us-east-1.vpce.amazonaws.com":     "",
 		"lambda.us-east-1.amazonaws.com":                "",
+		"x.mrap.accesspoint.s3-global.amazonaws.com":    "",
+		"s3.global.amazonaws.com":                       "",
+		"logs.s3.us-gov.amazonaws.com":                  "",
+		"ec2.global.amazonaws.com":                      "",
+		"sts.global.api.aws":                            "STS",
 	} {
 		s := serviceOf(normalHost(host))
 		if got := strings.TrimSpace(s.name + " " + s.bucket); got != want {
@@ -225,7 +230,7 @@ func TestFailuresAreCounted(t *testing.T) {
 			t.Errorf("%v: %+v, status %d", fail, got, answer.StatusCode)
 		}
 	}
-	p := start(t, Options{Dial: func(context.Context, string) (net.Conn, error) { return nil, errors.New("no") }})
+	p := start(t, Options{Resolve: outside, Dial: func(context.Context, string) (net.Conn, error) { return nil, errors.New("no") }})
 	if _, err := client(t, p.URL(), p.Certificate()).Get("https://example.com/"); err == nil {
 		t.Fatal("a tunnel that did not open")
 	}
@@ -244,7 +249,9 @@ func TestAuthorityIsForAWSAloneAndShort(t *testing.T) {
 	if !ca.PermittedDNSDomainsCritical || !slices.Equal(ca.PermittedDNSDomains, []string{".amazonaws.com", ".amazonaws.com.cn", ".api.aws"}) {
 		t.Errorf("constraints: %t %v", ca.PermittedDNSDomainsCritical, ca.PermittedDNSDomains)
 	}
-	if good := time.Until(ca.NotAfter); good > lifetime || good < time.Hour {
+	// Said here in numbers: a test that compares with the constant holds
+	// whatever the constant says.
+	if good := time.Until(ca.NotAfter); good > 12*time.Hour+time.Minute || good < 11*time.Hour {
 		t.Errorf("good for %s", good)
 	}
 	roots := x509.NewCertPool()
@@ -332,7 +339,8 @@ func TestNoTunnelToThisMachine(t *testing.T) {
 			return []netip.Addr{netip.MustParseAddr("10.1.2.3")}, nil
 		},
 	})
-	for _, to := range []string{"127.0.0.1:443", "[::1]:22", "169.254.169.254:80", "[fe80::1]:443", "0.0.0.0:443", "inside.example.com:443", "metadata.example.com:80"} {
+	for _, to := range []string{"[::ffff:0.0.0.0]:443", "[::ffff:127.0.0.1]:443", "[fd00:ec2::254]:80", "[fd00:ec2::23]:80",
+		"[64:ff9b::a9fe:a9fe]:80", "[64:ff9b::7f00:1]:443", "127.0.0.1:443", "[::1]:22", "169.254.169.254:80", "[fe80::1]:443", "0.0.0.0:443", "inside.example.com:443", "metadata.example.com:80"} {
 		if status := connect(t, p, to); status != http.StatusForbidden {
 			t.Errorf("%s: status %d", to, status)
 		}
@@ -381,13 +389,79 @@ func TestFormBodyHasADeadline(t *testing.T) {
 	r.ContentLength = 100
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	go stall.Write([]byte("Action="))
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	answer, err := client(t, p.URL(), p.Certificate()).Do(r.WithContext(ctx))
-	if err == nil {
-		answer.Body.Close()
+	h := client(t, p.URL(), p.Certificate())
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		if answer, err := h.Do(r); err == nil {
+			answer.Body.Close()
+		}
+	}()
+	select {
+	case <-answered:
+	case <-time.After(3 * time.Second):
+		stall.CloseWithError(io.ErrUnexpectedEOF) // lets the call end
+		t.Error("the call waited for the body")
+		<-answered
 	}
-	if ctx.Err() != nil {
-		t.Fatal("the call waited for the body")
+}
+
+// A host that is intercepted is not looked up: the way on does that.
+func TestNoLookupForAnInterceptedHost(t *testing.T) {
+	var asked []string
+	p := start(t, Options{Transport: answers(200), Resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
+		asked = append(asked, host)
+		return outside(ctx, host)
+	}})
+	for _, to := range []string{"iam.amazonaws.com:443", "logs.s3.amazonaws.com:443"} {
+		if status := connect(t, p, to); status != http.StatusOK {
+			t.Errorf("%s: status %d", to, status)
+		}
+	}
+	if len(asked) != 0 {
+		t.Errorf("looked up %q", asked)
+	}
+}
+
+func TestTwoActions(t *testing.T) {
+	for _, c := range []struct {
+		target, body string
+		known        bool
+	}{
+		{"/?Action=ListRoles", "Action=GetRole&RoleName=app", false},
+		{"/?Action=GetRole", "Action=DeleteRole&RoleName=app", false},
+		{"/?Action=GetRole", "Action=GetRole&RoleName=app", true},
+		{"/", "Action=GetRole&RoleName=app&Action=GetRole", true},
+	} {
+		r := httptest.NewRequest("POST", c.target, strings.NewReader(c.body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if reads, known := decode("iam.amazonaws.com", r); known != c.known || (len(reads) > 0) != c.known {
+			t.Errorf("%s with %s: %v, %t", c.target, c.body, reads, known)
+		}
+	}
+}
+
+type breaking struct{ io.Reader }
+
+func (breaking) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// A transport that panics, and an answer that breaks off, are failures too.
+func TestPanicAndBrokenAnswerAreCounted(t *testing.T) {
+	for name, transport := range map[string]stand{
+		"a panic": func(*http.Request) (*http.Response, error) { panic("header-secret") },
+		"a broken answer": func(r *http.Request) (*http.Response, error) {
+			answer, _ := answers(200)(r)
+			answer.Body = io.NopCloser(breaking{})
+			return answer, nil
+		},
+	} {
+		p := start(t, Options{Transport: transport})
+		if answer, err := client(t, p.URL(), p.Certificate()).Get("https://iam.amazonaws.com/"); err == nil {
+			io.Copy(io.Discard, answer.Body)
+			answer.Body.Close()
+		}
+		if got := p.Seen().Failures; got != (Failures{Other: 1}) {
+			t.Errorf("%s: %+v", name, got)
+		}
 	}
 }

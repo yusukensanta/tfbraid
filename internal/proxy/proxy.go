@@ -26,6 +26,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -91,6 +92,8 @@ type Seen struct {
 	// connections that were passed on unread. Unknown are the calls among
 	// Calls that could not be decoded, and every tunnel is unknown too.
 	Calls, Unknown, Tunnels int
+	// Services counts the intercepted calls by their service, as "S3".
+	Services map[string]int
 	// Over says that more than MaxReads objects were read, so that Reads does
 	// not have them all. Named counts the objects that the calls named, a
 	// repeated one each time.
@@ -236,6 +239,7 @@ func (p *Proxy) Seen() Seen {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := p.seen
+	out.Services = maps.Clone(p.seen.Services)
 	for r := range p.reads {
 		out.Reads = append(out.Reads, r)
 	}
@@ -359,13 +363,15 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host = normalHost(host)
-	if p.local(r.Context(), host) {
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
 	var server net.Conn
+	// A host that is intercepted is a name of AWS, and is not looked up here:
+	// the way on does that.
 	intercept := port == "443" && serviceOf(host).name != ""
 	if !intercept {
+		if p.local(r.Context(), host) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		if server, err = p.opt.Dial(r.Context(), r.Host); err != nil {
 			p.mu.Lock()
 			p.seen.Failures.Tunnel++
@@ -448,10 +454,27 @@ func (p *Proxy) local(ctx context.Context, host string) bool {
 	return err == nil && slices.ContainsFunc(addrs, localAddr)
 }
 
+// localAddr reports whether an address is of this machine, of its link, or one
+// where a cloud gives a machine its credentials.
 func localAddr(a netip.Addr) bool {
+	// IsUnspecified, unlike the others, does not look into an IPv4 address
+	// that is written as one of IPv6.
 	a = a.Unmap()
-	return a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast()
+	if nat64.Contains(a) {
+		b := a.As16()
+		a = netip.AddrFrom4([4]byte(b[12:]))
+	}
+	return a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || metadataOfEC2.Contains(a)
 }
+
+var (
+	// nat64 are the addresses that stand for an address of IPv4 behind a
+	// translator.
+	nat64 = netip.MustParsePrefix("64:ff9b::/96")
+	// metadataOfEC2 has the metadata of an instance and the credentials of a
+	// pod over IPv6.
+	metadataOfEC2 = netip.MustParsePrefix("fd00:ec2::/32")
+)
 
 func closeWrite(c net.Conn) {
 	if half, ok := c.(interface{ CloseWrite() error }); ok {
@@ -480,15 +503,16 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	control := http.NewResponseController(w)
 	until := time.Now().Add(formDeadline)
 	control.SetReadDeadline(until)
+	service := serviceOf(host).name
 	reads, known := decode(host, r)
 	// A deadline that has passed stays: what was not sent is not waited for
 	// after the answer either.
 	if time.Now().Before(until) {
 		control.SetReadDeadline(time.Time{})
 	}
-	p.note(reads, known)
+	p.note(service, reads, known)
 	(&httputil.ReverseProxy{
-		Transport: p.opt.Transport, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
+		Transport: counted{p}, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
 		Rewrite: func(to *httputil.ProxyRequest) {
 			to.Out.URL.Scheme, to.Out.URL.Host = "https", host
 			to.Out.URL.RawQuery = to.In.URL.RawQuery // Rewrite drops what it cannot parse
@@ -505,9 +529,13 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	}).ServeHTTP(w, r)
 }
 
-func (p *Proxy) note(reads []Read, known bool) {
+func (p *Proxy) note(service string, reads []Read, known bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.seen.Services == nil {
+		p.seen.Services = map[string]int{}
+	}
+	p.seen.Services[service]++
 	p.seen.Calls++
 	if !known {
 		p.seen.Unknown++
@@ -563,6 +591,39 @@ func sameHost(header, host string) bool {
 		header = name
 	}
 	return normalHost(header) == host
+}
+
+// counted is the transport of the proxy, with what goes wrong in it counted: a
+// panic, and an answer that breaks off.
+type counted struct{ p *Proxy }
+
+func (c counted) RoundTrip(r *http.Request) (answer *http.Response, err error) {
+	defer func() {
+		if recover() != nil { // what it panicked with is not kept
+			answer, err = nil, errors.New("the transport of the proxy panicked")
+		}
+	}()
+	answer, err = c.p.opt.Transport.RoundTrip(r)
+	if err == nil && answer.StatusCode != http.StatusSwitchingProtocols {
+		answer.Body = &body{ReadCloser: answer.Body, p: c.p, request: r}
+	}
+	return answer, err
+}
+
+type body struct {
+	io.ReadCloser
+	p       *Proxy
+	request *http.Request
+	told    bool
+}
+
+func (b *body) Read(into []byte) (int, error) {
+	n, err := b.ReadCloser.Read(into)
+	if err != nil && err != io.EOF && !b.told && b.request.Context().Err() == nil {
+		b.told = true
+		b.p.failed(err)
+	}
+	return n, err
 }
 
 type hostKey struct{}
