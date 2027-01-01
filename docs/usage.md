@@ -292,7 +292,7 @@ each other's way: see [Measuring](usage/measuring.md#measuring).
 |---|---|
 | [The coordinator](usage/coordinator.md) | where processes find each other: S3, Google Cloud Storage, Azure Blob Storage, Postgres, or SQLite; workspaces; changing the backend; commands that only read; what can be deleted |
 | [Settings in the repository](usage/settings.md) | `.tfbraid/config.yaml`, and what wins over it |
-| [Observing what a plan reads](usage/proxy.md) | `proxy: observe`: the objects that data sources and the refresh read join the read set |
+| [Observing reads and guarding writes](usage/proxy.md) | `proxy: observe` and `enforce`: what a plan reads joins the read set, and writes that it did not predict are claimed, reported, or refused |
 | [Rules for resource types](usage/resource-types.md) | `.tfbraid/policy.yaml`: which real object a resource type stands for |
 | [Rules to keep](usage/rules-to-keep.md) | what every job and every person has to keep to |
 | [GitHub Actions](usage/github-actions.md) | the action and its inputs, whom a workflow can trust, and the workflows to copy: plan, comment and apply, merge, approve with a comment, apply by hand, land, reconcile, recover by hand, roll back by hand |

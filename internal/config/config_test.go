@@ -86,7 +86,7 @@ func TestParse(t *testing.T) {
 		{"mode beside lfs", "lfs:\n  leave: [docs]\nmode: strict\n", func() File { f := Defaults(); f.Mode, f.LeaveLFS = "strict", []string{"docs"}; return f }(), ""},
 		{"mode unknown", "mode: careful", File{}, `mode: "careful" is not one of aggressive, strict`},
 		{"proxy observe", "proxy: observe", func() File { f := Defaults(); f.Proxy = "observe"; return f }(), ""},
-		{"proxy enforce", "proxy: enforce", File{}, `proxy: "enforce" is not built yet`},
+		{"proxy enforce", "proxy: enforce", func() File { f := Defaults(); f.Proxy = "enforce"; return f }(), ""},
 		{"proxy as a boolean", "proxy: false", File{}, `proxy: "false" is not one of off, observe, enforce`},
 		{"allow_untested_engine as a word", "allow_untested_engine: yes", File{}, `allow_untested_engine: "yes" is not true or false`},
 		{"allow_untested_engine as text", "allow_untested_engine: \"true\"", File{}, "is not true or false"},

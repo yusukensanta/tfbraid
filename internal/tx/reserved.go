@@ -107,6 +107,18 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 		status()
 		return nil, nil, fmt.Errorf("say in the journal what the %s is about to write: %w", a.noun, err)
 	}
+	// With "proxy: observe" or "enforce", the engine of the apply goes through
+	// a proxy (DESIGN.md 13.5, layer 3). This is the one place that wires it.
+	watch, guard, err := opt.guardApply(tmp, reserved, tx.ID, held.epoch, p)
+	if err != nil {
+		held.giveUp()
+		status()
+		return nil, nil, fmt.Errorf("nothing was applied: %w", err)
+	}
+	if watch != nil {
+		defer watch.proxy.Close()
+		p.head = watch.engine(p.head)
+	}
 	crash("apply:reserved")
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
@@ -225,6 +237,19 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 	default:
 		err = held.advance(registry.Applied, registry.Committed)
 	}
+	if guard != nil {
+		seen := watch.proxy.Seen()
+		opt.logf("proxy: %d write calls of the apply were seen, of which %d could not be decoded and were sent on", seen.Writes, seen.UnknownWrites)
+		if died := watch.proxy.Err(); died != nil {
+			opt.logf("warning: proxy: the proxy stopped during the apply: %v", died)
+		}
+		findings, refused := guard.findings(verify.Shown{Policy: p.policy, Secret: key}, a.retry)
+		rep.Findings = append(rep.Findings, findings...)
+		if refused && rep.Result == report.OK {
+			// The engine went on past a refusal.
+			rep.Result = report.NeedsAttention
+		}
+	}
 	status()
 	if err != nil {
 		rep.Result = report.NeedsAttention
@@ -335,4 +360,22 @@ func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, 
 		return reserved, true, false, nil
 	}
 	return reserved, false, false, nil
+}
+
+// guardApply starts the proxy of an apply, or returns nil where the
+// configuration asks for none: then nothing of the apply is different.
+func (opt ApplyOptions) guardApply(tmp string, reserved registry.Registry, id string, epoch int64, p *prepared) (*observation, *writeGuard, error) {
+	if !opt.Observe || p.planFile == "" {
+		return nil, nil, nil
+	}
+	tx, ok := reserved.Find(id)
+	if !ok {
+		return nil, nil, fmt.Errorf("transaction %s: %w", id, registry.ErrNotFound)
+	}
+	guard := newWriteGuard(opt.Coordinator, opt.now, tx, epoch, opt.Enforce, p.policy, p.sensitive)
+	watch, err := opt.startProxy(tmp, applyCAFile, guard)
+	if err != nil {
+		return nil, nil, err
+	}
+	return watch, guard, nil
 }

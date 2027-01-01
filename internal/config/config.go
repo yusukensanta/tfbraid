@@ -39,7 +39,7 @@ type File struct {
 	Coordinator         string // as -coordinator takes it, or Auto
 	ApplyOn             string // "pr"
 	Mode                string // "aggressive" or "strict"
-	Proxy               string // "off" or "observe"
+	Proxy               string // "off", "observe", or "enforce"
 	AllowUntestedEngine bool
 	// Inputs are files and directories that git does not track and every plan
 	// needs, as -input takes them: relative to the root module.
@@ -138,9 +138,6 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 	case "proxy":
 		if err := oneOf(name, v, "off", "observe", "enforce"); err != nil {
 			return err
-		}
-		if v == "enforce" {
-			return errtext.Errorf("proxy: %q is not built yet: this tfbraid has only \"off\" and \"observe\"", errtext.Name(v))
 		}
 		f.Proxy = v
 	case "allow_untested_engine":
@@ -359,9 +356,9 @@ type Settings struct {
 	// Strict is "mode: strict" of the file. There is no option and no variable
 	// for it: a job must not choose how careful it is.
 	Strict bool
-	// Observe is "proxy: observe" of the file. Like the mode, it has no option
-	// and no variable.
-	Observe bool
+	// Observe is "proxy: observe" or "enforce" of the file, and Enforce the
+	// latter. Like the mode, they have no option and no variable.
+	Observe, Enforce bool
 	// Inputs are those of the file, then those of the option.
 	Inputs []string
 	// KeepState is the directory for the state that a backend refused, or ""
@@ -389,7 +386,8 @@ func Resolve(f File, opt Options, root string, getenv func(string) string) Setti
 		Coordinator:         cmp.Or(opt.Coordinator, getenv("TFBRAID_COORDINATOR"), f.Coordinator),
 		AllowUntestedEngine: f.AllowUntestedEngine,
 		Strict:              f.Mode == "strict",
-		Observe:             f.Proxy == "observe",
+		Observe:             f.Proxy == "observe" || f.Proxy == "enforce",
+		Enforce:             f.Proxy == "enforce",
 		Inputs:              slices.Concat(f.Inputs, opt.Inputs),
 		LeaveLFS:            f.LeaveLFS,
 	}

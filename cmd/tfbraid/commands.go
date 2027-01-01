@@ -66,8 +66,8 @@ type command struct {
 	keepState *string
 	// strict is "mode: strict" of the base branch: configure sets it.
 	strict bool
-	// observe is "proxy: observe" of the base branch: configure sets it.
-	observe bool
+	// observe and enforce are "proxy" of the base branch: configure sets them.
+	observe, enforce bool
 	// switches says that a mode command writes, and does not only show.
 	switches bool
 	// leaveLFS takes lfs.leave of the file. Recover has none: it reads the
@@ -361,7 +361,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		}
 	}
 	*c.where, c.whereBy = set.Coordinator, config.CoordinatorBy(opt, os.Getenv)
-	c.strict, c.observe = set.Strict, set.Observe
+	c.strict, c.observe, c.enforce = set.Strict, set.Observe, set.Enforce
 	if engine != nil {
 		*engine = defaultEngine(set.Engine)
 		c.sayWrapped(*engine)
@@ -900,7 +900,7 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 			}
 		}
 		opt.Strict = c.strict
-		opt.Observe = c.observe
+		opt.Observe, opt.Enforce = c.observe, c.enforce
 		return tx.Plan(ctx, opt)
 	})
 }
@@ -965,7 +965,7 @@ exit code is 3. -digest and -auto-approve exclude each other.`, stdout, stderr)
 		defer store.Close()
 		opt.Coordinator = store
 		opt.Strict = c.strict
-		opt.Observe = c.observe
+		opt.Observe, opt.Enforce = c.observe, c.enforce
 		return tx.Apply(ctx, opt)
 	})
 }
@@ -1218,7 +1218,7 @@ in the repository.`, stdout, stderr)
 		defer store.Close()
 		opt.Coordinator = store
 		opt.Strict = c.strict
-		opt.Observe = c.observe
+		opt.Observe, opt.Enforce = c.observe, c.enforce
 		return tx.Rollback(ctx, opt)
 	})
 }
@@ -1304,7 +1304,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		defer store.Close()
 		opt.Coordinator = store
 		opt.Strict = c.strict
-		opt.Observe = c.observe
+		opt.Observe, opt.Enforce = c.observe, c.enforce
 		return tx.Reconcile(ctx, opt)
 	})
 }

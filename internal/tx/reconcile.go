@@ -71,6 +71,8 @@ type ReconcileOptions struct {
 	Strict bool
 	// Observe is PlanOptions.Observe.
 	Observe bool
+	// Enforce is PlanOptions.Enforce.
+	Enforce bool
 
 	// fake is for tests. The built-in resources, which are all that the tests
 	// have, are no real objects: nothing can differ from their state.
@@ -657,7 +659,7 @@ func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions,
 func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresses, away []string) (report.Report, error) {
 	plan := PlanOptions{
 		Dir: opt.Dir, Base: base, Head: base, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator,
-		LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, Observe: opt.Observe, repair: addresses, away: away,
+		LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, Observe: opt.Observe, Enforce: opt.Enforce, repair: addresses, away: away,
 	}
 	plan.logf("planning the base branch for %d resources that are not as it wants them", len(addresses))
 	rep, err := Apply(ctx, ApplyOptions{

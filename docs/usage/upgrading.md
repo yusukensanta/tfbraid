@@ -6,6 +6,12 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.7.0 or older, if the base branch has `proxy: observe`: the engine
+of an apply now goes through the proxy too, not only that of the plan. A write that
+the plan did not predict is claimed and reported as `UNPREDICTED_CALL`, and an apply
+whose proxy cannot start writes nothing. Set `proxy: off` to apply without it. See
+[Observing reads and guarding writes](proxy.md).
+
 Upgrading from v0.7.0 or older, if a job plans with the action: a step with
 `command: plan` whose report has `SETTINGS_IN_REPOSITORY` or `BASE_NOT_CLEAR` now
 fails, with exit code 3, whatever `fail-on-blocked` says. Nothing was planned in

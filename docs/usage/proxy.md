@@ -1,4 +1,4 @@
-# Observing what a plan reads
+# Observing reads and guarding writes
 
 tfbraid knows what a change depends on from the configuration: a reference from
 one resource to another. A data source that looks an object up by its name has
@@ -6,11 +6,16 @@ no such reference. With the proxy, tfbraid sees the calls of the plan and adds
 the objects that they read to the read set, so that the change waits for a
 transaction that writes one of them.
 
-Set `proxy: observe` in `.tfbraid/config.yaml` of the base branch; the default
-is `off`.
+Set `proxy` in `.tfbraid/config.yaml` of the base branch:
 
-**It is experimental.** It was tried by hand with the AWS provider against an
-emulator, not in CI and not against AWS.
+| Value | While tfbraid plans | While the engine applies |
+|---|---|---|
+| `off` (the default) | no proxy | no proxy |
+| `observe` | reads join the read set | writes that the plan did not predict are claimed and reported |
+| `enforce` | as `observe` | as `observe`, and a write of what another transaction holds is refused |
+
+**Both are experimental.** They were tried with the AWS provider against an
+emulator and not against AWS.
 
 It takes effect after the merge of that file: a pull request cannot switch it
 on or off for its own plan. There is no option and no variable for it.
@@ -94,7 +99,31 @@ What is not seen adds nothing to the read set; nothing else gets weaker.
 - Endpoints over plain HTTP or on the machine itself, such as an emulator at
   `http://127.0.0.1:5000`; VPC endpoints; a provider block with `https_proxy`
   or `no_proxy`.
-- Writes during the apply: the proxy does not run then, and it refuses no call.
+
+## Writes during the apply
+
+The engine of the apply goes through the proxy as well. A write that the plan
+predicted is sent on as it is. Any other write to S3, IAM, EC2, or STS is claimed
+in the coordinator before it is sent, and is reported:
+
+- `UNPREDICTED_CALL` does not block and does not change the exit code. A rule is
+  missing or incomplete in [`.tfbraid/policy.yaml`](resource-types.md) for the type in
+  the key: add what the resource touches, so that the next plan claims it.
+- `UNPREDICTED_CALL` with `conflicts_with`, in `observe`: this apply wrote an
+  object that another transaction holds. The call was sent. Run
+  `tfbraid reconcile` after both have landed.
+- `REAL_RESOURCE`, in `enforce`: the call was refused and the object is not
+  changed. The transaction is then PARTIAL as a rule. Wait for the transaction
+  in `conflicts_with` to land, then run the command in the finding.
+
+`enforce` refuses as well where it cannot ask the coordinator, or where the apply
+has already added 1000 claims. An object that is named by a sensitive value is
+checked and not claimed.
+
+**`enforce` is not a complete guard.** A call that cannot be decoded is always
+sent on, and so is every call that does not go through the proxy: everything in
+the list above. The log of the apply counts the write calls that it saw and those
+that it could not decode.
 
 ## Who can use the proxy
 
@@ -103,6 +132,11 @@ every program that the engine starts has it. Whoever holds it can send calls
 through the proxy, which adds reads, up to the limit above, and can open a
 tunnel from the job to a host that the job can reach, but not to the machine
 itself or its link. It cannot take a read away.
+
+The engine of an apply has a password too. Whoever holds it can make the apply
+claim objects, up to the limit of 1000, which the transaction then holds until it
+lands. It cannot take a claim away. The certificate of that proxy is good for 7
+days.
 
 ## What can fail with it
 

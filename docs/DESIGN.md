@@ -1537,7 +1537,13 @@ compare-and-swap, checking it against:
 2. transactions released since the snapshot. Overlap here means the plan is
    stale: re-snapshot and re-plan.
 
-All keys are taken at once and never extended, because the saved plan is fixed.
+All keys of a plan are taken at once and never extended for it, because the saved
+plan is fixed. One thing adds to a footprint afterwards: a write call of an apply
+that the plan did not predict (13.5, layer 3). The invariant is that **a footprint
+grows only by claims that passed the conflict check, only while APPLYING, only by
+its holder.** The claim goes in with one compare-and-swap before the call is sent,
+is held and released like every other claim, and never waits: where another
+transaction holds the object, nothing is added.
 So a transaction holds nothing while it waits, and no two of them can wait for
 each other. The retry of a PARTIAL transaction and the rollback of one that is
 not landed are the exceptions: what they start from is held already. Such a one
@@ -2307,7 +2313,8 @@ transaction in the rest; in SQLite the columns came with schema version 4, and
 an older log is migrated when a command opens it to write. The coordinator stores and returns
 the rows, and refuses a second, different row for a position. `reconcile`
 writes one at the end of every run that is not a dry run (13.9).
-`tx_api_calls` is not written: it needs the proxy of 13.5.
+`tx_api_calls` is not written. The proxy of 13.5 sees the calls, and this version
+leaves them unstored: what it did not predict is in the footprint and the report.
 
 **Attempts.** `attempts` has one record for each run of `apply` that got as far
 as asking for its reservation, or that was refused because its plan did not
@@ -3323,17 +3330,47 @@ objects read by data sources and refresh.
   report has and a reservation stores. A plan writes nothing to the coordinator,
   and `tx_api_calls` is not written. The claims are not in the plan digest.
 
-**Layer 3, guard writes (optional).** During apply the same proxy maps each
-write call to a real ID and compares it with the reservation:
-- `observe` (default when the proxy is on): record, and report calls that were
-  not predicted as UNPREDICTED_CALL. These become policy-file fixes. The
-  code comes into the schema of the report with the proxy: no report has it
-  today, and the schema does not name it.
-- `enforce`: also refuse a call to an ID reserved by another transaction, before
-  it is forwarded. The apply then ends PARTIAL.
+**Layer 3, guard writes (optional, experimental).** With `proxy: observe` or
+`enforce`, the engine of an apply goes through the proxy too, as that of the
+observed plan does. The proxy decodes each write call to S3, IAM, EC2, and STS
+and asks whether the reservation covers it: a key of the object that is held in a
+mode as strong as the write needs. A write needs `w`; adding to a shared parent,
+such as a rule to a security group, needs `c` of the parent. A covered call is
+sent on with no question to the coordinator. Any other is claimed first, as 13.2
+says, and an object that the apply itself created is its own.
+- `observe`: every call is sent on. One that was not predicted is reported as
+  `UNPREDICTED_CALL`, which does not block: a rule is missing or incomplete in
+  the policy file. Where another transaction holds the object, nothing is
+  claimed, the finding names that transaction, and it says that two transactions
+  wrote one object. **Reconcile, after both have landed, is the repair.**
+- `enforce`: a call that another transaction holds, or of which that cannot be
+  checked because the coordinator does not answer or the transaction is no longer
+  held, is not sent. The provider gets a refusal with fixed text, which the SDK
+  does not send again, and the apply ends as the engine ends it, as a rule
+  PARTIAL. The finding is `REAL_RESOURCE`, names the holder, and says to wait and
+  retry.
+- **Never refused.** A write call that cannot be decoded is sent on and counted
+  as unknown, in both modes, as is every call to another service: `enforce` is a
+  guard for what is decoded and not a proof that nothing else was written.
+- **Sensitive values.** An object that is named by one is checked and not
+  claimed, since a key would store the value. The finding says how many.
+- **Bounds.** One apply adds at most 1000 claims. After that `enforce` refuses
+  further writes that were not predicted, and `observe` sends them on unclaimed
+  and says so.
+- **A proxy that fails.** One that cannot start refuses the apply before anything
+  is written. No deadline of the proxy cuts a call that was sent on: the answer
+  of a write can take long, and cutting it would lose what was made. An answer
+  that does not come reaches the provider as a connection that broke. The
+  certificate of the run is good for 7 days.
+- **Who can add claims.** Every program that the engine of the apply starts has
+  the password of the proxy, and can make the apply claim objects up to the
+  bound. It cannot take a claim away.
+- Without the setting, nothing listens and the environment of the engine is
+  that of the job.
+- **Not stored.** `tx_api_calls` is left out of this version; the log of the run
+  has the number of write calls and of unknown ones.
 
-Calls the proxy cannot decode are recorded as unknown and never refused. AWS
-comes first; the plugin protocol is not intercepted in v1 because it is
+AWS comes first; the plugin protocol is not intercepted in v1 because it is
 version-sensitive.
 
 ### 13.6 Coordinator and version policy
@@ -8227,9 +8264,10 @@ lfs:
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
 that tfbraid does not know is an error with its line, and the log names it (13.10), and so is a `version`
 other than 1: whoever wrote the field expects something of it. `apply_on:
-merge` and `proxy: enforce` are refused as not
-built yet, for the same reason. `proxy: observe` is layer 2 of 13.5; there is
-no option and no variable for it, and tfbraid up to this one refuses the value.
+merge` is refused as not built yet, for the same reason. `proxy: observe` is
+layers 2 and 3 of 13.5, and `enforce` is `observe` with writes refused; there is
+no option and no variable for them, and a tfbraid that does not know a value
+refuses it.
 `mode: strict` turns strict mode on for every
 command that plans or reserves on this base commit, whatever the coordinator has stored
 (13.9); there is no option and no variable for it. tfbraid up to v0.2.8
@@ -8800,7 +8838,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord/resend` | sends a request of such a client again where that can help: the waits, and when it gives up | nothing |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/isolate` | runs an engine in namespaces of its own, and with credentials of its own (13.10); Linux, and refuses elsewhere | errtext |
-| `internal/proxy` | the HTTPS proxy of a plan, its CA, and the decoding of calls to the objects read (13.5, layer 2) | nothing |
+| `internal/proxy` | the HTTPS proxy of a plan and an apply, its CA, and the decoding of calls to the objects read and written (13.5, layers 2 and 3) | nothing |
 | `internal/regular` | reads files where code of a change may have put a link or a pipe in their place (13.10) | nothing |
 | `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |

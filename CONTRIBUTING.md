@@ -98,7 +98,8 @@ needs an object, `TFBRAID_S3_TEST_OBJECT=bucket/key`, and two profiles of the AW
 configuration: `TFBRAID_S3_TEST_MAY`, which may read it, and
 `TFBRAID_S3_TEST_MAY_NOT`.
 
-The proxy of `proxy: observe` with the AWS provider against moto. The test runs
+The proxy of `proxy: observe` and `enforce` with the AWS provider against moto, for
+the reads of a plan and the writes of an apply. The test runs
 in a network namespace with loopback alone and refuses to run anywhere else,
 because a configuration can lead the provider around every proxy to AWS.
 `mirror.tfrc` is a CLI configuration with a filesystem mirror that has the
