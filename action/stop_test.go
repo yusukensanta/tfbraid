@@ -511,6 +511,39 @@ func TestApprovalBeforeWhatTheScriptsShareIsARefusal(t *testing.T) {
 	}
 }
 
+// A script that is named without a directory finds what it reads beside
+// itself, and no process is started to find shared.sh, before which a signal
+// has no way of its own yet.
+func TestApprovalFindsWhatItReadsWithoutAProcess(t *testing.T) {
+	g := newGate(t)
+	g.write("event.json", g.event)
+	g.write("pull.json", g.pull)
+	g.write("approvals.json", g.approvals)
+	g.writePushes()
+	cmd := exec.Command("bash", "approval.sh")
+	for name, value := range g.env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), approvedInLog) {
+		t.Errorf("%v\n%s", err, out)
+	}
+	script, err := os.ReadFile("approval.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, found := strings.Cut(string(script), "\ntrap ended EXIT\n")
+	window, _, read := strings.Cut(after, "/shared.sh\"\n")
+	if !found || !read {
+		t.Fatal("approval.sh does not set the trap before it reads shared.sh: the test shows nothing")
+	}
+	for _, line := range strings.Split(window, "\n") {
+		if !strings.HasPrefix(line, "#") && (strings.Contains(line, "$(") || strings.Contains(line, "`")) {
+			t.Errorf("a process between the trap and shared.sh: %s", line)
+		}
+	}
+}
+
 // A step whose standard output is closed has no log to write to. The script
 // approves nothing there, and the output refusal is written all the same: it
 // is in place for whatever ends the script before the script opens anything.

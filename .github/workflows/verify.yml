@@ -645,7 +645,13 @@ jobs:
         with:
           go-version-file: go.mod
       - if: ${{ !cancelled() && runner.os == 'macOS' }}
-        run: go test -count=1 -timeout 10m -run '^TestScriptsRunUnderBash32$' -v ./action
+        # The line of the pass is looked for: a test of another name would run
+        # nothing, and go test would say that all is well. "shell: bash" fails
+        # the step where go test fails before the pipe.
+        shell: bash
+        run: |
+          go test -count=1 -timeout 10m -run '^TestScriptsRunUnderBash32$' -v ./action | tee "$RUNNER_TEMP/bash32.log"
+          grep -e '--- PASS: TestScriptsRunUnderBash32 ' "$RUNNER_TEMP/bash32.log"
         env:
           TFBRAID_TEST_NEEDS_BASH32: "1"
 

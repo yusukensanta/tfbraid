@@ -32,8 +32,15 @@ itself, as in one process (`internal/tx/processes_test.go`). On four processors
 the package took 1595 seconds in one process with OpenTofu 1.13.11, and 785
 seconds in four, each time alone on the machine (1 January 2027). The peak of
 the anonymous memory of all its processes, engines included, was 163 MiB and
-227 MiB. What a process prints shows when it ends.
-`TFBRAID_TEST_PROCESSES=1` runs them in one; so do `TFBRAID_TEST_MOTO`, `-run` and the options that measure.
+227 MiB. What a process prints shows when it ends. `-failfast` and `-shuffle`
+act within a part of the tests and not across the run.
+
+`TFBRAID_TEST_PROCESSES` says how many processes run them; without it there are
+as many as processors, and at most 8. A value that is no number of 1 or more is
+an error. One process runs them with `TFBRAID_TEST_PROCESSES=1`, with
+`TFBRAID_TEST_MOTO`, and with `-run`, `-list`, `-bench`, `-fuzz`,
+`-cpuprofile`, `-memprofile`, `-blockprofile`, `-mutexprofile`, `-trace`,
+`-coverprofile`, `-outputdir`, or a directory for coverage (`test.gocoverdir`).
 
 The tests of `plan -isolate` need Linux and user namespaces. Where a machine
 does not allow them, `go test ./...` skips these tests, and a run with an engine

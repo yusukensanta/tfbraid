@@ -49,8 +49,16 @@ func TestMain(m *testing.M) {
 	raw, ok := os.LookupEnv(crashEnv)
 	if !ok {
 		flag.Parse()
-		if n := processes(); n > 1 {
-			os.Exit(inProcesses(os.Args[0], n, timeoutOfRun(), os.Stdout))
+		n, err := processes()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "FAIL:", err)
+			os.Exit(1)
+		}
+		if n > 1 {
+			// The processes are in groups of their own, which an interrupt
+			// from a terminal does not reach.
+			interrupted, _ := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+			os.Exit(splitOfRun(n).run(interrupted))
 		}
 		code := m.Run()
 		// No test may have left a finding that blocks without a next

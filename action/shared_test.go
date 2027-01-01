@@ -13,7 +13,7 @@ import (
 // name at all.
 var copiesOfShared = map[string]*regexp.Regexp{
 	"its own look at which process it is":          regexp.MustCompile(`\bBASHPID\b`),
-	"the list of the merge methods":                regexp.MustCompile(`merge *\| *squash *\| *rebase`),
+	"the list of the merge methods":                regexp.MustCompile(`\b(merge|squash|rebase) *\| *(merge|squash|rebase)\b`),
 	"the form of the author of a comment":          regexp.MustCompile(`\(\\\[bot\\\]\)\?`),
 	"the author of the comments where none is set": regexp.MustCompile(`(:-|=['"]?)github-actions\[bot\]`),
 	"jq without the definitions of the home":       regexp.MustCompile(`HOME=/dev/null +command +jq`),
@@ -90,7 +90,9 @@ func TestScriptsHaveNoCopyOfWhatTheyShare(t *testing.T) {
 		`own() {`: true, `  jq() { HOME=/dev/null command jq "$@"; }`: true, `merge_methods='merge'`: true,
 		`matches "$method" '^(merge|squash|rebase)$'`: true, `  merge | squash | rebase) x=$also ;;`: true,
 		`matches "$a" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$'`: true, `a=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}`: true,
-		`matches "$method" "$merge_method"`: false, `author=${INPUT_COMMENT_AUTHOR:-$default_comment_author}`: false,
+		`matches "$x" '^(rebase|squash|merge)$'`: true, `  squash | merge) ;;`: true, `[[ $x =~ ^(rebase|merge)$ ]]`: true,
+		`[[ $how == merged || $how == lost ]]`: false,
+		`matches "$method" "$merge_method"`:    false, `author=${INPUT_COMMENT_AUTHOR:-$default_comment_author}`: false,
 		`own || exit "$1"`: false, `# merge|squash|rebase`: false,
 	} {
 		if found := copiesIn([]string{line}, functions, variables); (len(found) > 0) != copied {

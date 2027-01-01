@@ -118,7 +118,7 @@ func (e settingsOfRepository) finding() report.Finding {
 			"or stop tracking it in git. The log of the run names the file."
 		if e.file != "" {
 			f.Keys = []report.Key{{Key: string(footprint.File(e.file)), Mode: string(footprint.Read)}}
-			f.Message += " The key names the file or the directory."
+			f.Message += " The key names the file, the directory, or the link."
 		}
 		return f
 	}

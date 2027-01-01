@@ -97,6 +97,25 @@ printf '[default]\nregion = eu-west-1\n' > ci/aws.conf; git commit -q -a -m chan
 	}
 }
 
+// A file with credentials of a coordinator that the repository has is a
+// finding whose report follows the schema, and any other error stays as it is.
+func TestCredentialsOfTheRepositoryFollowTheSchema(t *testing.T) {
+	repo := gitRepo(t, `mkdir root ci; touch root/main.tf; echo '{}' > ci/creds.json; ln -s creds.json ci/link; git add -A; git commit -q -m base`)
+	for name, key := range map[string]string{"ci/creds.json": "cfg:file:ci/creds.json", "ci/link": "cfg:file:ci/link"} {
+		err := config.NotInRepository(ctx, filepath.Join(repo, name))
+		rep, refused := Refused("apply", plainTime, CredentialsOfRepository(ctx, filepath.Join(repo, "root"), errtext.Errorf("the credentials: %w", err)), nil)
+		if !refused || len(rep.Findings) != 1 || !reflect.DeepEqual(rep.Findings[0].Keys, []report.Key{{Key: key, Mode: "r"}}) ||
+			!strings.Contains(rep.Findings[0].Message, "the file, the directory, or the link") {
+			t.Fatalf("%s: %t %+v", name, refused, rep)
+		}
+		validReport(t, rep)
+	}
+	other := errors.New("no credentials")
+	if got := CredentialsOfRepository(ctx, repo, other); got != other {
+		t.Error(got)
+	}
+}
+
 // A base whose name is not clear is refused with a finding by the commands
 // that plan and by reconcile, before anything is read or planned.
 func TestABaseThatIsNotClearIsAFinding(t *testing.T) {

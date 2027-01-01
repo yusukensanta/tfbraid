@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -77,7 +79,7 @@ git add -A && git commit -q -m base`)
 			for _, args := range [][]string{
 				append(with("plan", "-base", "main"), engine...), append(with("apply", "-base", "main", "-auto-approve"), engine...),
 				append(with("rollback", tx, "-base", "main", "-auto-approve"), engine...), append(with("reconcile", "-base", "main"), engine...),
-				with("land", tx, "-base", "main"), with("recover", tx, "-base", "main"), with("status"),
+				with("land", tx, "-base", "main"), with("recover", tx, "-base", "main"), with("status"), with("mode"),
 			} {
 				f, log := refusal(t, calls, "SETTINGS_IN_REPOSITORY", args...)
 				if !strings.Contains(log, tt.says) || !strings.Contains(log, "of the repository, so a change can have altered it") {
@@ -96,6 +98,14 @@ git add -A && git commit -q -m base`)
 				if !slices.Equal(f.Keys, keys) || !strings.Contains(f.Message, "credentials of the coordinator") ||
 					strings.Contains(strings.ToLower(f.Message), "hidden") || strings.Contains(f.Message, repo) {
 					t.Errorf("%s: %+v", args[0], f)
+				}
+			}
+			// show and export print no report of a command.
+			for _, args := range [][]string{with("show", tx), with("export")} {
+				var out bytes.Buffer
+				var errs lockedBuffer
+				if code := run(context.Background(), args, &out, &errs); code != exitError || out.Len() > 0 || !strings.Contains(errs.String(), "of the repository, so a change can have altered it") {
+					t.Errorf("%s: exit %d\n%s%s", args[0], code, out.String(), errs.String())
 				}
 			}
 		})

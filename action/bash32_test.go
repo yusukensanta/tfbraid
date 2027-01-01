@@ -29,7 +29,7 @@ var underOldBash = map[string][]string{
 	"comment.sh": {"TestCommentPostsTheReportUnderItsOwnWords", "TestCommentGivesOnlyOutputsOfTheExpectedForm"},
 	"approval.sh": {"TestApprovalPasses", "TestApprovalFailsClosed", "TestApprovalRefusesWhereGitHubHangs",
 		"TestApprovalThatIsStoppedIsApprovedOrRefused", "TestApprovalThatIsStoppedLeavesNoProcessItJustStarted",
-		"TestApprovalThatIsStoppedWithoutALogHasTheOutputs"},
+		"TestApprovalThatIsStoppedWithoutALogHasTheOutputs", "TestApprovalBeforeWhatTheScriptsShareIsARefusal"},
 	"approval-review.sh":  {"TestApprovalIsOfSomeoneElse"},
 	"approval-pushes.sh":  {"TestApprovalIsOfSomeoneElse"},
 	"approval-comment.sh": {"TestCommentApproves", "TestCommentApprovalFailsClosed", "TestCommentApprovesAMergeByItsMethod"},
@@ -37,6 +37,33 @@ var underOldBash = map[string][]string{
 		"TestMergeThatIsStoppedWhileItChecksTheApprovalEndsTheCheck", "TestMergeThatIsStoppedWithoutALogHasTheOutputs"},
 	"github.sh": {"TestRunPostsTheComment", "TestApprovalRefusesWhereGitHubHangs"},
 	"shared.sh": {"TestScriptsMatchInTheLocaleCWhereAnotherDiffers", "TestApprovalPasses"},
+}
+
+// bashWanted is the start of the version that every "bash" has in the process
+// of TestScriptsRunUnderBash32.
+const bashWanted = "TFBRAID_TEST_BASH_VERSION"
+
+// In that process, a script that a test runs, and one that asks env for bash,
+// are run by the bash that is wanted.
+func TestTheShellOfTheScriptsIsTheOneWanted(t *testing.T) {
+	want := os.Getenv(bashWanted)
+	if want == "" {
+		t.Skip("run by TestScriptsRunUnderBash32")
+	}
+	a := newAction(t, "plan")
+	asks := filepath.Join(a.fake, "asks-env")
+	if err := os.WriteFile(asks, []byte("#!/usr/bin/env bash\necho \"$BASH_VERSION\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a.script = filepath.Join(a.fake, "probe.sh")
+	if err := os.WriteFile(a.script, []byte("echo \"$BASH_VERSION\"\n\"$FAKE/asks-env\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, code := a.run()
+	seen := strings.Fields(out)
+	if code != 0 || len(seen) != 2 || !strings.HasPrefix(seen[0], want) || !strings.HasPrefix(seen[1], want) {
+		t.Errorf("exit %d, BASH_VERSION %q, want %s", code, out, want)
+	}
 }
 
 // The scripts run under bash 3.2 as they do under the bash of the other
@@ -63,7 +90,7 @@ func TestScriptsRunUnderBash32(t *testing.T) {
 		names = append(names, underOldBash[script]...)
 	}
 	slices.Sort(names)
-	names = slices.Compact(names)
+	names = append(slices.Compact(names), "TestTheShellOfTheScriptsIsTheOneWanted")
 
 	bin := t.TempDir()
 	if err := os.Symlink(oldShell, filepath.Join(bin, "bash")); err != nil {
@@ -76,7 +103,7 @@ func TestScriptsRunUnderBash32(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, self, "-test.v", "-test.timeout=7m", "-test.run=^("+strings.Join(names, "|")+")$")
-	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), bashWanted+"=3.2.")
 	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {

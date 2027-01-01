@@ -63,8 +63,13 @@ ended() {
 trap ended EXIT
 # What the scripts share: own, which stopped and ended ask, among it. It is
 # read before a signal has its own way below.
+# Its directory is found without another process: a signal that came while
+# there was one would end the script here. A script that is named without a
+# directory is in the one of the command.
+here=${BASH_SOURCE[0]%/*}
+[ "$here" != "${BASH_SOURCE[0]}" ] || here=.
 # shellcheck source=action/shared.sh
-. "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
+. "$here/shared.sh"
 
 # A process that cannot tell whether it is the script (own, code 2), told to
 # end by a signal, writes nothing and ends by the code of the signal: a copy
@@ -93,9 +98,10 @@ stopped() {
 trap 'stopped 143' TERM
 trap 'stopped 130' INT
 # From here on the script ends with the output refusal whatever ends it but a
-# signal that cannot be caught (KILL). Before this line it is a process that
-# has only begun: a signal ends it as it ends any process, with no output, and
-# the step fails by the signal.
+# signal that cannot be caught (KILL), and with the code of the signal. A
+# signal before "trap ended EXIT" ends it as it ends any process, with no
+# output. Between that line and this one, bash runs ended as the signal ends
+# the process: the output refusal is written, and the step fails by the signal.
 
 # The log of the step, under a number of its own: the line of a script that
 # is ended goes there, wherever the output of the command went that it was
