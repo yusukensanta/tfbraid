@@ -47,3 +47,10 @@ sha256() {
   matches "$sum" '^[0-9a-f]{64}$' || return 1
   printf '%s\n' "$sum"
 }
+
+# refusal_markdown HEADING MESSAGE: the Markdown of a refusal of run.sh, which
+# ended before it ran the command. run.sh writes it, and comment.sh knows such a
+# refusal by it: the report alone reads like that of a command that failed.
+refusal_markdown() {
+  printf '<!-- tfbraid -->\n### %s: error\n\n```text\n%s\n```\n\nThe action refused, and the step ended before the command ran. The log of the step has the rest.\n' "$1" "$2"
+}
