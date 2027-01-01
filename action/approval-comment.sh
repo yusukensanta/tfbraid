@@ -32,18 +32,18 @@ matches "$plan_workflow" '^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}\.ya?ml$' ||
 # merges, and with that method: nothing is applied on a word that the run does
 # not keep.
 merges=${INPUT_MERGE_METHOD:-}
-[ -z "$merges" ] || matches "$merges" '^(merge|squash|rebase)$' ||
+[ -z "$merges" ] || matches "$merges" "$merge_method" ||
   refuse input "merge-method must be merge, squash, or rebase: the method that the job of this workflow merges with after the apply. Leave it out where the workflow does not merge"
 
 # 1. The comment, as it was when it was written. The event has it so, whatever
 # was done to the comment since.
-asked=$(jq -r --arg repo "$GITHUB_REPOSITORY_ID" "$common"'
+asked=$(jq -r --arg repo "$GITHUB_REPOSITORY_ID" --arg methods "$merge_methods" "$common"'
   .comment as $comment | .issue as $issue |
   if (.repository.id | is($repo) | not) or ($comment | type) != "object" or ($issue | type) != "object"
     or ($comment.id | id | not) or ($issue.number | id | not) or ($comment.body | type) != "string" then "unreadable"
   elif .action != "created" then "action"
   elif ($issue.pull_request | type) != "object" then "issue"
-  elif $comment.body | test("\\Atfbraid apply (?:[0-9a-f]{40}|[0-9a-f]{64}) sha256:[0-9a-f]{64}(?: and merge with method (?:merge|squash|rebase))?[ \\t\\r\\n]*\\z") | not then "form"
+  elif $comment.body | test("\\Atfbraid apply (?:[0-9a-f]{40}|[0-9a-f]{64}) sha256:[0-9a-f]{64}(?: and merge with method (?:" + $methods + "))?[ \\t\\r\\n]*\\z") | not then "form"
   elif ($comment.user | person | not) or (.sender | person | not) or .sender.id != $comment.user.id
     or ($comment.user.login | test("\\A[A-Za-z0-9][A-Za-z0-9_-]{0,99}\\z") | not) or $comment.user.type != "User" then "who"
   elif $comment.performed_via_github_app != null then "app"
@@ -66,11 +66,13 @@ esac
 
 # What the comment approves beside the apply: the merge with the method that it
 # names, or nothing. Only one of the three methods, whatever the line had.
-case $also in
-  apply) approved_method="" ;;
-  merge | squash | rebase) approved_method=$also ;;
-  *) refuse unreadable "the event of this run cannot be read as a comment of this repository" ;;
-esac
+if [ "$also" = apply ]; then
+  approved_method=""
+elif matches "$also" "$merge_method"; then
+  approved_method=$also
+else
+  refuse unreadable "the event of this run cannot be read as a comment of this repository"
+fi
 if [ -n "$approved_method" ] && [ "$approved_method" != "$merges" ]; then
   if [ -z "$merges" ]; then
     refuse method "the comment approves the apply and a merge, and this workflow does not merge: nothing is applied on an approval of more than the run does. Write the line that approves the apply alone, as the comment with the plan shows it"

@@ -49,6 +49,8 @@ type command struct {
 	// commit is the base commit, or nil, and workspace the one that is selected.
 	commit    *config.Commit
 	workspace string
+	// dir is the directory of the root module, as configure was given it.
+	dir string
 	// settings is the commit that configure read the settings from, as git
 	// is asked for it: whatever else of the repository says how the command
 	// works, as its policy, is read from the same one.
@@ -283,7 +285,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	if err != nil {
 		return err
 	}
-	c.settings = rev
+	c.settings, c.dir = rev, dir
 	// The files that the environment names for tracing: before anything of a
 	// change runs, which could write others, and after the check of the
 	// settings of git that a plan with -isolate makes before it runs git.
@@ -385,9 +387,10 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	return nil
 }
 
-// refused is how plan, apply, rollback, and reconcile end where configure
-// refuses: with a report that has a finding and next actions, if the error is
-// of settings that a change can alter or of a base whose name is not clear
+// refused is how plan, apply, rollback, and reconcile end where configure or
+// coordinator refuses: with a report that has a finding and next actions, if
+// the error is of settings or credentials that a change can alter or of a base
+// whose name is not clear
 // (tx.Refused, DESIGN.md 13.11), and else with the error. The log has the
 // error as it is in both cases: it names the file, or what the name can be.
 // The other commands end with the error, as they have no base of a change.
@@ -622,7 +625,7 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 	case scheme == "gcs" && strings.HasPrefix(rest, "//"):
 		bucket, prefix, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
 		if err := config.NotInRepository(ctx, gcscoord.CredentialsFile()); err != nil {
-			return nil, fmt.Errorf("the credentials for Google Cloud, by %s or of gcloud: %w", gcscoord.CredentialsVariable, err)
+			return nil, tx.CredentialsOfRepository(ctx, c.dir, fmt.Errorf("the credentials for Google Cloud, by %s or of gcloud: %w", gcscoord.CredentialsVariable, err))
 		}
 		client, err := gcscoord.FromEnvironment(ctx, c.logf)
 		if err != nil {
@@ -640,7 +643,7 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 	case scheme == "azblob" && strings.HasPrefix(rest, "//"):
 		client, err := azureClient(ctx, strings.TrimPrefix(rest, "//"), c.logf)
 		if err != nil {
-			return nil, err
+			return nil, tx.CredentialsOfRepository(ctx, c.dir, err)
 		}
 		switch {
 		case !c.onlyReads():
@@ -654,7 +657,7 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 	case scheme == "postgres" && strings.HasPrefix(rest, "//"):
 		at, err := postgresAddress(ctx, strings.TrimPrefix(rest, "//"))
 		if err != nil {
-			return nil, err
+			return nil, tx.CredentialsOfRepository(ctx, c.dir, err)
 		}
 		switch {
 		case !c.onlyReads():
@@ -889,7 +892,7 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 		}
 		store, err := c.coordinator(ctx, false)
 		if err != nil {
-			return report.Report{}, err
+			return c.refused(err) // a finding for credentials of the repository
 		}
 		if store != nil {
 			defer store.Close()
@@ -961,7 +964,7 @@ exit code is 3. -digest and -auto-approve exclude each other.`, stdout, stderr)
 		}
 		store, err := c.coordinator(ctx, true)
 		if err != nil {
-			return report.Report{}, err
+			return c.refused(err) // a finding for credentials of the repository
 		}
 		defer store.Close()
 		opt.Coordinator = store
@@ -1214,7 +1217,7 @@ in the repository.`, stdout, stderr)
 		}
 		store, err := c.coordinator(ctx, true)
 		if err != nil {
-			return report.Report{}, err
+			return c.refused(err) // a finding for credentials of the repository
 		}
 		defer store.Close()
 		opt.Coordinator = store
@@ -1300,7 +1303,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		}
 		store, err := c.coordinator(ctx, true)
 		if err != nil {
-			return report.Report{}, err
+			return c.refused(err) // a finding for credentials of the repository
 		}
 		defer store.Close()
 		opt.Coordinator = store

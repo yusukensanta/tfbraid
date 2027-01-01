@@ -221,6 +221,16 @@ func sameFile(a, b string) bool {
 	return errX == nil && errY == nil && os.SameFile(x, y)
 }
 
+// InRepository is the error of NotInRepository and of NothingInRepository for
+// a file that a repository has. At is what the repository has: the file or the
+// directory, or a link on the way to it. Its directory has no link in it.
+type InRepository struct {
+	error
+	At string
+}
+
+func (e InRepository) Unwrap() error { return e.error }
+
 // NotInRepository fails if the file, or a link on the way to it, is one that a
 // repository has: a commit can have made or altered it, or have chosen where
 // the way leads. A file that only lies in the checkout, such as one with
@@ -293,7 +303,7 @@ func notInRepository(ctx context.Context, name, below string) error {
 		if is, err := tracked(ctx, filepath.Dir(at), filepath.Base(at)); err != nil {
 			return err
 		} else if is {
-			return errtext.Errorf("the file %s, or a link on the way to it, is one of the repository, so a change can have altered it. Name a file that a step of the job wrote", errtext.Name(name))
+			return InRepository{errtext.Errorf("the file %s, or a link on the way to it, is one of the repository, so a change can have altered it. Name a file that a step of the job wrote", errtext.Name(name)), at}
 		}
 	}
 	return nil
@@ -311,23 +321,31 @@ func NothingInRepository(ctx context.Context, dir string) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	is := false
+	at := "" // what the repository has
 	if err == nil {
 		// The directory can be the top of a repository.
-		if is, err = tracked(ctx, real, "."); err != nil {
+		is, err := tracked(ctx, real, ".")
+		if err != nil {
 			return err
+		}
+		if is {
+			at = real
 		}
 	}
 	for _, link := range links {
-		if is {
+		if at != "" {
 			break
 		}
-		if is, err = tracked(ctx, filepath.Dir(link), filepath.Base(link)); err != nil {
+		is, err := tracked(ctx, filepath.Dir(link), filepath.Base(link))
+		if err != nil {
 			return err
 		}
+		if is {
+			at = link
+		}
 	}
-	if is {
-		return errtext.Errorf("the directory %s, something in it, or a link on the way to it is of the repository, so a change can have altered it. Use one outside of the repository", errtext.Name(dir))
+	if at != "" {
+		return InRepository{errtext.Errorf("the directory %s, something in it, or a link on the way to it is of the repository, so a change can have altered it. Use one outside of the repository", errtext.Name(dir)), at}
 	}
 	return nil
 }
