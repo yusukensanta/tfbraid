@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,6 +89,7 @@ func followsSchema(t *testing.T, doc []byte) {
 // tfbraid: it is refused before anything of a commit is read, before the
 // coordinator is opened, and before an engine runs.
 func TestTheBinaryRefusesAHeadWithADigest(t *testing.T) {
+	t.Parallel()
 	for _, head := range []string{"", "HEAD", "change", "main"} {
 		a := newAction(t, "apply")
 		c := newHeadCase(t, a)
@@ -198,9 +200,19 @@ func outputsOf(a *action) map[string]string {
 }
 
 func TestRunLeavesAReportWhereItRefuses(t *testing.T) {
-	var said []string
+	t.Parallel()
+	// What the cases said, and the refusals of those that were skipped.
+	var mu sync.Mutex
+	var said, skipped []string
+	note := func(list *[]string, text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		*list = append(*list, text)
+	}
+	t.Cleanup(func() { everyRefusalHasACase(t, said, skipped) })
 	for name, tt := range scriptRefusals {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, tt.command)
 			if tt.git != "" {
 				sh(t, a.dir, tt.git)
@@ -214,6 +226,7 @@ func TestRunLeavesAReportWhereItRefuses(t *testing.T) {
 			if tt.set["TFBRAID_ENGINE"] == "" && tt.want == "neither terraform nor tofu" {
 				for _, file := range []string{"/usr/bin/terraform", "/usr/bin/tofu", "/bin/terraform", "/bin/tofu"} {
 					if _, err := os.Stat(file); err == nil {
+						note(&skipped, tt.want)
 						t.Skip("an engine is installed beside the tools of the system")
 					}
 				}
@@ -231,7 +244,7 @@ func TestRunLeavesAReportWhereItRefuses(t *testing.T) {
 					message = strings.TrimSuffix(m, "\n")
 				}
 			}
-			said = append(said, message)
+			note(&said, message)
 			if code != 1 || !strings.Contains(message, tt.want) || a.read("args") != "" {
 				t.Fatalf("exit %d, tfbraid: %q\n%s", code, a.read("args"), out)
 			}
@@ -278,23 +291,28 @@ func TestRunLeavesAReportWhereItRefuses(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// Every refusal of the script has a way to it above, but for the one of
-	// an action that is not complete, which no input of a user leads to.
+// everyRefusalHasACase requires that every refusal of the script has a way to
+// it in scriptRefusals, but for the one of an action that is not complete,
+// which no input of a user leads to. It looks when every case is over.
+func everyRefusalHasACase(t *testing.T, said, skipped []string) {
 	if testing.Short() || t.Failed() {
 		return
 	}
 	script, err := os.ReadFile("run.sh")
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return
 	}
 	texts := regexp.MustCompile(`(?m)^[^#\n]*\bfail "((?:[^"\\]|\\.)*)"`).FindAllStringSubmatch(string(script), -1)
 	if len(texts) < 30 {
-		t.Fatalf("%d refusals found", len(texts))
+		t.Errorf("%d refusals found", len(texts))
 	}
 	variable := regexp.MustCompile(`\\\$[a-z_0-9]+|\\\$\\\{[a-z_]+\\\}`)
 	for _, text := range texts {
-		if strings.Contains(text[1], "the action is not complete") {
+		if strings.Contains(text[1], "the action is not complete") ||
+			slices.ContainsFunc(skipped, func(want string) bool { return strings.Contains(text[1], want) }) {
 			continue
 		}
 		pattern := variable.ReplaceAllString(regexp.QuoteMeta(strings.ReplaceAll(text[1], `\"`, `"`)), ".*")
@@ -307,6 +325,7 @@ func TestRunLeavesAReportWhereItRefuses(t *testing.T) {
 // The name of a directory or of a link is the change's. A refusal that comes
 // of one has it in the log, and in nothing that the step leaves.
 func TestARefusalLeavesNoNameOfTheChange(t *testing.T) {
+	t.Parallel()
 	const name = "name-of-the-change"
 	a, _ := inEnvProd(t, "plan", "mkdir env/"+name+" && ln -s ../prod env/"+name+"/way")
 	a.env["INPUT_WORKING_DIRECTORY"] = filepath.Join(a.dir, "env", name, "way")
@@ -319,6 +338,7 @@ func TestARefusalLeavesNoNameOfTheChange(t *testing.T) {
 
 // The step fails as it did, also where nothing of a refusal can be written.
 func TestARefusalThatCannotBeWrittenFailsTheStep(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "plan")
 	a.env["INPUT_BASE"], a.env["RUNNER_TEMP"] = "", filepath.Join(a.fake, "no", "such", "directory")
 	out, code := a.run()
@@ -333,6 +353,7 @@ func TestARefusalThatCannotBeWrittenFailsTheStep(t *testing.T) {
 // gets a report of tfbraid, nothing is approved or merged by it, and the
 // paragraph of the workflow does not say that tfbraid ran.
 func TestCommentTakesTheReportOfARefusal(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct{ command, environment, byComment string }{
 		{"plan", "", "false"}, {"plan", "prod", "false"}, {"plan", "", "true"}, {"apply", "", "false"}, {"land", "", "false"},
 	} {
@@ -389,12 +410,14 @@ func write(t *testing.T, file, text string) {
 // Where the report of a refusal cannot be written whole, neither it nor its
 // Markdown stays, also not what an earlier step left under these names.
 func TestARefusalLeavesNoHalfWrittenFile(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string]struct{ blocked, other string }{
 		"no jq":                        {"", ""},
 		"a directory for the report":   {"report.json", "comment.md"},
 		"a directory for the markdown": {"comment.md", "report.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "plan")
 			a.env["GITHUB_EVENT_NAME"] = "pull_request_target"
 			path := func(kind string) string { return filepath.Join(a.fake, "tfbraid-plan-"+kind) }
@@ -428,6 +451,7 @@ func TestARefusalLeavesNoHalfWrittenFile(t *testing.T) {
 
 // Outputs that cannot be written do not turn a refusal into anything else.
 func TestARefusalWithoutOutputsFailsTheStep(t *testing.T) {
+	t.Parallel()
 	a := newAction(t, "plan")
 	a.env["INPUT_BASE"], a.env["GITHUB_OUTPUT"] = "", a.fake // a directory
 	out, code := a.run()
@@ -439,6 +463,7 @@ func TestARefusalWithoutOutputsFailsTheStep(t *testing.T) {
 // The input command is in no file name, no output, and no line of the log,
 // whatever it has in it.
 func TestARefusalRepeatsNothingOfTheCommand(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"plan\n::warning::worded", "plan::worded", "::error::worded", "plan\nresult=worded", "../worded"} {
 		a := newAction(t, "plan")
 		a.env["INPUT_COMMAND"] = command
@@ -458,6 +483,7 @@ func TestARefusalRepeatsNothingOfTheCommand(t *testing.T) {
 // step whatever fail-on-blocked says. The event has a head, which is not used
 // in place of the missing one.
 func TestRunPassesOnTheAnswerToAHead(t *testing.T) {
+	t.Parallel()
 	for name, tt := range map[string]struct {
 		head          func(id, tagID string) string
 		failOnBlocked string
@@ -472,6 +498,7 @@ func TestRunPassesOnTheAnswerToAHead(t *testing.T) {
 		"the ID of an annotated tag": {func(_, tagID string) string { return tagID }, "false"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			a := newAction(t, "apply")
 			c := newHeadCase(t, a)
 			sh(t, c.dir, "git checkout -q main && echo '{}' > .tfbraid/config.yaml && git commit -qam readable && git checkout -q change && git tag -a -m t v1")
@@ -503,6 +530,7 @@ func TestRunPassesOnTheAnswerToAHead(t *testing.T) {
 // A PLAN_CHANGED of an apply that planned names the commit, or has a
 // transaction: it is a state to approve again, and follows the input.
 func TestRunFollowsTheInputForAPlanThatChanged(t *testing.T) {
+	t.Parallel()
 	const tx = `"transaction": {"id": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "kind": "change", "status": "PLANNED", "base_serial": 1, "plan_digest": "` + approvedDigest + `"}`
 	const head = `"head_sha": "` + approvedCommit + `"`
 	for name, fields := range map[string]string{"both": head + ", " + tx, "the commit": head, "the transaction": tx} {
@@ -526,6 +554,7 @@ func TestRunFollowsTheInputForAPlanThatChanged(t *testing.T) {
 // fail-on-blocked says. It leaves what the step of another blocked plan
 // leaves.
 func TestRunFailsAPlanThatWasNotMade(t *testing.T) {
+	t.Parallel()
 	finding := func(code string) string {
 		return `{"code": "` + code + `", "blocking": true, "message": "m", "next_actions": [{"action": "ask_human"}]}`
 	}
@@ -543,6 +572,7 @@ func TestRunFailsAPlanThatWasNotMade(t *testing.T) {
 	} {
 		for _, input := range []string{"", "false", "true"} {
 			t.Run(name+", fail-on-blocked "+input, func(t *testing.T) {
+				t.Parallel()
 				a := newAction(t, tt.command)
 				a.env["INPUT_FAIL_ON_BLOCKED"], a.env["INPUT_AUTO_APPROVE"] = input, "true"
 				a.stub(3)
@@ -579,6 +609,7 @@ func TestRunFailsAPlanThatWasNotMade(t *testing.T) {
 
 // The findings count with the result that they block, exit code 3, only.
 func TestRunTakesAMistakeFromABlockedResultOnly(t *testing.T) {
+	t.Parallel()
 	for command, code := range map[string]string{"plan": "SETTINGS_IN_REPOSITORY", "apply": "PLAN_CHANGED"} {
 		for _, exit := range []int{0, 1} {
 			a := newAction(t, command)
