@@ -88,7 +88,7 @@ read); else those of the machine from its metadata server. In GitHub Actions, ru
 workload identity federation after the checkout and before tfbraid. It writes a
 file `gha-creds-….json` into the checkout; add `gha-creds-*.json` to `.gitignore`.
 tfbraid refuses a file that git tracks, or that is reached through a link that git
-tracks. The variables of the backend of Terraform,
+tracks (see [below](#credentials-in-the-repository)). The variables of the backend of Terraform,
 such as `GOOGLE_CREDENTIALS` and `GOOGLE_BACKEND_CREDENTIALS`, are not read for the
 coordinator.
 
@@ -193,7 +193,8 @@ env:
 - A secret or a token file goes before the token of GitHub. The two together are an error.
 - The login of `az` is taken only where the variable asks for it, and never with `plan -isolate`.
 - A token file and `az` must not be files of the repository, and nothing in the directory with the
-  settings of `az` (`AZURE_CONFIG_DIR`, or `~/.azure`) may be, nor a link on the way to it.
+  settings of `az` (`AZURE_CONFIG_DIR`, or `~/.azure`) may be, nor a link on the way to it
+  ([what the command answers](#credentials-in-the-repository)).
 - Shared keys, connection strings, signatures (SAS), and certificates are not supported. The
   variables of the backend and the provider of Terraform (`ARM_*`) are not read for the coordinator.
 
@@ -253,7 +254,7 @@ with Postgres without being it. A standby was tried for a plan only. Try it with
 
 - None of these files may be a file of the repository, nor a link on the way to
   it: a change could have put it there. The command stops, lists the five
-  variables, and names the file. A path that is not whole is taken from the
+  variables, and names the file ([what it answers](#credentials-in-the-repository)). A path that is not whole is taken from the
   directory in which tfbraid runs, as `psql` takes it, and is compared as that
   file.
 - The file with the password must have the mode 600 (`chmod 600`), as libpq asks:
@@ -396,6 +397,17 @@ transaction that holds a reservation needs its journal.
   schema. Give tfbraid one of its own.
 - `the table registry has no row: it was deleted`: every command stops, a plan
   too, because it could not see a conflict. Restore the row from a backup.
+
+## Credentials in the repository
+
+For each coordinator the files that say as who tfbraid works must not be of the
+repository, since a change could have made them: for AWS the files with
+[settings](settings.md#settings-in-the-repository), and for the others the files that
+the sections above name. The command stops before it opens the coordinator, and the
+log names the file. `plan`, `apply`, `rollback`, and `reconcile` answer with a report:
+`blocked`, exit code 3, with the finding `SETTINGS_IN_REPOSITORY`, the next action
+`ask_human`, and as its key the file, or the directory or link, where the repository
+of the root module has it. The other commands end with an error, exit code 1.
 
 ## Workspaces, and one coordinator for each state
 

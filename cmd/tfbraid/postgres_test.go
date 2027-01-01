@@ -87,7 +87,7 @@ git add -A && git commit -q -m base`)
 	ofRepository := func(what string) {
 		t.Helper()
 		for _, args := range [][]string{{"status"}, {"plan", "-base", "main"}} {
-			if code, stdout, stderr := runCommand(t, append(args, "-coordinator", closed)...); code != exitError || !strings.Contains(stderr, "the files for Postgres that the environment names") || !strings.Contains(stderr, "is one of the repository") || strings.Contains(stdout+stderr, "HIDDEN") {
+			if code, stdout, stderr := runCommand(t, append(args, "-coordinator", closed)...); code != exitOfRefusal(args[0]) || !strings.Contains(stderr, "the files for Postgres that the environment names") || !strings.Contains(stderr, "is one of the repository") || strings.Contains(stdout+stderr, "HIDDEN") {
 				t.Errorf("%s, %v: exit code %d\n%s%s", what, args, code, stdout, stderr)
 			}
 		}

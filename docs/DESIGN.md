@@ -7994,6 +7994,18 @@ what to do (decided on 29 December 2026).
   base is checked out; a command that cannot be read has no key. The key is the file, where the repository of the work tree has it, and
   the log names what leads to it. A person runs the command in a checkout of
   the base, or has the job write such settings outside of the repository.
+- `SETTINGS_IN_REPOSITORY` also answers for the credentials of the
+  coordinators in Google Cloud Storage, Azure Blob Storage, and Postgres: the
+  file of `GOOGLE_APPLICATION_CREDENTIALS` or of the login of `gcloud`, the
+  token file of `AZURE_FEDERATED_TOKEN_FILE`, `az` and the directory with its
+  settings, and the files for Postgres (13.6). One code serves every store, so
+  that a program has one thing to look for; the message says which kind of file
+  it is, and what is refused is what was refused before. The key is the file,
+  the directory, or the link that the repository of the work tree has; for one
+  of another repository there is no key, and the log names it. The other
+  refusals of these files, as a passfile that others can read or a service that
+  names a file, are of what the file is and not of who can change it, and stay
+  errors. Until v0.7.0 each of these was an error with exit code 1.
 - `BASE_NOT_CLEAR`: the name that was given for the base can stand for more
   than one commit, or only a ref has it that is not the one that the name is
   for (13.7, "Which commit a name stands for"). Which commit is meant decides
