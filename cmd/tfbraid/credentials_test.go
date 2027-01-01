@@ -101,3 +101,46 @@ git add -A && git commit -q -m base`)
 		})
 	}
 }
+
+// With -isolate the refusal is the same: it is of the credentials with which
+// tfbraid itself reads the coordinator, and not of the isolation. The login of
+// az is left out, which -isolate refuses before it looks at a file.
+func TestCredentialsOfTheRepositoryWithIsolate(t *testing.T) {
+	plainEnvironment(t)
+	needsNamespaces(t)
+	gcstest.NoCredentials(t)
+	azblobtest.NoCredentials(t)
+	bin, calls := fakeEngines(t)
+	repo := gitRepository(t, `
+echo .terraform > .gitignore
+echo 'resource "terraform_data" "a" {}' > main.tf
+mkdir ci
+echo '{}' > ci/creds.json
+echo token > ci/token
+echo '*:*:*:*:x' > ci/pgpass
+git add -A && git commit -q -m base`)
+	if err := os.Chmod(filepath.Join(repo, "ci", "pgpass"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	for name, tt := range map[string]struct {
+		coordinator, key string
+		environment      map[string]string
+	}{
+		"Google Cloud": {inGCS, "cfg:file:ci/creds.json", map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": "ci/creds.json"}},
+		"Azure": {inAzure, "cfg:file:ci/token", map[string]string{"AZURE_TENANT_ID": "tenant", "AZURE_CLIENT_ID": "client",
+			"AZURE_FEDERATED_TOKEN_FILE": filepath.Join(repo, "ci", "token")}},
+		"Postgres": {"postgres://127.0.0.1:1/tfbraid/prod", "cfg:file:ci/pgpass", map[string]string{"PGUSER": "role", "PGPASSFILE": "ci/pgpass"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for name, value := range tt.environment {
+				t.Setenv(name, value)
+			}
+			f, log := refusal(t, calls, "SETTINGS_IN_REPOSITORY", "plan", "-isolate", "-base", "main",
+				"-dir", repo, "-coordinator", tt.coordinator, "-engine", filepath.Join(bin, "tofu"))
+			if !slices.Equal(f.Keys, []report.Key{{Key: tt.key, Mode: "r"}}) || !strings.Contains(f.Message, "credentials of the coordinator") {
+				t.Errorf("%+v\n%s", f, log)
+			}
+		})
+	}
+}

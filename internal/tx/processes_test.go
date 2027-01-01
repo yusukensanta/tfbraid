@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -38,9 +39,10 @@ const processesVariable = "TFBRAID_TEST_PROCESSES"
 const testsAtOnce = 4
 
 // processes returns how many processes run the tests. It is 1 where the tests
-// are not worth it or were asked for in a way that one process has to answer.
+// are not worth it or were asked for in a way that one process has to answer,
+// and where the tests share an emulator, which one test at a time can use.
 func processes() int {
-	if os.Getenv("TFBRAID_TEST_ENGINE") == "" {
+	if os.Getenv("TFBRAID_TEST_ENGINE") == "" || os.Getenv("TFBRAID_TEST_MOTO") != "" {
 		return 1
 	}
 	if f := flag.Lookup("test.run"); f.Value.String() != "" || ofMeasuring() {
@@ -69,11 +71,24 @@ func testNames(listed string) []string {
 	return names
 }
 
+// timeoutOfRun is the -timeout that go test gave, or 0 for none.
+func timeoutOfRun() time.Duration {
+	d, _ := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration)
+	return d
+}
+
 // inProcesses runs all tests of the package in n processes, and returns the
 // code to end with. Each process is binary, which is this one, with the options
-// of go test and the names of its tests. What a process prints is printed when it ends, as one
-// piece.
-func inProcesses(binary string, n int, out io.Writer) int {
+// of go test and the names of its tests. What a process prints is printed when
+// it ends, as one piece.
+//
+// timeout is that of the whole run, or 0. A process is given what is left of
+// it, less a margin in which what it printed gets out: go test ends the run a
+// minute after the timeout, and what this process has not printed by then is
+// lost. So a test that hangs is ended by its own process, which prints "test
+// timed out", its name, and the stacks. One that does not end itself is sent
+// SIGQUIT at the timeout, for its stacks. No part is started after that.
+func inProcesses(binary string, n int, timeout time.Duration, out io.Writer) int {
 	var args []string
 	for _, arg := range os.Args[1:] {
 		// The log of what a test reads is one file, which the processes would
@@ -84,10 +99,13 @@ func inProcesses(binary string, n int, out io.Writer) int {
 		}
 	}
 	var end time.Time
-	if d, ok := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration); ok && d > 0 {
-		end = time.Now().Add(d)
+	if timeout > 0 {
+		end = time.Now().Add(timeout)
 	}
-	listed, err := exec.Command(binary, "-test.list=.").Output()
+	margin := min(timeout/10, time.Minute)
+	listing, cancel := context.WithTimeout(context.Background(), time.Minute)
+	listed, err := exec.CommandContext(listing, binary, "-test.list=.").Output()
+	cancel()
 	names := testNames(string(listed))
 	if err != nil || len(names) == 0 {
 		fmt.Fprintf(out, "FAIL: the tests could not be listed: %v\n", err)
@@ -96,6 +114,7 @@ func inProcesses(binary string, n int, out io.Writer) int {
 	work := make(chan []string)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	var notRun []string
 	code := 0
 	for range n {
 		wg.Go(func() {
@@ -103,15 +122,21 @@ func inProcesses(binary string, n int, out io.Writer) int {
 				run := append(slices.Clone(args), "-test.run=^("+strings.Join(part, "|")+")$")
 				ctx, cancel := context.Background(), context.CancelFunc(func() {})
 				if !end.IsZero() {
-					// The time that is left of the run. The process says
-					// itself which test it was in, and is ended a minute
-					// later if it does not.
-					left := max(time.Until(end), time.Second)
+					left := time.Until(end) - margin
+					if left <= 0 {
+						mu.Lock()
+						code, notRun = 1, append(notRun, part...)
+						mu.Unlock()
+						continue
+					}
 					run = append(run, "-test.timeout="+left.String())
-					ctx, cancel = context.WithTimeout(ctx, left+time.Minute)
+					ctx, cancel = context.WithDeadline(ctx, end)
 				}
 				cmd := exec.CommandContext(ctx, binary, run...)
-				cmd.WaitDelay = 10 * time.Second
+				cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGQUIT) }
+				// Also for a program that a test left behind, which holds what
+				// the process wrote to.
+				cmd.WaitDelay = min(margin/2+time.Second, 10*time.Second)
 				var said bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &said, &said
 				err := cmd.Run()
@@ -133,6 +158,9 @@ func inProcesses(binary string, n int, out io.Writer) int {
 	}
 	close(work)
 	wg.Wait()
+	if len(notRun) > 0 {
+		fmt.Fprintf(out, "FAIL: the time of the run was over, and these tests were not started: %s\n", strings.Join(notRun, " "))
+	}
 	if code == 0 {
 		fmt.Fprintln(out, "PASS")
 	} else {
@@ -171,7 +199,7 @@ func TestEveryTestIsInOneProcess(t *testing.T) {
 }
 
 // One process runs the tests where there is no engine, where some tests are
-// asked for, and where the variable says one.
+// asked for, where they share an emulator, and where the variable says one.
 func TestWhenTheTestsAreRunByOneProcess(t *testing.T) {
 	run := flag.Lookup("test.run")
 	before := run.Value.String()
@@ -179,6 +207,7 @@ func TestWhenTheTestsAreRunByOneProcess(t *testing.T) {
 	t.Setenv("TFBRAID_TEST_ENGINE", "tofu")
 	t.Setenv(processesVariable, "3")
 	run.Value.Set("")
+	t.Setenv("TFBRAID_TEST_MOTO", "")
 	if n := processes(); n != 3 && !ofMeasuring() {
 		t.Errorf("%d processes", n)
 	}
@@ -187,6 +216,11 @@ func TestWhenTheTestsAreRunByOneProcess(t *testing.T) {
 		t.Errorf("%d processes for -test.run", n)
 	}
 	run.Value.Set("")
+	t.Setenv("TFBRAID_TEST_MOTO", "http://127.0.0.1:5000")
+	if n := processes(); n != 1 {
+		t.Errorf("%d processes that share an emulator", n)
+	}
+	t.Setenv("TFBRAID_TEST_MOTO", "")
 	os.Unsetenv("TFBRAID_TEST_ENGINE")
 	if n := processes(); n != 1 {
 		t.Errorf("%d processes without an engine", n)
@@ -214,7 +248,7 @@ echo PASS
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if code := inProcesses(binary, 2, &out); code != 1 {
+	if code := inProcesses(binary, 2, time.Minute, &out); code != 1 {
 		t.Errorf("exit %d\n%s", code, out.String())
 	}
 	said := out.String()
@@ -229,6 +263,47 @@ echo PASS
 	slices.Sort(got)
 	if want := []string{"^(TestA|TestB|TestC|TestD)$", "^(TestE|TestF|TestG|TestH)$", "^(TestI)$"}; !slices.Equal(got, want) {
 		t.Errorf("run: %q", got)
+	}
+}
+
+// hangsForTheSplit is set in the process in which TestThatHangsForTheSplit
+// hangs.
+const hangsForTheSplit = "TFBRAID_TEST_HANG"
+
+func TestThatHangsForTheSplit(t *testing.T) {
+	if os.Getenv(hangsForTheSplit) == "" {
+		t.Skip("run by TestAHangIsSaidByItsProcess")
+	}
+	time.Sleep(time.Hour)
+}
+
+// A test that hangs is ended by the timeout of its own process, before that of
+// the run: what that process printed, its name and the stacks, is printed by
+// the run, and no part is started after it.
+func TestAHangIsSaidByItsProcess(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The list is made up, and a process that runs tests is the real one.
+	binary := filepath.Join(t.TempDir(), "tests")
+	script := "#!/bin/sh\nfor a in \"$@\"; do case $a in -test.list=*) printf 'TestThatHangsForTheSplit\\nTestB\\nTestC\\nTestD\\nTestE\\n'; exit 0 ;; esac; done\n" +
+		hangsForTheSplit + "=1 exec '" + self + "' \"$@\"\n"
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	const timeout = 20 * time.Second
+	start := time.Now()
+	code := inProcesses(binary, 1, timeout, &out)
+	if took := time.Since(start); code != 1 || took >= timeout {
+		t.Errorf("exit %d after %s", code, took)
+	}
+	said := out.String()
+	for _, want := range []string{"panic: test timed out after", "TestThatHangsForTheSplit (", "goroutine ", "in the process of TestThatHangsForTheSplit TestB TestC TestD", "were not started: TestE\n"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("%q is not in what was printed:\n%s", want, said)
+		}
 	}
 }
 

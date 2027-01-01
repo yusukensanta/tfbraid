@@ -50,7 +50,7 @@ func TestMain(m *testing.M) {
 	if !ok {
 		flag.Parse()
 		if n := processes(); n > 1 {
-			os.Exit(inProcesses(os.Args[0], n, os.Stdout))
+			os.Exit(inProcesses(os.Args[0], n, timeoutOfRun(), os.Stdout))
 		}
 		code := m.Run()
 		// No test may have left a finding that blocks without a next
