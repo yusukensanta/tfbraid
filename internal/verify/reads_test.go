@@ -81,3 +81,27 @@ func TestShownRead(t *testing.T) {
 		}
 	}
 }
+
+// A type to which a policy gives no single name gets no key of an empty type.
+func TestReadOfATypeWithoutOneName(t *testing.T) {
+	builtin, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// aws_alb is another name for aws_lb, so a type that is another name for
+	// it has a chain, which only the two files together show.
+	repository, err := Parse([]byte("version: 1\nrules:\n  - type: aws_iam_role\n    same_as: aws_alb\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Merge(builtin, repository)
+	if _, ok := p.Kind("aws_iam_role"); ok {
+		t.Fatal("the type has one name")
+	}
+	if claims := p.Read("aws", "aws_iam_role", "app", true, "IAM"); len(claims) != 0 {
+		t.Errorf("claims %v", claims)
+	}
+	if claims := p.ReadTogether("aws", "aws_iam_role", []string{"a", "b"}, []string{"1", "2"}, "IAM"); len(claims) != 0 {
+		t.Errorf("claims %v", claims)
+	}
+}

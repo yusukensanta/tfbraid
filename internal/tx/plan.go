@@ -844,6 +844,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if died := watch.proxy.Err(); died != nil {
 			return p, errtext.Errorf("proxy: observe: the proxy stopped during the plan, which is therefore not used: %w", died)
 		}
+		err = watch.reached(err, logf)
 	}
 	if err != nil {
 		return p, explain(strangeInHead, err)
@@ -943,7 +944,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	// Without a plan with refresh, nothing was to be seen.
 	if watch != nil && in.Final != nil {
-		watch.add(&found, p.policy, logf)
+		watch.add(&found, in, p.policy, logf)
 	}
 	for _, c := range found.Claims {
 		rep.Footprint = append(rep.Footprint, report.Key{Key: p.shown.Claim(c.Key, c.Reason), Mode: string(c.Mode), Reason: c.Reason})

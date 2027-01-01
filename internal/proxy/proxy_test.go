@@ -226,7 +226,7 @@ func TestServersAreVerified(t *testing.T) {
 		name   string
 		bundle []byte
 		status int
-	}{{"those of the system", nil, http.StatusBadGateway}, {"a bundle without it", other, http.StatusBadGateway}, {"a bundle with it", own, http.StatusOK}} {
+	}{{"those of the system", nil, statusCertificate}, {"a bundle without it", other, statusCertificate}, {"a bundle with it", own, http.StatusOK}} {
 		p := start(t, Options{Bundle: c.bundle})
 		transport := p.opt.Transport.(*http.Transport)
 		transport.Proxy = nil

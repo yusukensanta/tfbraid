@@ -16,7 +16,8 @@ While tfbraid plans with refresh, in `plan`, `apply`, `rollback`, and
 `reconcile -apply`, the engine gets `HTTPS_PROXY` and `AWS_CA_BUNDLE` for a
 proxy that tfbraid runs itself, in the job, on loopback. The certificate
 authority is made for that one run, and its key is never on disk. The bundle has
-that certificate and what the job trusted before: the file of `AWS_CA_BUNDLE`,
+that certificate, which is good for the names of AWS only and for 12 hours, and
+what the job trusted before: the file of `AWS_CA_BUNDLE`,
 or else the certificates of the system. An `HTTPS_PROXY` of the job is used for
 the way out, and its `NO_PROXY` as well: the engine of that plan is given none,
 so that it cannot lead around the proxy. The proxy verifies the servers with the
@@ -36,8 +37,13 @@ r real:aws/aws_iam_role/hmac:3f2a91c07d5b8e14
 The ID of an object that was read is always written as a digest, because a
 request does not say whether the configuration marks the value as sensitive.
 The coordinator stores the key with the ID as it is, so that it meets the key of
-a write. So where a data source looks something up by a sensitive value, such as
-a role name that the configuration marks sensitive, the coordinator holds it.
+a write. Where the ID is a value that the plan or the state marks as sensitive,
+or has such a value as a part between `/` and `:`, no key is made of it: the
+change holds the whole state, as when a write would need a sensitive value. An
+ID that nothing marks as sensitive is stored as it is, as for the keys of writes.
+
+One run keeps at most 3000 objects. A plan that reads more holds the whole
+state, and the reason of its key `*` says how many objects its calls named.
 
 The log has one line for each run:
 
@@ -45,17 +51,40 @@ The log has one line for each run:
 tfbraid: proxy: observe: 12 calls of the plan were seen, of which 3 could not be decoded, and 1 connections to other hosts were passed on unread. ...
 ```
 
+It warns where the plan has resources or data sources of the `aws` provider and
+no call of it came through. Where calls could not be sent on, it says how many
+and why, and a plan that fails then says that the proxy could not reach AWS. The
+provider sends a call again after a network error, as it does without the proxy,
+so such a plan can take minutes to fail.
+
 ## What it does not see
 
 What is not seen adds nothing to the read set; nothing else gets weaker.
 
+- **Code of the change.** What runs during the plan, such as the program of an
+  `external` data source, can call AWS without the proxy. Such reads are not
+  seen.
+- **Lookups by name or tag in EC2.** A `data "aws_security_group"` by its name,
+  or a `data "aws_subnet"` by its tags, is one filtered call with no later call
+  by ID, and the read set gets nothing for it. Where the provider goes on to ask
+  for the object by its ID, as `data "aws_vpc"` does, that call is seen.
+- **A child that is created beside a listing.** A call that lists what an object
+  has, such as `ListAttachedRolePolicies`, `DescribeSecurityGroupRules`, or the
+  listing of a bucket, reads the object. A change that only adds a child shares
+  the object with readers, so the two do not wait for each other.
 - Providers other than AWS, and services of AWS other than the four.
-- A call that names no object by its ID or name, such as a search by tags. A
-  provider often reads the object by its ID afterwards, and that call is seen.
 - Endpoints over plain HTTP or on the machine itself, such as an emulator at
   `http://127.0.0.1:5000`; VPC endpoints and directory buckets of S3; a
   provider block with `https_proxy` or `no_proxy`.
 - Writes during the apply: the proxy does not run then, and it refuses no call.
+
+## Who can use the proxy
+
+The password of the proxy is in `HTTPS_PROXY` of the engine of that plan, so
+every program that the engine starts has it. Whoever holds it can send calls
+through the proxy, which adds reads, up to the limit above, and can open a
+tunnel from the job to a host that the job can reach, but not to the machine
+itself or its link. It cannot take a read away.
 
 ## What can fail with it
 

@@ -3,9 +3,11 @@ package tx
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"io/fs"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -21,19 +23,65 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
-type toEmulator string
+// routeOut says why this machine could reach another one. No setting of an
+// environment keeps an engine at home: a provider block with no_proxy or
+// https_proxy goes wherever it says. So a test that runs the AWS provider runs
+// only where there is no way out at all (e2e/observe.sh).
+func routeOut(interfaces []net.Interface) error {
+	for _, i := range interfaces {
+		if i.Flags&net.FlagUp != 0 && i.Flags&net.FlagLoopback == 0 {
+			return fmt.Errorf("the interface %s is up: a test with the AWS provider must not be able to reach AWS. Run it with e2e/observe.sh", i.Name)
+		}
+	}
+	return nil
+}
 
-// RoundTrip sends a call for AWS to the emulator, with its Host as it was.
-func (e toEmulator) RoundTrip(r *http.Request) (*http.Response, error) {
-	out := r.Clone(r.Context())
-	out.URL.Scheme, out.URL.Host = "http", string(e)
-	return http.DefaultTransport.RoundTrip(out)
+// dialLoopback dials an address of loopback, and nothing else.
+func dialLoopback(ctx context.Context, network, address string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return nil, fmt.Errorf("the test dials loopback alone, not %q", address)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, network, address)
+}
+
+// toEmulator sends a call for AWS to the emulator, with its Host as it was.
+func toEmulator(emulator string) http.RoundTripper {
+	transport := &http.Transport{DialContext: dialLoopback} // and no proxy
+	return answering(func(r *http.Request) (*http.Response, error) {
+		out := r.Clone(r.Context())
+		out.URL.Scheme, out.URL.Host = "http", emulator
+		return transport.RoundTrip(out)
+	})
+}
+
+func TestTheGuardsOfTheEmulator(t *testing.T) {
+	up, loopback := net.FlagUp, net.FlagUp|net.FlagLoopback
+	if err := routeOut([]net.Interface{{Name: "lo", Flags: loopback}, {Name: "eth0"}}); err != nil {
+		t.Error(err)
+	}
+	if err := routeOut([]net.Interface{{Name: "lo", Flags: loopback}, {Name: "eth0", Flags: up}}); err == nil {
+		t.Error("a machine with a way out was taken")
+	}
+	for _, address := range []string{"192.0.2.1:443", "sts.amazonaws.com:443"} {
+		if c, err := dialLoopback(ctx, "tcp", address); err == nil || !strings.Contains(err.Error(), "loopback alone") {
+			t.Error(address, c, err)
+		}
+	}
+	r, err := http.NewRequest("GET", "https://sts.amazonaws.com/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := toEmulator("192.0.2.1:80").RoundTrip(r); err == nil || !strings.Contains(err.Error(), "loopback alone") {
+		t.Errorf("the stand-in left the machine: %v", err)
+	}
 }
 
 // emulatedAWS makes moto, which TFBRAID_TEST_MOTO names, the whole of AWS for
 // this test: for the engines that are not observed, through a proxy of the
-// job that stands for the internet, and for the proxy of tfbraid. Nothing of
-// the test can reach AWS.
+// job that stands for the internet, and for the proxy of tfbraid. It refuses
+// to run where anything else could be reached.
 func emulatedAWS(t *testing.T) {
 	t.Helper()
 	moto := os.Getenv("TFBRAID_TEST_MOTO")
@@ -44,6 +92,13 @@ func emulatedAWS(t *testing.T) {
 	if host, _, err := net.SplitHostPort(moto); err != nil || !net.ParseIP(host).IsLoopback() {
 		t.Fatalf("TFBRAID_TEST_MOTO must be an address of loopback, not %q", moto)
 	}
+	interfaces, err := net.Interfaces()
+	if err == nil {
+		err = routeOut(interfaces)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	nowhere := func(context.Context, string) (net.Conn, error) { return nil, errors.New("not part of the test") }
 	stands := proxy.Options{Transport: toEmulator(moto), Dial: nowhere}
 	internet, err := proxy.Start(stands)
@@ -52,29 +107,48 @@ func emulatedAWS(t *testing.T) {
 	}
 	t.Cleanup(internet.Close)
 	bundle := filepath.Join(t.TempDir(), "internet.pem")
-	roots, err := os.ReadFile("/etc/ssl/certs/ca-certificates.crt")
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.WriteFile(bundle, internet.Certificate(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(bundle, slices.Concat(internet.Certificate(), roots), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	const dead = "http://127.0.0.1:1"
 	for name, value := range map[string]string{
 		"HTTPS_PROXY": internet.URL(), "https_proxy": internet.URL(), "AWS_CA_BUNDLE": bundle,
-		// Where init fetches a provider from, if there is no mirror.
-		"NO_PROXY": "registry.opentofu.org,registry.terraform.io,releases.hashicorp.com,github.com,objects.githubusercontent.com", "no_proxy": "",
+		"HTTP_PROXY": dead, "http_proxy": dead, "ALL_PROXY": dead, "all_proxy": dead, "NO_PROXY": "", "no_proxy": "",
 		"AWS_ACCESS_KEY_ID": "AKIAIOSFODNN7EXAMPLE", "AWS_SECRET_ACCESS_KEY": "secret-canary-key", "AWS_SESSION_TOKEN": "session-canary-token",
-		"AWS_REGION": "us-east-1", "AWS_PROFILE": "", "AWS_CONFIG_FILE": os.DevNull, "AWS_SHARED_CREDENTIALS_FILE": os.DevNull,
-		"AWS_EC2_METADATA_DISABLED": "true", "AWS_ENDPOINT_URL": "",
+		"AWS_REGION": "us-east-1", "AWS_CONFIG_FILE": os.DevNull, "AWS_SHARED_CREDENTIALS_FILE": os.DevNull,
+		"AWS_EC2_METADATA_DISABLED": "true", "AWS_MAX_ATTEMPTS": "1",
 	} {
 		t.Setenv(name, value)
 	}
 	for _, name := range []string{"AWS_ENDPOINT_URL", "AWS_PROFILE"} {
-		os.Unsetenv(name) // t.Setenv above puts it back
+		t.Setenv(name, "") // which puts back what was there
+		os.Unsetenv(name)
 	}
 	old := proxyOptions
 	proxyOptions = func() proxy.Options { return stands }
 	t.Cleanup(func() { proxyOptions = old })
+}
+
+// inEmulator puts a bucket or an object into moto.
+func inEmulator(t *testing.T, path string) {
+	t.Helper()
+	r, err := http.NewRequest("PUT", "http://s3.amazonaws.com"+path, strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(path, "/") == 1 {
+		r.Body, r.ContentLength = nil, 0
+	}
+	// An unsigned request; moto takes it for the account of any key.
+	r.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=0")
+	answer, err := toEmulator(strings.TrimPrefix(os.Getenv("TFBRAID_TEST_MOTO"), "http://")).RoundTrip(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.Body.Close()
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("PUT %s: %s", path, answer.Status)
+	}
 }
 
 // An object that a data source reads is in the read set, and the read conflicts
@@ -94,6 +168,10 @@ func TestObserveDataSourceRead(t *testing.T) {
   })
 }
 `
+	}
+	// An object for the reader to look up, made in the emulator itself.
+	for _, path := range []string{"/" + name + "-hidden", "/" + name + "-hidden/dir/hidden-key"} {
+		inEmulator(t, path)
 	}
 	f := newFixture(t, ".", "", map[string]string{
 		"main.tf": `terraform {
@@ -192,6 +270,51 @@ resource "aws_iam_user" "reader" {
 		t.Errorf("observing changed the digest of the plan")
 	}
 
+	// A data source that looks something up by a value that is marked sensitive:
+	// no key with the value, and the whole state.
+	f.branch("sensitive", map[string]string{"hidden.tf": `variable "bucket" {
+  default   = "` + name + `-hidden"
+  sensitive = true
+}
+variable "key" {
+  default   = "dir/hidden-key"
+  sensitive = true
+}
+data "aws_s3_object" "hidden" {
+  bucket = var.bucket
+  key    = var.key
+}
+resource "aws_iam_user" "hidden" {
+  name = "` + name + `-h"
+  tags = { etag = nonsensitive(data.aws_s3_object.hidden.etag) }
+}
+`})
+	hidden, err := Plan(ctx, options("sensitive", true))
+	if err != nil {
+		t.Fatalf("plan: %v\n%s", err, log.String())
+	}
+	at = slices.IndexFunc(hidden.Footprint, func(k report.Key) bool { return k.Key == "*" })
+	if at < 0 || !strings.Contains(hidden.Footprint[at].Reason, "marked sensitive") ||
+		slices.ContainsFunc(hidden.Footprint, func(k report.Key) bool { return strings.HasPrefix(k.Key, "real:aws/aws_s3") }) {
+		t.Errorf("a sensitive lookup: %+v\n%s", hidden.Footprint, log.String())
+	}
+
+	// Calls that the proxy cannot send on end the plan with an error that says
+	// so.
+	working := proxyOptions
+	proxyOptions = func() proxy.Options {
+		return proxy.Options{Transport: answering(func(*http.Request) (*http.Response, error) {
+			// A certificate that fails: the provider does not send the call
+			// again, so that the test does not wait for its retries.
+			return nil, &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
+		})}
+	}
+	_, err = Plan(ctx, options("reader", true))
+	proxyOptions = working
+	if err == nil || !strings.Contains(err.Error(), "the proxy could not reach AWS") {
+		t.Errorf("AWS was not reached: %v", err)
+	}
+
 	// Nothing of a header or a body is stored or reported.
 	doc, err := json.Marshal([]report.Report{written, with})
 	if err != nil {
@@ -248,7 +371,8 @@ func TestNoProxyWithoutObserve(t *testing.T) {
 	if on := plan(true); started != 1 || !bytes.Equal(on, off) {
 		t.Errorf("started %d times\n%s\n%s", started, on, off)
 	}
-	if !strings.Contains(log.String(), "no call of the plan came through the proxy") {
-		t.Errorf("an observation of nothing is not said:\n%s", log.String())
+	// Nothing of this plan is of the aws provider, so there is no warning.
+	if !strings.Contains(log.String(), "proxy: observe: 0 calls") || strings.Contains(log.String(), "came through the proxy") {
+		t.Errorf("the log of an observation:\n%s", log.String())
 	}
 }

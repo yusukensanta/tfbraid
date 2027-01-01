@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,11 +17,15 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	tfjson "github.com/hashicorp/terraform-json"
+
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/proxy"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
@@ -149,25 +154,26 @@ exit $status
 	}
 }
 
-// The log says how many calls could not be decoded and how many connections
-// were passed on unread.
-func TestObservationIsCounted(t *testing.T) {
+// observing is an observation without an engine, what a client of it sends
+// with, and the log. No call leaves the test.
+func observing(t *testing.T, transport http.RoundTripper) (*observation, *http.Client, *bytes.Buffer, func(string, ...any)) {
+	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	withProxyOptions(t, proxy.Options{
-		Transport: toEmulator("unused.invalid"), // no call reaches it: see the status below
+		Transport: transport,
 		Dial: func(context.Context, string) (net.Conn, error) {
 			return net.Dial("tcp", server.Listener.Addr().String())
 		},
 	})
 	t.Setenv("AWS_CA_BUNDLE", "")
-	var log bytes.Buffer
-	opt := PlanOptions{Dir: t.TempDir(), Log: &log}
+	log := &bytes.Buffer{}
+	opt := PlanOptions{Dir: t.TempDir(), Log: log}
 	o, err := opt.observe(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer o.proxy.Close()
+	t.Cleanup(o.proxy.Close)
 	at, err := url.Parse(o.proxy.URL())
 	if err != nil {
 		t.Fatal(err)
@@ -175,25 +181,160 @@ func TestObservationIsCounted(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(o.proxy.Certificate())
 	roots.AddCert(server.Certificate())
-	transport := &http.Transport{Proxy: http.ProxyURL(at), TLSClientConfig: &tls.Config{RootCAs: roots}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport}
+	through := &http.Transport{Proxy: http.ProxyURL(at), TLSClientConfig: &tls.Config{RootCAs: roots}}
+	t.Cleanup(through.CloseIdleConnections)
+	return o, &http.Client{Transport: through}, log, opt.logf
+}
+
+type answering func(*http.Request) (*http.Response, error)
+
+func (a answering) RoundTrip(r *http.Request) (*http.Response, error) { return a(r) }
+
+var fine = answering(func(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+})
+
+func get(t *testing.T, c *http.Client, address string) {
+	t.Helper()
+	answer, err := c.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer.Body.Close()
+}
+
+func builtinPolicy(t *testing.T) *verify.Policy {
+	t.Helper()
+	policy, err := verify.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return policy
+}
+
+// someClaim is the footprint of a change that writes one thing.
+func someClaim() discover.Result {
+	return discover.Result{Claims: []footprint.Claim{{Key: footprint.Addr("aws_iam_user.a"), Mode: footprint.Write}}}
+}
+
+// The log says how many calls could not be decoded and how many connections
+// were passed on unread.
+func TestObservationIsCounted(t *testing.T) {
+	o, client, log, logf := observing(t, fine)
 	// A call that names no object, and a host that is not decoded.
-	for _, address := range []string{"https://iam.amazonaws.com/?Action=ListRoles", "https://example.com/"} {
-		answer, err := client.Get(address)
+	get(t, client, "https://iam.amazonaws.com/?Action=ListRoles")
+	get(t, client, "https://example.com/")
+	found := discover.Result{}
+	o.add(&found, discover.Input{}, builtinPolicy(t), logf)
+	const want = "1 calls of the plan were seen, of which 1 could not be decoded, and 1 connections to other hosts were passed on unread"
+	if !strings.Contains(log.String(), want) || len(found.Claims) != 0 {
+		t.Errorf("%v\n%s", found.Claims, log.String())
+	}
+}
+
+// More reads than are kept hold the whole state, and the report says why.
+func TestTooManyReadsHoldTheWholeState(t *testing.T) {
+	o, client, log, logf := observing(t, fine)
+	for i := range 4 {
+		form := url.Values{"Action": {"DescribeInstances"}}
+		for j := range 1000 {
+			form.Set("InstanceId."+strconv.Itoa(j+1), "i-"+strconv.Itoa(i*1000+j))
+		}
+		answer, err := client.PostForm("https://ec2.us-east-1.amazonaws.com/", form)
 		if err != nil {
 			t.Fatal(err)
 		}
 		answer.Body.Close()
 	}
-	policy, err := verify.Builtin()
-	if err != nil {
-		t.Fatal(err)
+	found := someClaim()
+	o.add(&found, discover.Input{}, builtinPolicy(t), logf)
+	want := "read by the plan: more than " + strconv.Itoa(proxy.MaxReads) + " objects were read, of 4000 that its calls named, so the whole state is held"
+	if len(found.Claims) != 2 || found.Claims[1].Key != footprint.All || found.Claims[1].Mode != footprint.Write || found.Claims[1].Reason != want {
+		t.Errorf("%d claims, the last %+v", len(found.Claims), found.Claims[len(found.Claims)-1])
 	}
-	found := discover.Result{}
-	o.add(&found, policy, opt.logf)
-	const want = "1 calls of the plan were seen, of which 1 could not be decoded, and 1 connections to other hosts were passed on unread"
-	if !strings.Contains(log.String(), want) || len(found.Claims) != 0 {
-		t.Errorf("%v\n%s", found.Claims, log.String())
+	if !strings.Contains(log.String(), "so the whole state is held") {
+		t.Error(log.String())
+	}
+}
+
+// An object that is named by a value which is marked sensitive gets no key,
+// and the whole state is held, as layer 1 does it.
+func TestSensitiveReadHoldsTheWholeState(t *testing.T) {
+	marked := func(attribute, value string) *tfjson.Plan {
+		return &tfjson.Plan{PriorState: &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
+			Resources: []*tfjson.StateResource{{
+				AttributeValues: map[string]any{attribute: value, "region": "us-east-1"},
+				SensitiveValues: json.RawMessage(`{"` + attribute + `": true}`),
+			}},
+		}}}}
+	}
+	for name, c := range map[string]struct {
+		address string
+		plan    *tfjson.Plan
+		held    bool
+	}{
+		"a bucket":                {"https://Hidden-Bucket.s3.amazonaws.com/", marked("bucket", "hidden-bucket"), true},
+		"an object key":           {"https://logs.s3.amazonaws.com/a/hidden.txt", marked("key", "a/hidden.txt"), true},
+		"a part of an object key": {"https://logs.s3.amazonaws.com/a/hidden.txt", marked("key", "hidden.txt"), true},
+		"a part of an ARN":        {"https://iam.amazonaws.com/?Action=GetPolicy&PolicyArn=arn:aws:iam::1:policy/hidden", marked("name", "hidden"), true},
+		"a role":                  {"https://iam.amazonaws.com/?Action=GetRole&RoleName=hidden", marked("name", "hidden"), true},
+		"a variable": {"https://iam.amazonaws.com/?Action=GetRole&RoleName=hidden", &tfjson.Plan{
+			Variables: map[string]*tfjson.PlanVariable{"r": {Value: "hidden"}},
+			Config:    &tfjson.Config{RootModule: &tfjson.ConfigModule{Variables: map[string]*tfjson.ConfigVariable{"r": {Sensitive: true}}}},
+		}, true},
+		"a part of a name alone": {"https://iam.amazonaws.com/?Action=GetRole&RoleName=hidden-role", marked("name", "hidden"), false},
+		"another value":          {"https://iam.amazonaws.com/?Action=GetRole&RoleName=app", marked("name", "hidden"), false},
+	} {
+		o, client, log, logf := observing(t, fine)
+		get(t, client, c.address)
+		found := someClaim()
+		o.add(&found, discover.Input{Final: c.plan}, builtinPolicy(t), logf)
+		held := slices.ContainsFunc(found.Claims, func(c footprint.Claim) bool { return c.Key == footprint.All })
+		if held != c.held {
+			t.Errorf("%s: held %t: %+v", name, held, found.Claims)
+		}
+		if c.held && (len(found.Claims) != 2 || strings.Contains(strings.ToLower(log.String()+found.Claims[1].Reason), "hidden")) {
+			t.Errorf("%s: the value is in a claim or in the log: %+v\n%s", name, found.Claims, log.String())
+		}
+	}
+}
+
+// A plan with resources of AWS of which no call came through is said.
+func TestWarningOfAWSWithoutACall(t *testing.T) {
+	plan := func(provider string) *tfjson.Plan {
+		return &tfjson.Plan{PriorState: &tfjson.State{Values: &tfjson.StateValues{RootModule: &tfjson.StateModule{
+			ChildModules: []*tfjson.StateModule{{Resources: []*tfjson.StateResource{{ProviderName: provider}}}},
+		}}}}
+	}
+	for provider, warned := range map[string]bool{"registry.opentofu.org/hashicorp/aws": true, "terraform.io/builtin/terraform": false} {
+		o, client, log, logf := observing(t, fine)
+		get(t, client, "https://example.com/") // a tunnel is no call of AWS
+		found := someClaim()
+		o.add(&found, discover.Input{Final: plan(provider)}, builtinPolicy(t), logf)
+		if got := strings.Contains(log.String(), "no call of it came through the proxy"); got != warned {
+			t.Errorf("%s: warned %t\n%s", provider, got, log.String())
+		}
+	}
+}
+
+// A plan that failed where calls to AWS could not be sent on says so.
+func TestPlanThatCouldNotReachAWS(t *testing.T) {
+	o, client, log, logf := observing(t, answering(func(*http.Request) (*http.Response, error) {
+		return nil, &net.OpError{Op: "dial", Err: errors.New("secret-host.example refused")}
+	}))
+	failed := errors.New("the engine failed")
+	if err := o.reached(failed, logf); err != failed || log.Len() != 0 {
+		t.Errorf("without a failure: %v %s", err, log.String())
+	}
+	get(t, client, "https://iam.amazonaws.com/secret-path")
+	err := o.reached(failed, logf)
+	if !errors.Is(err, failed) || !strings.Contains(err.Error(), "the proxy could not reach AWS (1 calls did not connect") {
+		t.Errorf("%v", err)
+	}
+	if got := log.String() + err.Error(); strings.Count(log.String(), "\n") != 1 || strings.Contains(got, "secret") || strings.Contains(got, "amazonaws") {
+		t.Errorf("the log: %s", got)
+	}
+	if err := o.reached(nil, logf); err != nil {
+		t.Errorf("a plan that ended well: %v", err)
 	}
 }

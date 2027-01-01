@@ -30,11 +30,37 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 )
+
+// MaxReads is how many different objects one run keeps. Each becomes claims in
+// the report and, at an apply, in the coordinator, where the conflict check of
+// every other transaction reads them. 3000 reads are at most some 12,000
+// claims, about what DESIGN.md 13.5 has measured for 2,000 writes (2.2 MB, under
+// a quarter of a second to reserve). A run that reads more holds the whole
+// state.
+const MaxReads = 3000
+
+const (
+	// maxID is the longest name or ID that is kept. No object of the services
+	// that are decoded has a longer one: an ARN has 2048 characters at most.
+	maxID = 2048
+	// maxLeaves bounds the certificates that are kept for hosts.
+	maxLeaves = 256
+	// lifetime is how long the certificates of a run are good. It is twice the
+	// longest job on a runner that GitHub hosts; a plan that runs longer fails
+	// with a certificate error.
+	lifetime = 12 * time.Hour
+)
+
+// formDeadline is how long a client has to send the body of a call that is
+// decoded. A test shortens it.
+var formDeadline = 30 * time.Second
 
 // Options says how the proxy reaches the servers. The zero value goes by the
 // environment of this process.
@@ -52,6 +78,9 @@ type Options struct {
 	// Listen opens the listener. Nil listens on loopback. It is for a test of
 	// a proxy that cannot start or dies.
 	Listen func() (net.Listener, error)
+	// Resolve returns the addresses of a host, to refuse those of this
+	// machine. Nil asks the system.
+	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 // Seen is what a proxy saw while it ran.
@@ -62,7 +91,26 @@ type Seen struct {
 	// connections that were passed on unread. Unknown are the calls among
 	// Calls that could not be decoded, and every tunnel is unknown too.
 	Calls, Unknown, Tunnels int
+	// Over says that more than MaxReads objects were read, so that Reads does
+	// not have them all. Named counts the objects that the calls named, a
+	// repeated one each time.
+	Over  bool
+	Named int
+	// Failures are the requests and tunnels that did not reach their server.
+	Failures Failures
 }
+
+// Failures counts what did not reach its server, by why. Nothing of a host or
+// a path is kept.
+type Failures struct {
+	// Dial, Certificate, Timeout, and Other are of intercepted calls, which
+	// are calls to AWS. Tunnel is of connections that would have been passed
+	// on unread.
+	Dial, Certificate, Timeout, Other, Tunnel int
+}
+
+// AWS is the number of failures of calls to AWS.
+func (f Failures) AWS() int { return f.Dial + f.Certificate + f.Timeout + f.Other }
 
 // Proxy is one run of the proxy. Close ends it.
 type Proxy struct {
@@ -115,6 +163,11 @@ func Start(opt Options) (*Proxy, error) {
 	if p.opt.Dial == nil {
 		p.opt.Dial = func(ctx context.Context, address string) (net.Conn, error) {
 			return dialByEnvironment(ctx, roots, address)
+		}
+	}
+	if p.opt.Resolve == nil {
+		p.opt.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
 	}
 	if p.opt.Listen == nil {
@@ -222,6 +275,14 @@ func (p *Proxy) track(c net.Conn) bool {
 	return true
 }
 
+// drop closes a connection and forgets it.
+func (p *Proxy) drop(c net.Conn) error {
+	p.mu.Lock()
+	delete(p.open, c)
+	p.mu.Unlock()
+	return c.Close()
+}
+
 func (p *Proxy) makeCA() error {
 	var err error
 	if p.caKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
@@ -232,7 +293,9 @@ func (p *Proxy) makeCA() error {
 	}
 	template := &x509.Certificate{
 		SerialNumber: serial(), Subject: pkix.Name{CommonName: "tfbraid proxy, one run"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(lifetime),
+		// Good for the names of AWS alone, whoever holds it.
+		PermittedDNSDomainsCritical: true, PermittedDNSDomains: []string{".amazonaws.com", ".amazonaws.com.cn", ".api.aws"},
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
 		KeyUsage: x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -272,6 +335,9 @@ func (p *Proxy) leaf(host string) (*tls.Certificate, error) {
 		return nil, err
 	}
 	c := &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: p.leafKey}
+	if len(p.leaves) >= maxLeaves {
+		clear(p.leaves)
+	}
 	p.leaves[host] = c
 	return c, nil
 }
@@ -293,10 +359,17 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host = normalHost(host)
+	if p.local(r.Context(), host) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	var server net.Conn
 	intercept := port == "443" && serviceOf(host).name != ""
 	if !intercept {
 		if server, err = p.opt.Dial(r.Context(), r.Host); err != nil {
+			p.mu.Lock()
+			p.seen.Failures.Tunnel++
+			p.mu.Unlock()
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -318,7 +391,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		client.Close()
+		p.drop(client)
 		if server != nil {
 			server.Close()
 		}
@@ -332,7 +405,7 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		from = io.MultiReader(bytes.NewReader(slices.Clone(early)), client)
 	}
 	if intercept {
-		conn := tls.Server(&toHost{Conn: client, reader: from, host: host}, &tls.Config{
+		conn := tls.Server(&toHost{Conn: client, reader: from, host: host, p: p}, &tls.Config{
 			NextProtos:     []string{"http/1.1"},
 			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return p.leaf(host) },
 		})
@@ -347,22 +420,37 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	p.seen.Tunnels++
 	p.mu.Unlock()
 	if !p.track(server) {
-		client.Close()
+		p.drop(client)
 		return
 	}
 	go func() {
-		defer client.Close()
-		defer server.Close()
+		defer p.drop(client)
+		defer p.drop(server)
 		both := make(chan struct{}, 2)
 		go func() { io.Copy(server, from); closeWrite(server); both <- struct{}{} }()
 		go func() { io.Copy(client, server); closeWrite(client); both <- struct{}{} }()
 		<-both
 		<-both
-		p.mu.Lock()
-		delete(p.open, client)
-		delete(p.open, server)
-		p.mu.Unlock()
 	}()
+}
+
+// local reports whether a host is this machine or its link: a tunnel to it
+// would give whoever has the password a way to what listens there only for this
+// machine. A name that cannot be resolved here is not local: it is dialled by
+// the proxy of the job, or not at all.
+func (p *Proxy) local(ctx context.Context, host string) bool {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return localAddr(addr)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	addrs, err := p.opt.Resolve(ctx, host)
+	return err == nil && slices.ContainsFunc(addrs, localAddr)
+}
+
+func localAddr(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsLoopback() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast()
 }
 
 func closeWrite(c net.Conn) {
@@ -381,16 +469,24 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	// What is recorded is decoded by the host that the client asked to be
+	// connected to, and the request goes on with the Host that it has. So the
+	// two have to be one, or a call would read one object and be recorded as
+	// another.
+	if !sameHost(r.Host, host) || r.TLS != nil && r.TLS.ServerName != "" && normalHost(r.TLS.ServerName) != host {
+		w.WriteHeader(http.StatusMisdirectedRequest)
+		return
+	}
+	control := http.NewResponseController(w)
+	until := time.Now().Add(formDeadline)
+	control.SetReadDeadline(until)
 	reads, known := decode(host, r)
-	p.mu.Lock()
-	p.seen.Calls++
-	if !known {
-		p.seen.Unknown++
+	// A deadline that has passed stays: what was not sent is not waited for
+	// after the answer either.
+	if time.Now().Before(until) {
+		control.SetReadDeadline(time.Time{})
 	}
-	for _, read := range reads {
-		p.reads[read] = true
-	}
-	p.mu.Unlock()
+	p.note(reads, known)
 	(&httputil.ReverseProxy{
 		Transport: p.opt.Transport, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
 		Rewrite: func(to *httputil.ProxyRequest) {
@@ -398,8 +494,75 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			to.Out.URL.RawQuery = to.In.URL.RawQuery // Rewrite drops what it cannot parse
 			to.Out.Host = to.In.Host
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// Not one that the client gave up.
+			status := http.StatusBadGateway
+			if r.Context().Err() == nil {
+				status = p.failed(err)
+			}
+			w.WriteHeader(status)
+		},
 	}).ServeHTTP(w, r)
+}
+
+func (p *Proxy) note(reads []Read, known bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.seen.Calls++
+	if !known {
+		p.seen.Unknown++
+	}
+	for _, read := range reads {
+		p.seen.Named++
+		switch {
+		case p.reads[read]:
+		case len(p.reads) < MaxReads:
+			p.reads[read] = true
+		default:
+			p.seen.Over = true
+		}
+	}
+}
+
+// statusCertificate answers for a server whose certificate failed.
+const statusCertificate = 495
+
+// failed counts why a call did not reach AWS, and returns the status that
+// answers it. The SDK sends a call again after a 502, as it does after a
+// network error without the proxy. It does not for a certificate that fails,
+// and with the proxy between it must not either: a plan would go on for many
+// minutes.
+func (p *Proxy) failed(err error) (status int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f := &p.seen.Failures
+	var certificate *tls.CertificateVerificationError
+	var timeout net.Error
+	var op *net.OpError
+	switch {
+	case errors.As(err, &certificate):
+		f.Certificate++
+		return statusCertificate
+	case errors.As(err, &timeout) && timeout.Timeout():
+		f.Timeout++
+	case errors.As(err, &op) && (op.Op == "dial" || op.Op == "proxyconnect"):
+		f.Dial++
+	default:
+		f.Other++
+	}
+	return http.StatusBadGateway
+}
+
+// sameHost reports whether the Host of a request names the host, with no port
+// or that of HTTPS.
+func sameHost(header, host string) bool {
+	if name, port, err := net.SplitHostPort(header); err == nil {
+		if port != "443" {
+			return false
+		}
+		header = name
+	}
+	return normalHost(header) == host
 }
 
 type hostKey struct{}
@@ -410,7 +573,10 @@ type toHost struct {
 	net.Conn
 	reader io.Reader
 	host   string
+	p      *Proxy
 }
+
+func (c *toHost) Close() error { return c.p.drop(c.Conn) }
 
 func (c *toHost) Read(b []byte) (int, error) { return c.reader.Read(b) }
 
@@ -445,6 +611,15 @@ func dialByEnvironment(ctx context.Context, roots *x509.CertPool, address string
 func dialVia(ctx context.Context, via *url.URL, roots *x509.CertPool, address string) (net.Conn, error) {
 	var d net.Dialer
 	if via == nil {
+		// The address that is dialled, and not only what the name resolved to
+		// a moment ago.
+		d.Control = func(_, address string, _ syscall.RawConn) error {
+			at, err := netip.ParseAddrPort(address)
+			if err == nil && localAddr(at.Addr()) {
+				return errors.New("an address of this machine or its link")
+			}
+			return nil
+		}
 		return d.DialContext(ctx, "tcp", address)
 	}
 	if via.Scheme != "http" && via.Scheme != "https" {

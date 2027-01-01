@@ -22,6 +22,12 @@ const ObservedRead = "read by the plan"
 // is what the creation of the object claims. service is one of tfbraid's own
 // words.
 func (p *Policy) Read(scope, typ, id string, name bool, service string) []footprint.Claim {
+	if _, ok := p.Kind(typ); !ok {
+		// The policy gives the type no single name. Then every write that would
+		// claim an object of it holds the whole state (13.4), and meets the
+		// reader by what else the reader claims.
+		return nil
+	}
 	k := keys{scope: scope, policy: p}
 	k.object(typ, "", id, footprint.Read)
 	if rule, _ := p.Rule(typ); name && len(rule.NaturalKey) == 1 && len(rule.DefaultParts) == 0 {
@@ -39,6 +45,9 @@ func (p *Policy) ReadTogether(scope, typ string, attributes, values []string, se
 		object[a] = values[i]
 	}
 	rule, _ := p.Rule(typ)
+	if _, ok := p.Kind(typ); !ok {
+		return nil
+	}
 	k.domain(side{values: object}, rule, attributes, typ, footprint.Read, false, "")
 	return observed(k.claims, service)
 }

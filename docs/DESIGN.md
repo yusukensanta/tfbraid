@@ -3153,8 +3153,16 @@ objects read by data sources and refresh.
   else with those of the system, and a server that fails ends the call.
 - **A proxy that fails.** If it cannot start, or stops while the plan is made,
   the command ends with an error: the base branch asked for observation.
-- **Which hosts.** Those whose calls are decoded: S3, IAM, EC2, and STS of AWS.
-  Every other connection is passed on as a tunnel that the proxy cannot read.
+- **Which hosts.** Those whose calls are decoded: S3, IAM, EC2, and STS of AWS,
+  each by the whole form of its names, S3 first, since the name of a bucket can
+  be anything. Every other connection is passed on as a tunnel that the proxy
+  cannot read. A request whose `Host`, or whose name in the TLS handshake, is
+  another than the host of its connection is answered with 421: it would read
+  one object and be recorded as another. No tunnel leads to the machine itself
+  or its link, by the address that a name resolves to.
+- **The CA** has critical name constraints for `.amazonaws.com`,
+  `.amazonaws.com.cn`, and `.api.aws`, and is good for 12 hours, twice the
+  longest job on a runner that GitHub hosts. A longer plan fails.
 - **Which keys.** Those of layer 1, made by the same code, in mode `r`: the ID,
   the name that an ARN holds (`arn_name`), the natural key where it is the name,
   the type under `same_as`, and bucket and key of an object. A key that the
@@ -3166,8 +3174,21 @@ objects read by data sources and refresh.
 - **The ID in reports** of an object that was seen being read is always the
   digest of "Keys that people see", also for a type that a rule names: a request
   does not say that the configuration marks the value as sensitive. A
-  reservation stores the key as it is, so that it meets that of a write. So the
-  coordinator can hold such a value, which layer 1 never puts into a key.
+  reservation stores the key as it is, so that it meets that of a write.
+- **Sensitive values.** The IDs that were seen are compared, without regard to
+  upper and lower case, with every text and number that the plans of base, head,
+  and refresh mark as sensitive, those of their prior states among them, and with
+  the values of variables that are declared sensitive. Where an ID, or the bucket
+  or key of an object, is such a value, or has one as a part between `/` and `:`,
+  no key is made of it and the change holds the whole state, as for a sensitive
+  value of a write (layer 1). What nothing marks is stored as it is, as for the
+  keys of writes; and so is an ID that only contains a marked value within a
+  part.
+- **A bound.** A run keeps at most 3000 objects, some 12,000 claims, about what
+  is measured below for 2,000 writes. Every program that the engine starts has
+  the password of the proxy and could else fill the registry. A plan that reads
+  more holds the whole state, and the reason says how many objects its calls
+  named.
 - **Nothing more is stored.** The reads are claims of the footprint, which the
   report has and a reservation stores. A plan writes nothing to the coordinator,
   and `tx_api_calls` is not written. The claims are not in the plan digest.

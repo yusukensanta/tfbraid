@@ -2,10 +2,14 @@ package tx
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+
+	tfjson "github.com/hashicorp/terraform-json"
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -106,36 +110,91 @@ func (o *observation) engine(dir *engine.Dir) *engine.Dir {
 // the change claims already is left as it is: any mode of it excludes whoever
 // writes the object, which is all that a read asks for. So the read set only
 // grows. A change that holds the whole state, or claims nothing, needs none.
-func (o *observation) add(found *discover.Result, policy *verify.Policy, logf func(string, ...any)) {
+//
+// Two things take the whole state instead of a key: more reads than are kept
+// (proxy.MaxReads), and an object that is named by a value which a plan marks
+// as sensitive, since a key would store it.
+func (o *observation) add(found *discover.Result, in discover.Input, policy *verify.Policy, logf func(string, ...any)) {
 	seen := o.proxy.Seen()
 	claimed := map[footprint.Key]bool{}
 	for _, c := range found.Claims {
 		claimed[c.Key] = true
 	}
-	added := 0
+	added, whole := 0, ""
 	if len(found.Claims) > 0 && !claimed[footprint.All] {
+		sensitive := sensitiveIn(in.Base, in.Head, in.Final)
+		var claims []footprint.Claim
+		if seen.Over {
+			whole = fmt.Sprintf("%s: more than %d objects were read, of %d that its calls named, so the whole state is held",
+				verify.ObservedRead, proxy.MaxReads, seen.Named)
+		}
 		for _, r := range seen.Reads {
-			// The proxy decodes the calls of AWS alone, whose provider is aws.
-			var claims []footprint.Claim
-			if r.Key != "" {
-				claims = policy.ReadTogether("aws", r.Type, []string{"bucket", "key"}, []string{r.Bucket, r.Key}, r.Service)
-			} else {
-				claims = policy.Read("aws", r.Type, r.ID, r.Name, r.Service)
+			if whole != "" {
+				break
 			}
-			for _, c := range claims {
-				if !claimed[c.Key] {
-					claimed[c.Key], added = true, added+1
-					found.Claims = append(found.Claims, c)
-				}
+			if slices.ContainsFunc([]string{r.ID, r.Bucket, r.Key}, sensitive.names) {
+				whole = verify.ObservedRead + ": " + r.Service + ": an object is named by a value that is marked sensitive, " +
+					"and keys are published, so the whole state is held"
+				break
+			}
+			// The proxy decodes the calls of AWS alone, whose provider is aws.
+			if r.Key != "" {
+				claims = append(claims, policy.ReadTogether("aws", r.Type, []string{"bucket", "key"}, []string{r.Bucket, r.Key}, r.Service)...)
+			} else {
+				claims = append(claims, policy.Read("aws", r.Type, r.ID, r.Name, r.Service)...)
+			}
+		}
+		if whole != "" {
+			claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: whole}}
+			logf("proxy: observe: %s", strings.TrimPrefix(whole, verify.ObservedRead+": "))
+		}
+		for _, c := range claims {
+			if !claimed[c.Key] {
+				claimed[c.Key], added = true, added+1
+				found.Claims = append(found.Claims, c)
 			}
 		}
 	}
-	if seen.Calls == 0 && seen.Tunnels == 0 {
-		logf("warning: proxy: observe: no call of the plan came through the proxy, so nothing was added to the read set. " +
-			"Endpoints over plain HTTP or on this machine, " +
-			"and https_proxy or no_proxy in a provider block all lead around it")
-		return
-	}
 	logf("proxy: observe: %d calls of the plan were seen, of which %d could not be decoded, and %d connections to other hosts were passed on unread. "+
 		"What was not decoded adds nothing to the read set; %d keys were added", seen.Calls, seen.Unknown, seen.Tunnels, added)
+	if seen.Calls == 0 && usesAWS(in.Final) {
+		logf("warning: proxy: observe: the plan has resources or data sources of the aws provider, and no call of it came through the proxy, " +
+			"so nothing that they read was added to the read set. Endpoints over plain HTTP, on this machine, or of another form than " +
+			"those of AWS, and https_proxy or no_proxy in a provider block all lead around it")
+	}
+}
+
+// usesAWS reports whether a plan has a resource or a data source of the aws
+// provider.
+func usesAWS(p *tfjson.Plan) bool {
+	if p == nil {
+		return false
+	}
+	isAWS := func(provider string) bool { return verify.Scope(provider) == "aws" }
+	if slices.ContainsFunc(p.ResourceChanges, func(rc *tfjson.ResourceChange) bool { return isAWS(rc.ProviderName) }) {
+		return true
+	}
+	var has func(*tfjson.StateModule) bool
+	has = func(m *tfjson.StateModule) bool {
+		return m != nil && (slices.ContainsFunc(m.Resources, func(r *tfjson.StateResource) bool { return isAWS(r.ProviderName) }) ||
+			slices.ContainsFunc(m.ChildModules, has))
+	}
+	return p.PriorState != nil && p.PriorState.Values != nil && has(p.PriorState.Values.RootModule)
+}
+
+// reached is how a command ends a plan that was observed: it says in the log
+// what did not reach its server, and where the plan failed and calls to AWS
+// were among that, the error says so. Nothing of a host or a path is said.
+func (o *observation) reached(err error, logf func(string, ...any)) error {
+	f := o.proxy.Seen().Failures
+	if f == (proxy.Failures{}) {
+		return err
+	}
+	logf("warning: proxy: observe: calls to AWS that the proxy could not send on: %d did not connect, %d had a certificate that failed, "+
+		"%d timed out, %d failed otherwise; and %d connections to other hosts did not open", f.Dial, f.Certificate, f.Timeout, f.Other, f.Tunnel)
+	if err == nil || f.AWS() == 0 {
+		return err
+	}
+	return errtext.Errorf("proxy: observe: the proxy could not reach AWS (%d calls did not connect, %d had a certificate that failed, "+
+		"%d timed out, %d failed otherwise): %w", f.Dial, f.Certificate, f.Timeout, f.Other, err)
 }

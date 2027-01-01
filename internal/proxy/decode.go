@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -84,7 +85,15 @@ var ec2Objects = []struct {
 func normalHost(host string) string { return strings.ToLower(strings.TrimSuffix(host, ".")) }
 
 // serviceOf returns the service whose calls go to a host, or the zero value
-// for a host whose calls are not decoded. Only these are intercepted.
+// for a host whose calls are not decoded. Only these are intercepted, so a host
+// has to have one of the known forms as a whole:
+//
+//	[<bucket>.]s3[-fips|-accelerate][.dualstack][.<region>]
+//	[<bucket>.]s3-<region>
+//	iam|sts|ec2[-fips][.dualstack][.<region>]
+//
+// in front of the domain. S3 is looked for first: the labels in front of it are
+// the name of a bucket, which can be anything.
 func serviceOf(host string) service {
 	rest, ok := "", false
 	for _, suffix := range []string{".amazonaws.com", ".amazonaws.com.cn", ".api.aws"} {
@@ -96,17 +105,25 @@ func serviceOf(host string) service {
 		return service{}
 	}
 	labels := strings.Split(rest, ".")
-	// The name of a VPC endpoint says the service and the bucket in other
-	// places.
-	if slices.Contains(labels, "vpce") {
+	n := len(labels)
+	if n > 1 && region.MatchString(labels[n-1]) {
+		n--
+	}
+	if n > 1 && labels[n-1] == "dualstack" {
+		n--
+	}
+	switch l := labels[n-1]; {
+	case l == "s3", l == "s3-fips", l == "s3-accelerate", strings.HasPrefix(l, "s3-") && region.MatchString(l[len("s3-"):]):
+		return service{name: "S3", bucket: strings.Join(labels[:n-1], ".")}
+	case n != 1:
 		return service{}
 	}
-	switch labels[0] {
-	case "iam", "iam-fips":
+	switch strings.TrimSuffix(labels[0], "-fips") {
+	case "iam":
 		return service{name: "IAM", params: iamParams}
-	case "sts", "sts-fips":
+	case "sts":
 		return service{name: "STS", params: map[string]param{}}
-	case "ec2", "ec2-fips":
+	case "ec2":
 		params, filters := map[string]param{}, map[string]string{}
 		for _, o := range ec2Objects {
 			for i, typ := range o.types {
@@ -119,15 +136,12 @@ func serviceOf(host string) service {
 		}
 		return service{name: "EC2", params: params, filters: filters}
 	}
-	// S3: the bucket is in front of the label of the service, or in the path.
-	for i := len(labels) - 1; i >= 0; i-- {
-		l := labels[i]
-		if l == "s3" || l == "s3-fips" || l == "s3-accelerate" || strings.HasPrefix(l, "s3-") && strings.Count(l, "-") >= 3 {
-			return service{name: "S3", bucket: strings.Join(labels[:i], ".")}
-		}
-	}
 	return service{}
 }
+
+// region is the form of the name of a region, and the two words that stand
+// where one would.
+var region = regexp.MustCompile(`^([a-z]{2}(-[a-z]+)+-\d+|global|us-gov)$`)
 
 // maxForm is how much of a body with parameters is looked at. A longer one is
 // sent on all the same, and the call is unknown.
@@ -156,8 +170,10 @@ func decode(host string, r *http.Request) (reads []Read, known bool) {
 	if !strings.HasPrefix(action, "Get") && !strings.HasPrefix(action, "List") && !strings.HasPrefix(action, "Describe") {
 		return nil, false // no read
 	}
+	long := false
 	add := func(typ, id string, name bool) {
-		if id != "" {
+		long = long || len(id) > maxID
+		if id != "" && len(id) <= maxID {
 			reads = append(reads, Read{Service: s.name, Type: typ, ID: id, Name: name})
 		}
 	}
@@ -177,23 +193,30 @@ func decode(host string, r *http.Request) (reads []Read, known bool) {
 		}
 	}
 	// Filter.1.Name=vpc-id with Filter.1.Value.1=vpc-...
+	named := map[string]string{} // the name of each filter, by its number
 	for key, values := range params {
 		n, ok := strings.CutPrefix(key, "Filter.")
-		if n, ok = strings.CutSuffix(n, ".Name"); !ok || !digits(n) || len(values) == 0 {
+		if n, ok = strings.CutSuffix(n, ".Name"); ok && digits(n) && len(values) > 0 {
+			named[n] = values[0]
+		}
+	}
+	for key, ids := range params {
+		n, ok := strings.CutPrefix(key, "Filter.")
+		if !ok {
+			continue
+		}
+		n, number, ok := strings.Cut(n, ".Value.")
+		if !ok || !digits(number) || named[n] == "" {
 			continue
 		}
 		for suffix := ""; ; suffix += "#" {
-			typ, ok := s.filters[values[0]+suffix]
+			typ, ok := s.filters[named[n]+suffix]
 			if !ok {
 				break
 			}
-			for other, ids := range params {
-				if number, ok := strings.CutPrefix(other, "Filter."+n+".Value."); ok && digits(number) {
-					for _, id := range ids {
-						if !strings.ContainsAny(id, "*?") {
-							add(typ, id, false)
-						}
-					}
+			for _, id := range ids {
+				if !strings.ContainsAny(id, "*?") {
+					add(typ, id, false)
 				}
 			}
 		}
@@ -209,7 +232,7 @@ func decode(host string, r *http.Request) (reads []Read, known bool) {
 	}
 	slices.SortFunc(reads, compareReads)
 	reads = slices.Compact(reads)
-	return reads, len(reads) > 0
+	return reads, len(reads) > 0 && !long
 }
 
 func digits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }
@@ -258,7 +281,7 @@ func decodeS3(bucket string, r *http.Request) ([]Read, bool) {
 	if bucket == "" {
 		bucket, key, _ = strings.Cut(key, "/")
 	}
-	if bucket == "" || strings.Contains(bucket, ":") {
+	if bucket == "" || strings.Contains(bucket, ":") || len(bucket) > maxID || len(key) > maxID {
 		return nil, false // the list of buckets, or an ARN of an access point
 	}
 	// The bucket is read, too: an object needs it to be there.
