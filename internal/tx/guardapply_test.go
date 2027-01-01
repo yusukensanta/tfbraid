@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -109,7 +111,8 @@ func TestApplyGuardsWhatItWrites(t *testing.T) {
 			if c.held {
 				other = holds(t, f.c, true, roleClaims(t, writtenRole)...)
 			}
-			opt.Observe, opt.ObserveWrites, opt.Enforce = true, true, c.enforce
+			var said bytes.Buffer
+			opt.Observe, opt.ObserveWrites, opt.Enforce, opt.Log = true, true, c.enforce, &said
 			rep, err := Apply(bounded, opt)
 			if err != nil {
 				t.Fatal(err)
@@ -128,6 +131,9 @@ func TestApplyGuardsWhatItWrites(t *testing.T) {
 			doc, err := json.Marshal(rep)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !regexp.MustCompile(`write calls of the apply were seen.*, and \d+ connections to other hosts were passed on`).Match(said.Bytes()) {
+				t.Errorf("the log of the apply: %s", said.String())
 			}
 			if strings.Contains(string(doc), writtenRole) {
 				t.Errorf("the report has the name of the object: %s", doc)

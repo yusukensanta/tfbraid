@@ -111,6 +111,8 @@ type Seen struct {
 	// those among them of which nobody can tell what they write: they are sent
 	// on and never refused. Both are counted with a Guard only.
 	Writes, UnknownWrites int
+	// Wrote counts the write calls by their service.
+	Wrote map[string]int
 	// Services counts the intercepted calls by their service, as "S3".
 	Services map[string]int
 	// Over says that more than MaxReads objects were read, so that Reads does
@@ -288,7 +290,7 @@ func (p *Proxy) Seen() Seen {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := p.seen
-	out.Services = maps.Clone(p.seen.Services)
+	out.Services, out.Wrote = maps.Clone(p.seen.Services), maps.Clone(p.seen.Wrote)
 	for r := range p.reads {
 		out.Reads = append(out.Reads, r)
 	}
@@ -579,6 +581,10 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	if write {
 		p.mu.Lock()
 		p.seen.Writes++
+		if p.seen.Wrote == nil {
+			p.seen.Wrote = map[string]int{}
+		}
+		p.seen.Wrote[service]++
 		if call.Unknown {
 			p.seen.UnknownWrites++
 		}

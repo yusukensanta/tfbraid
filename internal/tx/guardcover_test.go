@@ -51,9 +51,13 @@ func TestEveryActionClaimsWhatThePlanWould(t *testing.T) {
 		change verify.Change
 		form   string
 	}
-	cases := map[string]one{}
-	iam := func(action, form string, change verify.Change) { cases["IAM:"+action] = one{change, form} }
-	ec2 := func(action, form string, change verify.Change) { cases["EC2:"+action] = one{change, form} }
+	cases := map[string][]one{}
+	iam := func(action, form string, change verify.Change) {
+		cases["IAM:"+action] = append(cases["IAM:"+action], one{change, form})
+	}
+	ec2 := func(action, form string, change verify.Change) {
+		cases["EC2:"+action] = append(cases["EC2:"+action], one{change, form})
+	}
 	for holder, values := range map[string]v{"Role": role, "User": user, "Group": group} {
 		kind := strings.ToLower(holder)
 		name := values["name"].(string)
@@ -102,6 +106,17 @@ func TestEveryActionClaimsWhatThePlanWould(t *testing.T) {
 	ec2("DeleteRoute", destination, del("aws_route", route))
 	ec2("AssociateRouteTable", "RouteTableId=rtb-1&SubnetId=subnet-1",
 		create("aws_route_table_association", v{"route_table_id": "rtb-1", "subnet_id": "subnet-1", "gateway_id": nil}))
+	// The other kinds of destination, and the association of a gateway.
+	for param, attribute := range map[string]string{"DestinationIpv6CidrBlock": "destination_ipv6_cidr_block",
+		"DestinationPrefixListId": "destination_prefix_list_id"} {
+		other := v{"route_table_id": "rtb-1", "destination_cidr_block": nil, "destination_ipv6_cidr_block": nil,
+			"destination_prefix_list_id": nil}
+		other[attribute] = "d1"
+		ec2("CreateRoute", "RouteTableId=rtb-1&"+param+"=d1", create("aws_route", other))
+		ec2("DeleteRoute", "RouteTableId=rtb-1&"+param+"=d1", del("aws_route", other))
+	}
+	ec2("AssociateRouteTable", "RouteTableId=rtb-1&GatewayId=igw-1",
+		create("aws_route_table_association", v{"route_table_id": "rtb-1", "subnet_id": nil, "gateway_id": "igw-1"}))
 	ec2("CreateInternetGateway", "", create("aws_internet_gateway", v{"vpc_id": "vpc-1"}))
 	ec2("AttachInternetGateway", "InternetGatewayId=igw-1&VpcId=vpc-1", create("aws_internet_gateway_attachment",
 		v{"internet_gateway_id": "igw-1", "vpc_id": "vpc-1"}))
@@ -149,50 +164,52 @@ func TestEveryActionClaimsWhatThePlanWould(t *testing.T) {
 		}
 	}
 	for _, name := range listed {
-		c, ok := cases[name]
+		of, ok := cases[name]
 		if !ok {
 			t.Errorf("%s has no case", name)
 			continue
 		}
-		t.Run(name, func(t *testing.T) {
-			bounded := boundedTest(t)
-			noDNS(t)
-			service, action, _ := strings.Cut(name, ":")
-			host := map[string]string{"IAM": iamHost, "EC2": ec2Host}[service]
-			guard := &keptCalls{}
-			provide(bounded, t, guard, []call{{host: host, form: strings.TrimSuffix("Action="+action+"&"+c.form, "&")}})
-			if len(guard.calls) > 1 {
-				t.Fatalf("%+v", guard.calls)
-			}
-			g := &writeGuard{policy: builtinPolicy(t)}
-			claimed := map[footprint.Key]footprint.Mode{}
-			for _, one := range guard.calls {
-				for _, target := range one.Targets {
-					for _, claim := range g.claimsOf(service, target) {
-						if claimed[claim.Key] != footprint.Write {
-							claimed[claim.Key] = claim.Mode
+		for _, c := range of {
+			t.Run(name, func(t *testing.T) {
+				bounded := boundedTest(t)
+				noDNS(t)
+				service, action, _ := strings.Cut(name, ":")
+				host := map[string]string{"IAM": iamHost, "EC2": ec2Host}[service]
+				guard := &keptCalls{}
+				provide(bounded, t, guard, []call{{host: host, form: strings.TrimSuffix("Action="+action+"&"+c.form, "&")}})
+				if len(guard.calls) > 1 {
+					t.Fatalf("%+v", guard.calls)
+				}
+				g := &writeGuard{policy: builtinPolicy(t)}
+				claimed := map[footprint.Key]footprint.Mode{}
+				for _, one := range guard.calls {
+					for _, target := range one.Targets {
+						for _, claim := range g.claimsOf(service, target) {
+							if claimed[claim.Key] != footprint.Write {
+								claimed[claim.Key] = claim.Mode
+							}
 						}
 					}
 				}
-			}
-			var missing []string
-			for _, claim := range claimsOfPlan(t, c.change) {
-				key := string(claim.Key)
-				// The claim on a type as a whole is of strict mode, and holds
-				// the key of every object of the type.
-				if !strings.HasPrefix(key, "real:") || strings.HasSuffix(key, "/*") {
-					continue
-				}
-				if mode := claimed[claim.Key]; mode != footprint.Write && mode != claim.Mode {
-					excepted := slices.ContainsFunc(exceptions[name], func(prefix string) bool { return strings.HasPrefix(key, prefix) })
-					if !excepted {
-						missing = append(missing, key+" "+string(claim.Mode))
+				var missing []string
+				for _, claim := range claimsOfPlan(t, c.change) {
+					key := string(claim.Key)
+					// The claim on a type as a whole is of strict mode, and holds
+					// the key of every object of the type.
+					if !strings.HasPrefix(key, "real:") || strings.HasSuffix(key, "/*") {
+						continue
+					}
+					if mode := claimed[claim.Key]; mode != footprint.Write && mode != claim.Mode {
+						excepted := slices.ContainsFunc(exceptions[name], func(prefix string) bool { return strings.HasPrefix(key, prefix) })
+						if !excepted {
+							missing = append(missing, key+" "+string(claim.Mode))
+						}
 					}
 				}
-			}
-			if len(missing) > 0 {
-				t.Errorf("layer 1 claims, and the call does not: %q (claimed %v)", missing, claimed)
-			}
-		})
+				if len(missing) > 0 {
+					t.Errorf("layer 1 claims, and the call does not: %q (claimed %v)", missing, claimed)
+				}
+			})
+		}
 	}
 }

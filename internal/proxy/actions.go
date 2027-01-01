@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -45,6 +46,35 @@ type entry struct {
 var resourceIDs = map[string]string{
 	"vpc-": "aws_vpc", "sg-": "aws_security_group", "i-": "aws_instance", "nat-": "aws_nat_gateway",
 	"eni-": "aws_network_interface", "vol-": "aws_ebs_volume", "eipalloc-": "aws_eip",
+}
+
+// idPrefixes are how the IDs of EC2 begin, by the type. An ID of another form
+// is none that a key can be made of: it is not what the provider would send,
+// and could name the object in a way that does not meet its key.
+var idPrefixes = map[string]string{
+	"aws_vpc": "vpc", "aws_subnet": "subnet", "aws_security_group": "sg", "aws_route_table": "rtb", "aws_instance": "i",
+	"aws_internet_gateway": "igw", "aws_vpn_gateway": "vgw", "aws_nat_gateway": "nat", "aws_network_acl": "acl",
+	"aws_network_interface": "eni", "aws_ebs_volume": "vol", "aws_eip": "eipalloc",
+	"aws_vpc_security_group_ingress_rule": "sgr", "aws_vpc_security_group_egress_rule": "sgr",
+}
+
+// idTail is what follows the prefix and "-" in an ID of EC2.
+var idTail = regexp.MustCompile(`^[0-9a-z]+$`)
+
+// wellFormed reports whether the ID of a target, and of the parts of it, has the
+// form of its type.
+func wellFormed(t Target) bool {
+	if prefix, ok := idPrefixes[t.Type]; ok && t.ID != "" {
+		tail, found := strings.CutPrefix(t.ID, prefix+"-")
+		// A gateway of either type is claimed under both (see together).
+		if !found && (prefix == "igw" || prefix == "vgw") {
+			tail, found = strings.CutPrefix(t.ID, map[string]string{"igw": "vgw-", "vgw": "igw-"}[prefix])
+		}
+		if !found || !idTail.MatchString(tail) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(t.Parts, func(part Target) bool { return !wellFormed(part) })
 }
 
 // actions are the entries by service and action.
@@ -317,6 +347,9 @@ func (e entry) targets(service, action string, params url.Values) (out []Target,
 		return nil, false
 	}
 	out = append(out, more...)
+	if service == "EC2" && slices.ContainsFunc(out, func(t Target) bool { return !wellFormed(t) }) {
+		return nil, false
+	}
 	// Nothing to claim is said by an entry on purpose, and by nothing else.
 	return out, e.nothing || len(out) > 0
 }

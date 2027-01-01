@@ -3366,6 +3366,8 @@ object held in a mode as strong as the write needs.
   call does not name, such as the delete of a subnet and its VPC, is not in the
   table. "Writes nothing that is there" is
   said by an entry on purpose. For S3 the same holds of the names in the query.
+  A request on these hosts is not a write only where it is positively a read,
+  and an ID of EC2 has to have the form that EC2 gives.
   A test has a case for every entry, and another fails where the built-in policy
   has a type of these services that is neither guarded nor listed as not guarded
   (`docs/usage/proxy.md`).
@@ -3379,7 +3381,11 @@ object held in a mode as strong as the write needs.
   unpredicted and not under the bound of writes, with a bound of 20,000 of its
   own. The claim makes it the apply's own. Where another holds the ID, as the
   answer to a call that was sent before can name, it is not, and the report has
-  a crossed write; the call is not failed, since it has been made.
+  a crossed write; the call is not failed, since it has been made. Where the
+  coordinator does not answer, the report says how many were not claimed.
+- **What went around.** An apply that ends, whose plan writes resources of a
+  service to which no write call came through the proxy, says so in a finding
+  that does not block.
 - **What is not checked.** A parameter that only refers to an object is not a
   write: `RunInstances` into a subnet that another holds `w` is sent. That
   dependency is layer 1's, from the plan. Keys are text, as in layer 1: `::/0`

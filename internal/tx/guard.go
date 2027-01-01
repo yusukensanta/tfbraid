@@ -33,8 +33,9 @@ const maxClaimsOfApply = 1000
 const maxListedKeys = 100
 
 // maxMadeObjects bounds the claims on what the apply created, beside that of
-// the writes. Beyond it an object is not taken to be the apply's own.
-const maxMadeObjects = 20000
+// the writes. Beyond it an object is not taken to be the apply's own. A test
+// lowers it.
+var maxMadeObjects = 20000
 
 // guardDeadline is how long a write waits for the coordinator, and
 // guardCooldown how long after it failed the writes that follow are taken not
@@ -74,6 +75,10 @@ type writeGuard struct {
 	// more counts the claims that no finding lists, since it has enough.
 	notClaimed, more int
 	full, unkeyed    bool
+	// lost counts the created objects that could not be claimed, and unread
+	// says that the status of the holders could not be read at the end.
+	lost   int
+	unread bool
 }
 
 func newWriteGuard(c coord.Coordinator, now func() time.Time, tx registry.Tx, epoch int64, enforce bool, policy *verify.Policy, sensitive sensitiveValues) *writeGuard {
@@ -150,7 +155,7 @@ func (g *writeGuard) couldNotBePlanned(service string, t proxy.Target) bool {
 func (g *writeGuard) Created(typ, id string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if len(g.own) >= maxMadeObjects || g.now().Before(g.downUntil) {
+	if len(g.own) >= maxMadeObjects {
 		return
 	}
 	service := "EC2"
@@ -162,12 +167,17 @@ func (g *writeGuard) Created(typ, id string) {
 		return
 	}
 	if !g.covers(claims) {
+		if g.now().Before(g.downUntil) {
+			g.lost++
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), guardDeadline)
 		defer cancel()
 		blockers, err := g.claim(ctx, claims, nil, false)
 		switch {
 		case err != nil:
 			g.failed(err)
+			g.lost++
 			return
 		case len(blockers) > 0:
 			// The call has been made: it is said, and not refused.
@@ -368,7 +378,9 @@ func motionless(ref report.TxRef) bool {
 // transaction holds: a person chooses what becomes of it, or rolls this
 // transaction back. No command acts on another transaction.
 func (g *writeGuard) refusedActions(by []report.TxRef, retry []string) []report.Action {
-	if slices.ContainsFunc(by, motionless) {
+	// A holder of which the status could not be read at the end may be one that
+	// does not move any more.
+	if slices.ContainsFunc(by, motionless) || g.unread && len(by) > 0 {
 		// A rollback is not rolled back: it is run again.
 		own := []string{"tfbraid", "rollback", g.id}
 		if len(retry) > 1 && retry[1] == "rollback" {
@@ -391,7 +403,10 @@ func (g *writeGuard) refusedActions(by []report.TxRef, retry []string) []report.
 }
 
 // statesOf says in which status each holder is.
-func statesOf(by []report.TxRef) (out string) {
+func (g *writeGuard) statesOf(by []report.TxRef) (out string) {
+	if g.unread {
+		return " In which status the transactions in the way are now could not be read."
+	}
 	for _, ref := range by {
 		out += fmt.Sprintf(" Transaction %s is %s.", ref.Tx, ref.Status)
 	}
@@ -443,10 +458,17 @@ func (g *writeGuard) findings(now registry.Registry, shown verify.Shown, retry [
 		out = append(out, report.Finding{
 			Code: "REAL_RESOURCE", Blocking: true, Keys: keys(g.refused), ConflictsWith: by, NextActions: g.refusedActions(by, retry),
 			Message: with("tfbraid refused calls of the apply that write what another transaction holds, or has written since the state was " +
-				"read, and which the plan had not predicted. What the apply did before them is done." + statesOf(by) + " A transaction " +
+				"read, and which the plan had not predicted. What the apply did before them is done." + g.statesOf(by) + " A transaction " +
 				"that is PARTIAL or QUARANTINED does not move by itself: do not wait for it. Where a holder is one of these, there are " +
 				"two ways, one of them: the holder is brought to its end by its own pull request, or this transaction is rolled back." +
 				ruleHint),
+		})
+	}
+	if g.lost > 0 {
+		out = append(out, report.Finding{
+			Code: "UNPREDICTED_CALL", NextActions: []report.Action{{Action: "ask_human"}},
+			Message: fmt.Sprintf("%d objects that the apply created could not be claimed, since the coordinator did not answer. "+
+				"Until the state is committed another transaction can reserve them.", g.lost),
 		})
 	}
 	if g.blind != "" {

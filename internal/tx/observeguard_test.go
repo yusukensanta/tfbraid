@@ -295,3 +295,49 @@ resource "aws_iam_instance_profile" "new" {
 		t.Errorf("not every write of the apply was decoded:\n%s", log.String())
 	}
 }
+
+// An endpoint of the provider's own, over plain HTTP on this machine, leads its
+// writes around the proxy. The apply says that it saw none of them.
+func TestObserveAWriteThatGoesAroundTheProxy(t *testing.T) {
+	ctx := boundedTest(t)
+	engineBinary(t)
+	emulatedAWS(t)
+	name := "tfbraid-around-" + strings.ToLower(newID(time.Now()))
+	f := newFixture(t, ".", "", map[string]string{"main.tf": `terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws" }
+  }
+}
+provider "aws" {
+  endpoints {
+    iam = "` + os.Getenv("TFBRAID_TEST_MOTO") + `"
+  }
+}
+`})
+	lock, err := os.ReadFile(filepath.Join(f.root, lockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.commit(map[string]string{lockFile: string(lock)})
+	f.branch("change", map[string]string{"new.tf": `resource "aws_iam_user" "new" { name = "` + name + `" }
+`})
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	var log bytes.Buffer
+	rep, err := Apply(ctx, ApplyOptions{
+		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, Coordinator: db, PRRef: "o/r#1",
+			Observe: true, ObserveWrites: true, Enforce: true, Log: &log},
+		AutoApprove: true, Actor: registry.Actor{Kind: "agent", Name: "test"},
+	})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if rep.Result != report.OK || !slices.ContainsFunc(rep.Findings, func(f report.Finding) bool {
+		return f.Code == "UNPREDICTED_CALL" && !f.Blocking && strings.Contains(f.Message, "of IAM, and no write call")
+	}) {
+		t.Errorf("%s %+v\n%s", rep.Result, rep.Findings, log.String())
+	}
+}

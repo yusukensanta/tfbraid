@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -52,16 +53,17 @@ type Guard interface {
 	Created(typ, id string)
 }
 
-// isWrite reports whether a call of a service that is decoded writes. A call
-// that only reads, and every call of STS, writes nothing.
-func isWrite(s service, r *http.Request, action string) bool {
-	switch s.name {
-	case "STS":
+// readAction is the name of an action of IAM or EC2 that reads, as a whole.
+var readAction = regexp.MustCompile(`^(Get|List|Describe)[A-Za-z]*$`)
+
+// isRead reports whether a request of IAM or EC2 is positively one that reads:
+// its parameters are all understood, they name one action, once, that reads,
+// and a GET has no body beside them. Everything else is taken for a write.
+func isRead(r *http.Request, params url.Values) bool {
+	if r.Method == http.MethodGet && (r.ContentLength != 0 || r.Header.Get("Content-Type") != "") {
 		return false
-	case "S3":
-		return r.Method == http.MethodPut || r.Method == http.MethodPost || r.Method == http.MethodDelete
 	}
-	return !strings.HasPrefix(action, "Get") && !strings.HasPrefix(action, "List") && !strings.HasPrefix(action, "Describe")
+	return len(params["Action"]) == 1 && readAction.MatchString(params.Get("Action"))
 }
 
 // decodeWrite returns what a request writes. write is false if it is no write
@@ -74,29 +76,31 @@ func decodeWrite(host string, r *http.Request) (call Call, action string, write 
 	call.Service = s.name
 	unknown := Call{Service: s.name, Unknown: true}
 	switch s.name {
-	case "", "STS":
+	case "", "STS": // STS has no write
 		return call, "", false
 	case "S3":
-		if !isWrite(s, r, "") {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			return call, "", false
+		case http.MethodPut, http.MethodPost, http.MethodDelete:
+			if call.Targets = s3Targets(s.bucket, r); call.Targets != nil {
+				return call, "", true
+			}
 		}
-		if call.Targets = s3Targets(s.bucket, r); call.Targets == nil {
-			return unknown, "", true
-		}
-		return call, "", true
+		return unknown, "", true
 	}
 	params, ok := parameters(r)
 	if !ok {
-		return unknown, "", r.Method != http.MethodGet
-	}
-	action = params.Get("Action")
-	// A call that names two actions is none that can be told.
-	if slices.ContainsFunc(params["Action"], func(a string) bool { return a != action }) {
 		return unknown, "", true
 	}
-	if !isWrite(s, r, action) {
-		return call, action, false
+	if isRead(r, params) {
+		return call, params.Get("Action"), false
 	}
+	// A call that names no action, or two, is none that can be told.
+	if len(params["Action"]) != 1 {
+		return unknown, "", true
+	}
+	action = params.Get("Action")
 	entry, listed := actions[s.name][action]
 	if !listed {
 		return unknown, action, true
@@ -122,6 +126,12 @@ var (
 // s3Targets are the objects that a PUT, POST, or DELETE of S3 writes, or nil
 // where that cannot be told.
 func s3Targets(bucket string, r *http.Request) []Target {
+	// A "+" that is written as it is means a space to some of S3 and a plus to
+	// others, so which object it names cannot be told. The SDK writes neither
+	// so: a plus is "%2B", and a space "%20".
+	if strings.Contains(r.URL.EscapedPath(), "+") {
+		return nil
+	}
 	key := strings.TrimPrefix(r.URL.Path, "/")
 	if bucket == "" {
 		bucket, key, _ = strings.Cut(key, "/")
@@ -226,7 +236,10 @@ func noteCreated(guard Guard, service, action string, answer *http.Response) {
 		return
 	}
 	d := xml.NewDecoder(text)
+	// The text of the element can come in pieces, as around a CDATA section, and
+	// is the ID only as a whole, where the element ends.
 	inside := false
+	var id strings.Builder
 	for {
 		token, err := d.Token()
 		if err != nil {
@@ -235,11 +248,15 @@ func noteCreated(guard Guard, service, action string, answer *http.Response) {
 		switch t := token.(type) {
 		case xml.StartElement:
 			inside = t.Name.Local == what.element
+			id.Reset()
 		case xml.CharData:
-			if id := strings.TrimSpace(string(t)); inside && id != "" && len(id) <= maxID {
-				guard.Created(what.typ, id)
+			if inside && id.Len() <= maxID {
+				id.Write(t)
 			}
 		case xml.EndElement:
+			if value := strings.TrimSpace(id.String()); inside && value != "" && len(value) <= maxID {
+				guard.Created(what.typ, value)
+			}
 			inside = false
 		}
 	}

@@ -312,7 +312,7 @@ func TestARefusalNamesNoCommandOnAnotherTransaction(t *testing.T) {
 			t.Errorf("%s: %+v", status, actions)
 		}
 	}
-	if got := statesOf([]report.TxRef{{Tx: "other", Status: "QUARANTINED"}}); got != " Transaction other is QUARANTINED." {
+	if got := g.statesOf([]report.TxRef{{Tx: "other", Status: "QUARANTINED"}}); got != " Transaction other is QUARANTINED." {
 		t.Errorf("%q", got)
 	}
 }

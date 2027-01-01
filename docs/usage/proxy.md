@@ -123,6 +123,10 @@ subnet of a new instance, is not a write.
 - `REAL_RESOURCE`, in `enforce`: the call was refused and the object is not
   changed. The transaction is then PARTIAL as a rule. Do what the next actions of
   the finding say.
+- Where the plan writes resources of S3, IAM, or EC2 and no write call to that
+  service came through the proxy, as with endpoints or a proxy of the provider's
+  own, the report says so (`UNPREDICTED_CALL`, which does not block, `enforce`
+  included). The log counts the connections that were passed on unread.
 - With `NO_PROXY` of the job covering AWS no write is seen: `enforce` refuses to
   apply, and `observe-writes` says so in the report.
 - After the coordinator fails to answer, `enforce` refuses the writes that
@@ -161,6 +165,12 @@ counted in the log as one that could not be decoded where:
   an ID that is `*` or has control characters;
 - it names two actions, or one parameter twice, has a form over 1 MB, or has a
   query in its URL that cannot be parsed;
+- an ID of EC2 in it is not of the form that EC2 gives, such as one in capitals;
+- the path of an object of S3 has a `+` written as it is, which means a space to
+  some of S3 and a plus to others (the SDK writes `%2B`);
+- it is none that is positively a read: on IAM and EC2 a read names one `Get`,
+  `List`, or `Describe` action, and a `GET` of it has no body; on S3 a read is a
+  `GET`, `HEAD`, or `OPTIONS`;
 - on S3, its query has a name that is not a setting of a bucket or of an object,
   or it is a `POST` on a bucket, such as the deletion of many objects.
 
