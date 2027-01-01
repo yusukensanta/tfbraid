@@ -319,7 +319,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -635,6 +635,17 @@ jobs:
           test "$APART $TOGETHER" = "ok ok"
           test "$(jq -c '[.writes[]? | "\(.action) \(.address)"]' "$RUNNER_TEMP/apart.json")" = '["update terraform_data.a"]'
           test "$(jq -c '[.writes[]? | "\(.action) \(.address)"]' "$REPORT")" = '[]'
+      # The tests of the scripts with /bin/bash, which is 3.2 on macOS: the
+      # calls above go by the "bash" of PATH, which can be a newer one. Also
+      # where a step above failed. A test that skips itself fails the step.
+      - if: ${{ !cancelled() && runner.os == 'macOS' }}
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: go test -count=1 -timeout 10m -run '^TestScriptsRunUnderBash32$' -v ./action
+        env:
+          TFBRAID_TEST_NEEDS_BASH32: "1"
 
   # The action pinned to the commit of a release, as docs/usage/github-actions.md tells users to
   # do it: it installs the binary of the release, also on macOS, and leaves the

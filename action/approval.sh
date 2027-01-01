@@ -19,7 +19,7 @@
 # next steps need, are written as the last thing, and whatever else ends the
 # script ends it with 1 as well, or with 143 or 130 where the runner ended it
 # (TERM, INT): then, too, the output refusal is written and nothing is left,
-# but where the process cannot tell whether it is the script (own, below).
+# but where the process cannot tell whether it is the script (own, shared.sh).
 # A step has the outputs of an approval and ends with 0, or it has the output
 # refusal alone and ends with another code: once the script comes to write
 # what it found, and while it ends, it is not stopped any more. Only a
@@ -41,47 +41,38 @@ ends_with=1
 # Where the log of the step is: the standard output, until the script has it
 # under a number of its own (below).
 log=1
-# own: whether this is the process of the script itself. A process that the
-# script has just started, for gh, is for a moment a copy of the script, with
-# what the script does when it is told to end; told to end in that moment, it
-# must write nothing, and end no call of the script. bash says which process
-# it is from version 4 on. An older one (macOS has 3.2) does not, and there a
-# program that this process starts is asked for its parent. Where that cannot
-# be had, it says so with the code 2, and who asks decides. Told to end by a
-# signal, such a process writes nothing and ends by the code of the signal: a
-# copy that wrote a refusal would put it beside the outputs of an approval
-# that the script goes on to write, and a step that fails with no output is
-# no approval. Where the script ends in any other way, it is taken for the
-# script, and writes its refusal: a copy does not come there.
-own() {
-  local parent
-  if [ -z "${BASHPID:-}" ]; then
-    parent=$(exec sh -c 'echo "$PPID"' 2>/dev/null) || return 2
-    case $parent in
-      "" | *[![:digit:]]*) return 2 ;;
-    esac
-  fi
-  # With the code said: a return without one, in what a trap runs, gives the
-  # code from before the trap.
-  if [ "${BASHPID:-$parent}" = "$$" ]; then return 0; else return 1; fi
-}
 # ended: how the script ends, whatever ends it. It is not stopped while it
 # does this, and does it once.
 ended() {
   trap '' TERM INT
   trap - EXIT
-  own || [ "$?" = 2 ] || return 0
+  # Before shared.sh is read there is no own, and no process that the script
+  # has started: this is the script.
+  ! declare -F own >/dev/null || own || [ "$?" = 2 ] || return 0
   [ -z "$answer" ] || rm -f "$answer" "$answer.pipe"
   if [ "$approved" != yes ]; then
-    # Where the log cannot be written to, or the output, it is a refusal all
-    # the same, and what the shell says about either is not shown.
-    [ "$approved" = refused ] || { echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied" >&"$log"; } 2>/dev/null || true
+    # The output first: where the log of the step is closed, the line for it
+    # cannot be written, and the write can end the script. Where the log cannot
+    # be written to, or the output, it is a refusal all the same, and what the
+    # shell says about either is not shown.
     [ -z "${GITHUB_OUTPUT:-}" ] || { echo "refusal=$refusal" >>"$GITHUB_OUTPUT"; } 2>/dev/null || true
+    [ "$approved" = refused ] || { echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied" >&"$log"; } 2>/dev/null || true
     exit "$ends_with"
   fi
 }
 trap ended EXIT
+# What the scripts share: own, which stopped and ended ask, among it. It is
+# read before a signal has its own way below.
+# shellcheck source=action/shared.sh
+. "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
+# A process that cannot tell whether it is the script (own, code 2), told to
+# end by a signal, writes nothing and ends by the code of the signal: a copy
+# that wrote a refusal would put it beside the outputs of an approval that the
+# script goes on to write, and a step that fails with no output is no
+# approval. Where the script ends in any other way, it is taken for the script,
+# and writes its refusal: a copy does not come there.
+#
 # stopped CODE: the runner told the script to end, as it does where a run is
 # cancelled or its time is over. The call that the script waits for is ended
 # as well, since gh is a process of its own and would go on. Then the script
@@ -131,14 +122,6 @@ refuse() {
 
 token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
-
-# jq reads a file .jq of the home directory before each program, and what is
-# defined there replaces what the program means by a name. A job before this
-# one can have left such a file where a runner is kept. Below /dev/null there
-# is none.
-jq() { HOME=/dev/null command jq "$@"; }
-# shellcheck source=action/shared.sh
-. "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
 base=${INPUT_BASE:-}
 [ -n "$base" ] || refuse input "set base to the name of the branch that pull requests are applied for, such as main"

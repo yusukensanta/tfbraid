@@ -3,12 +3,6 @@
 # environment. Needs git, jq, and for comments gh, as GitHub's runners have.
 set -euo pipefail
 
-# jq reads a file .jq of the home directory before each program, and what is
-# defined there replaces what the program means by a name. A job before this
-# one can have left such a file where a runner is kept. Below /dev/null there
-# is none.
-jq() { HOME=/dev/null command jq "$@"; }
-
 cmd=${INPUT_COMMAND:-}
 
 # fail MESSAGE: a refusal of this script, before the command of tfbraid ran.
@@ -95,9 +89,8 @@ shared=$(dirname "${BASH_SOURCE[0]}")/shared.sh
 # shellcheck source=action/shared.sh
 . "$shared"
 # The login that the token writes comments as: only its comments are replaced.
-comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-matches "$comment_author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
-  fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
+author=${INPUT_COMMENT_AUTHOR:-$default_comment_author}
+matches "$author" "$comment_author" || fail "$comment_author_wanted"
 
 case $cmd in
   plan | apply | land | status | reconcile | export | recover | rollback) ;;
@@ -796,7 +789,7 @@ if [ -n "$comment_text" ]; then
       token=$comment_token
       # shellcheck source=action/github.sh
       . "$(dirname "${BASH_SOURCE[0]}")/github.sh"
-      post_comment "$PR_NUMBER" "$cmd" "$dir" "$comment_author" new <<<"$comment_text" ||
+      post_comment "$PR_NUMBER" "$cmd" "$dir" "$author" new <<<"$comment_text" ||
         echo "tfbraid: warning: $not_posted. The report is in the summary of the job"
     fi
   fi

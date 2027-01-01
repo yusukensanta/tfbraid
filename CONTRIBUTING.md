@@ -194,7 +194,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `postgres` | the coordinator in Postgres against PostgreSQL 16 and 18, with a password in a passfile and without TLS; and a change from plan to land with Terraform 1.17 |
 | `e2e` | `e2e/aws.sh` against moto, with `E2E_FULL=1` |
 | `predicted` | `e2e/predicted` against moto, with OpenTofu 1.13: the calls of the AWS provider against the built-in policy |
-| `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS; a plan with `isolate` on Linux, where a program of the change looks for a variable of the job, and its refusal on macOS |
+| `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS; a plan with `isolate` on Linux, where a program of the change looks for a variable of the job, and its refusal on macOS; and on macOS tests of the scripts with its `/bin/bash`, which is 3.2 (`action/bash32_test.go`) |
 | `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
 | `docker` | the image builds and starts |
 | `pins` | every action that `docs/usage.md`, the pages of `docs/usage/`, and `action.yml` pin is at the commit that the tag of its version names (`e2e/pins.sh`) |

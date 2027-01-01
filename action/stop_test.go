@@ -103,29 +103,22 @@ func (a *action) stoppedIn(file, begins string, nth int, sig string, more ...str
 // 4, which does not say which process it is (saysNotWhichProcess).
 const oldBash = "STOP_OLD_BASH=1"
 
-// saysNotWhichProcess takes BASHPID from the copy of approval.sh that
-// putsBefore made, and from the copy of the script of the test where that is
-// another one that asks which process it is (merge.sh): the script reads a
+// saysNotWhichProcess takes BASHPID from the copy of shared.sh that
+// putsBefore made, which has the function that asks: the script reads a
 // variable that no bash sets, as it finds none under bash 3.2, which macOS
 // has.
 func (a *action) saysNotWhichProcess() {
 	a.t.Helper()
-	files := []string{"approval.sh"}
-	if name := filepath.Base(a.script); name == "merge.sh" {
-		files = append(files, name)
+	path := filepath.Join(filepath.Dir(a.script), "shared.sh")
+	text, err := os.ReadFile(path)
+	if err != nil {
+		a.t.Fatal(err)
 	}
-	for _, name := range files {
-		path := filepath.Join(filepath.Dir(a.script), name)
-		text, err := os.ReadFile(path)
-		if err != nil {
-			a.t.Fatal(err)
-		}
-		if !bytes.Contains(text, []byte("BASHPID")) {
-			a.t.Fatalf("%s does not read BASHPID any more: the test shows nothing", name)
-		}
-		if err := os.WriteFile(path, bytes.ReplaceAll(text, []byte("BASHPID"), []byte("BASHPID_OF_NO_BASH")), 0o700); err != nil {
-			a.t.Fatal(err)
-		}
+	if !bytes.Contains(text, []byte("BASHPID")) {
+		a.t.Fatal("shared.sh does not read BASHPID any more: the test shows nothing")
+	}
+	if err := os.WriteFile(path, bytes.ReplaceAll(text, []byte("BASHPID"), []byte("BASHPID_OF_NO_BASH")), 0o700); err != nil {
+		a.t.Fatal(err)
 	}
 }
 
@@ -405,6 +398,115 @@ func TestCopyOfAnApprovalThatEndsLeavesTheApprovalAlone(t *testing.T) {
 			if g.read("call-goes-on") != "yes\n" {
 				t.Error("the copy ended the call of the script")
 			}
+		})
+	}
+}
+
+// A step whose log is closed has nobody who reads what it says: a write to it
+// fails, or ends the process that writes. Stopped there, the approval has the
+// output of a refusal all the same, since it writes it before it says
+// anything, and it leaves no file and no call behind.
+func TestApprovalThatIsStoppedWithoutALogHasTheOutputs(t *testing.T) {
+	for name, sig := range map[string]syscall.Signal{"TERM": syscall.SIGTERM, "INT": syscall.SIGINT} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newGate(t)
+			g.hangsAt("/pulls/7")
+			g.write("event.json", g.event)
+			g.write("pull.json", g.pull)
+			g.write("approvals.json", g.approvals)
+			g.writePushes()
+			cmd := g.asTheRunner("approval")
+			log, into, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer log.Close()
+			cmd.Stdout, cmd.Stderr = into, into
+			err = cmd.Start()
+			into.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for start := time.Now(); g.read("hung-pids") == ""; time.Sleep(10 * time.Millisecond) {
+				if time.Since(start) > 30*time.Second {
+					_ = cmd.Process.Kill()
+					_ = cmd.Wait()
+					t.Fatal("no call hung")
+				}
+			}
+			// Nobody reads the log from here on.
+			log.Close()
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan error, 1)
+			go func() { ended <- cmd.Wait() }()
+			select {
+			case err = <-ended:
+			case <-time.After(30 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("the script did not end: %v", <-ended)
+			}
+			// By its own code or by the write that failed: it is not a success.
+			if err == nil {
+				t.Error("the step ended as a success")
+			}
+			if output := g.read("output"); output != "refusal=error\n" {
+				t.Errorf("the script ended with %v, outputs: %q", err, output)
+			}
+			if left, _ := filepath.Glob(filepath.Join(g.fake, "tfbraid-approval.*")); left != nil {
+				t.Errorf("files that were left: %v", left)
+			}
+			for _, hung := range strings.Fields(g.read("hung-pids")) {
+				if n, err := strconv.Atoi(hung); err == nil && syscall.Kill(n, 0) == nil {
+					t.Errorf("a call still runs, as process %d", n)
+					_ = syscall.Kill(n, syscall.SIGKILL)
+				}
+			}
+		})
+	}
+}
+
+// An approval whose shared.sh cannot be read, or which is stopped before it
+// has read it, has no function own to ask which process it is. It has started
+// none then, and writes its refusal.
+func TestApprovalBeforeWhatTheScriptsShareIsARefusal(t *testing.T) {
+	run := func(t *testing.T, change func(g *gate, scripts string)) {
+		g := newGate(t)
+		g.write("event.json", g.event)
+		scripts := filepath.Join(g.fake, "alone")
+		if err := os.Mkdir(scripts, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile("approval.sh")
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.script = filepath.Join(scripts, "approval.sh")
+		if err := os.WriteFile(g.script, data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		change(g, scripts)
+		out, code := g.run()
+		// bash says by itself what it could not read.
+		if code == 0 || !strings.Contains(out, endedWithoutAnswer) || g.read("output") != "refusal=error\n" {
+			t.Errorf("exit %d, outputs %q\n%s", code, g.read("output"), out)
+		}
+	}
+	t.Run("it is not there", func(t *testing.T) {
+		t.Parallel()
+		run(t, func(*gate, string) {})
+	})
+	for _, sig := range []string{"TERM", "INT"} {
+		t.Run(sig+" before it is read", func(t *testing.T) {
+			t.Parallel()
+			run(t, func(g *gate, scripts string) {
+				g.env["STOP_SIG"] = sig
+				if err := os.WriteFile(filepath.Join(scripts, "shared.sh"), []byte("kill -\"$STOP_SIG\" $$\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			})
 		})
 	}
 }
