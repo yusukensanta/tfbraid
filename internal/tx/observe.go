@@ -25,6 +25,9 @@ import (
 // the real objects goes through the proxy of package proxy, and what it read
 // is added to the read set of the transaction.
 
+// applyCAFile is caFile for the proxy of the apply, in the same workspace.
+const applyCAFile = "proxy-apply-ca.pem"
+
 // proxyOptions says how the proxy reaches the servers. A test puts a stand-in
 // for them here.
 var proxyOptions = func() proxy.Options { return proxy.Options{} }
@@ -58,6 +61,12 @@ type observation struct {
 // file has, beside the certificate of the run, what the job trusted: its own
 // bundle, or else that of the system.
 func (opt PlanOptions) observe(tmp string) (*observation, error) {
+	return opt.startProxy(tmp, caFile, nil)
+}
+
+// startProxy is observe with the name of the file for the certificates, and
+// for the proxy of an apply its guard.
+func (opt PlanOptions) startProxy(tmp, caFile string, guard proxy.Guard) (*observation, error) {
 	var job []byte
 	if name := os.Getenv("AWS_CA_BUNDLE"); name != "" {
 		path, told := from(opt.Dir, name)
@@ -88,7 +97,7 @@ func (opt PlanOptions) observe(tmp string) (*observation, error) {
 		}
 	}
 	options := proxyOptions()
-	options.Bundle = job
+	options.Bundle, options.Guard = job, guard
 	started, err := proxy.Start(options)
 	if err != nil {
 		return nil, errtext.Errorf("proxy: observe: the proxy could not be started: %w", err)

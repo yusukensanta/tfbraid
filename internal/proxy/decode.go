@@ -244,7 +244,11 @@ func digits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == 
 // parameters returns the parameters of a call of the query protocol: those of
 // the URL, and those of a form in the body, which is read and put back.
 func parameters(r *http.Request) (url.Values, bool) {
-	out := r.URL.Query()
+	// A pair that cannot be parsed would be left out without a word.
+	out, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, false
+	}
 	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if r.Method != http.MethodPost || kind != "application/x-www-form-urlencoded" || r.Header.Get("Content-Encoding") != "" {
 		return out, r.Method == http.MethodGet

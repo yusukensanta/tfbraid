@@ -61,3 +61,41 @@ git checkout -q off`)
 		}
 	}
 }
+
+// The apply goes through the proxy from "observe-writes" on, and not with
+// "observe".
+func TestProxySettingOfTheBaseForTheApply(t *testing.T) {
+	bin := os.Getenv("TFBRAID_TEST_ENGINE")
+	if bin == "" {
+		t.Skip("TFBRAID_TEST_ENGINE is not set")
+	}
+	bin, err := exec.LookPath(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainEnvironment(t)
+	for value, guarded := range map[string]bool{"observe": false, "observe-writes": true, "enforce": true} {
+		dir := gitRepository(t, `
+printf '.terraform/\nterraform.tfstate*\n' > .gitignore
+mkdir .tfbraid && printf 'proxy: `+value+`\n' > .tfbraid/config.yaml
+echo 'resource "terraform_data" "a" { input = "0" }' > main.tf
+git add -A && git commit -q -m base
+'`+bin+`' init >/dev/null && '`+bin+`' apply -auto-approve >/dev/null
+git checkout -q -b change
+echo 'resource "terraform_data" "a" { input = "1" }' > main.tf
+git commit -q -a -m change`)
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
+		args := []string{"apply", "-dir", dir, "-engine", bin, "-base", "main", "-head", "change", "-auto-approve", "-json"}
+		// An engine that does not end is interrupted, and the test fails.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		code := run(ctx, args, &stdout, &stderr)
+		cancel()
+		if code != exitOK {
+			t.Fatalf("%s: exit code %d\n%s%s", value, code, stdout.String(), stderr.String())
+		}
+		if got := strings.Contains(stderr.String(), "write calls of the apply were seen"); got != guarded {
+			t.Errorf("%s: the apply went through the proxy: %t\n%s", value, got, stderr.String())
+		}
+	}
+}

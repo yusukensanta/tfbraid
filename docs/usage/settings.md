@@ -52,8 +52,10 @@ lfs:
 - `mode`: `strict` turns [strict mode](rollback-and-reconcile.md#strict-mode) on and keeps it on.
   `aggressive`, the default, leaves it to the coordinator: it does not turn off
   what tfbraid has switched on.
-- `apply_on` and `proxy` exist with one value each (`pr`, `off`). Their other
-  values are refused as not built yet.
+- `apply_on` exists with one value (`pr`). Its other value is refused as not
+  built yet.
+- `proxy`: `off`, the default, or `observe`, `observe-writes`, or `enforce`, which are
+  experimental. See [Observing reads and guarding writes](proxy.md).
 
 An unknown field or another `version` is an error with the number of the line;
 the log of the run names the field.

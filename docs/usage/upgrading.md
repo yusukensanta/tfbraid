@@ -6,6 +6,12 @@ Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by v
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+`proxy` has two new values, `observe-writes` and `enforce`, both experimental: the
+engine of an apply then goes through the proxy too. `observe` does what it did.
+Update every job before you merge one of the new values into the base branch: a
+tfbraid that does not know it ends every command with an error. See
+[Observing reads and guarding writes](proxy.md).
+
 Upgrading from v0.7.0 or older, if the coordinator is in Google Cloud Storage,
 Azure Blob Storage, or Postgres: where a file with its credentials is of the
 repository (see [the coordinator](coordinator.md#credentials-in-the-repository)),

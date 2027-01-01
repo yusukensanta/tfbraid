@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -240,6 +241,64 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		}
 		if count[registry.Granted] != 1 || count[registry.Blocked] != processes-1 {
 			t.Errorf("outcomes = %v", count)
+		}
+	})
+
+	// A footprint grows during an apply (registry.Extend): of two that claim one
+	// object at once, one gets it, and the store and its history keep the claim.
+	t.Run("one of many claims of an apply wins", func(t *testing.T) {
+		open := newStore(t)
+		const n = 6
+		first := open()
+		defer first.Close()
+		for i := range n {
+			id := fmt.Sprintf("T%d", i)
+			reserve(t, first, Tx(id, fmt.Sprintf("t.r%d", i)))
+			_, err := coord.Update(ctx, first, func(reg registry.Registry) (registry.Registry, error) {
+				return registry.Advance(reg, id, 1, registry.Applying, t0, registry.DefaultOptions())
+			})
+			check(t, err)
+		}
+		claim := footprint.Claim{Key: footprint.Real("aws", "aws_iam_role", "app"), Mode: footprint.Write, Reason: "r"}
+		var granted atomic.Int32
+		var wg sync.WaitGroup
+		for i := range n {
+			c := open()
+			defer c.Close()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var blockers []registry.Blocker
+				_, err := coord.Update(ctx, c, func(reg registry.Registry) (next registry.Registry, err error) {
+					next, blockers, err = registry.Extend(reg, fmt.Sprintf("T%d", i), 1, []footprint.Claim{claim}, false, t0)
+					return next, err
+				})
+				if err != nil {
+					t.Error(err)
+				} else if len(blockers) == 0 {
+					granted.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if granted.Load() != 1 {
+			t.Fatalf("%d got the object", granted.Load())
+		}
+		reg, _, err := first.Load(ctx)
+		check(t, err)
+		holders := 0
+		for _, tx := range reg.Txs {
+			if slices.ContainsFunc(tx.Claims, func(c footprint.Claim) bool { return c.Key == claim.Key }) {
+				holders++
+				stored, err := first.Transaction(ctx, tx.ID)
+				check(t, err)
+				if !slices.ContainsFunc(stored.Claims, func(c footprint.Claim) bool { return c.Key == claim.Key && c.Mode == claim.Mode }) {
+					t.Errorf("the history of %s lacks the claim: %+v", tx.ID, stored.Claims)
+				}
+			}
+		}
+		if holders != 1 {
+			t.Errorf("%d hold it", holders)
 		}
 	})
 

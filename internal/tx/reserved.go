@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -106,6 +109,18 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 		held.giveUp()
 		status()
 		return nil, nil, fmt.Errorf("say in the journal what the %s is about to write: %w", a.noun, err)
+	}
+	// With "proxy: observe-writes" or "enforce", the engine of the apply goes through
+	// a proxy (DESIGN.md 13.5, layer 3). This is the one place that wires it.
+	watch, guard, err := opt.guardApply(tmp, reserved, tx.ID, held.epoch, p)
+	if err != nil {
+		held.giveUp()
+		status()
+		return nil, nil, fmt.Errorf("nothing was applied: %w", err)
+	}
+	if watch != nil {
+		defer watch.proxy.Close()
+		p.head = watch.engine(p.head)
 	}
 	crash("apply:reserved")
 	// From here on, cloud APIs are called. Whatever happens, the log and the
@@ -225,6 +240,27 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 	default:
 		err = held.advance(registry.Applied, registry.Committed)
 	}
+	if guard != nil {
+		seen := watch.proxy.Seen()
+		opt.logf("proxy: %d write calls of the apply were seen, of which %d could not be decoded and were sent on, and %d connections "+
+			"to other hosts were passed on unread", seen.Writes, seen.UnknownWrites, seen.Tunnels)
+		if died := watch.proxy.Err(); died != nil {
+			opt.logf("warning: proxy: the proxy stopped during the apply: %v", died)
+		}
+		// Without an answer, the holders are said as they were at the refusal.
+		current, _, loadErr := c.Load(context.WithoutCancel(ctx))
+		guard.unread = loadErr != nil
+		findings, refused := guard.findings(current, verify.Shown{Policy: p.policy, Secret: key}, a.retry)
+		rep.Findings = append(rep.Findings, findings...)
+		// An apply that did not end may not have come to its calls.
+		if applyErr == nil && guard.blind == "" {
+			rep.Findings = append(rep.Findings, unseenWrites(p.found.Writes, seen.Wrote)...)
+		}
+		if refused && rep.Result == report.OK {
+			// The engine went on past a refusal.
+			rep.Result = report.NeedsAttention
+		}
+	}
 	status()
 	if err != nil {
 		rep.Result = report.NeedsAttention
@@ -335,4 +371,56 @@ func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, 
 		return reserved, true, false, nil
 	}
 	return reserved, false, false, nil
+}
+
+// guardApply starts the proxy of an apply, or returns nil where the
+// configuration asks for none: then nothing of the apply is different.
+func (opt ApplyOptions) guardApply(tmp string, reserved registry.Registry, id string, epoch int64, p *prepared) (*observation, *writeGuard, error) {
+	if !opt.ObserveWrites || p.planFile == "" {
+		return nil, nil, nil
+	}
+	tx, ok := reserved.Find(id)
+	if !ok {
+		return nil, nil, fmt.Errorf("transaction %s: %w", id, registry.ErrNotFound)
+	}
+	guard := newWriteGuard(opt.Coordinator, opt.now, tx, epoch, opt.Enforce, p.policy, p.sensitive)
+	watch, err := opt.startProxy(tmp, applyCAFile, guard)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the proxy of the apply: %w", err)
+	}
+	guard.strict, guard.logf = opt.Strict, opt.logf
+	if watch.hidden {
+		if opt.Enforce {
+			watch.proxy.Close()
+			return nil, nil, errtext.Errorf("proxy: enforce: NO_PROXY of the job keeps calls to AWS from the proxy, so no write can be " +
+				"guarded: take the entry that covers AWS out of NO_PROXY, or set another value of proxy")
+		}
+		guard.blind = "NO_PROXY of the job keeps calls to AWS from the proxy"
+	}
+	return watch, guard, nil
+}
+
+// unseenWrites is the note that the plan writes resources of a service to which
+// no write call came through the proxy of the apply, as with endpoints or a
+// proxy of the provider's own, so that nothing of them was claimed or checked.
+func unseenWrites(writes []discover.Write, wrote map[string]int) []report.Finding {
+	var unseen []string
+	for _, w := range writes {
+		service := serviceOfType(w.Type)
+		calls := w.Action == "create" || w.Action == "update" || w.Action == "delete" || w.Action == "replace"
+		if service != "" && calls && verify.Scope(w.Provider) == "aws" && wrote[service] == 0 {
+			unseen = append(unseen, service)
+		}
+	}
+	if len(unseen) == 0 {
+		return nil
+	}
+	slices.Sort(unseen)
+	return []report.Finding{{
+		Code: "UNPREDICTED_CALL", NextActions: []report.Action{{Action: "ask_human"}},
+		Message: "The plan writes resources of " + strings.Join(slices.Compact(unseen), " and ") + ", and no write call to " +
+			"them came through the proxy, so nothing of those writes was claimed or checked. Endpoints over plain HTTP, on this " +
+			"machine, or of another form than those of AWS, and NO_PROXY, or https_proxy or no_proxy in a provider block, lead " +
+			"around it.",
+	}}
 }

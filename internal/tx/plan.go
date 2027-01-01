@@ -78,6 +78,14 @@ type PlanOptions struct {
 	// "proxy: observe": the plan that reads the real objects goes through a
 	// proxy, and what it reads is added to the read set (DESIGN.md 13.5).
 	Observe bool
+	// ObserveWrites says that the configuration asks for "proxy:
+	// observe-writes" or more: the apply goes through the proxy as well
+	// (13.5, layer 3). Observe is true then.
+	ObserveWrites bool
+	// Enforce says that the configuration asks for "proxy: enforce": an apply
+	// refuses a write of what another transaction holds. ObserveWrites is true
+	// then.
+	Enforce bool
 	// AcceptLoss are addresses at which the plan is refused because the object
 	// that it does not find may be where its provider looked before
 	// (lookedBefore), and at which it goes on all the same.
@@ -262,6 +270,9 @@ type prepared struct {
 	// else empty. Nothing is left of that plan, and an apply that is given
 	// its digest is not told that the plan has changed.
 	appliedDigest string
+	// sensitive are the values that the plans mark, for the proxy of the
+	// apply; empty without the proxy.
+	sensitive sensitiveValues
 	// bound is what the digest of the plan covers beside its writes.
 	bound bound
 	// unlike says that the commit does not show each file of the head as it
@@ -950,6 +961,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (_ *prep
 	// Without a plan with refresh, nothing was to be seen.
 	if watch != nil && in.Final != nil {
 		watch.add(&found, in, p.policy, logf)
+	}
+	if opt.Observe {
+		p.sensitive = sensitiveIn(in.Base, in.Head, in.Final)
 	}
 	for _, c := range found.Claims {
 		rep.Footprint = append(rep.Footprint, report.Key{Key: p.shown.Claim(c.Key, c.Reason), Mode: string(c.Mode), Reason: c.Reason})

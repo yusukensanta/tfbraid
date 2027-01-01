@@ -21,6 +21,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // RollbackOptions says which transaction to roll back, and on whose word.
@@ -60,6 +61,10 @@ type RollbackOptions struct {
 	Strict bool
 	// Observe is PlanOptions.Observe.
 	Observe bool
+	// ObserveWrites is PlanOptions.ObserveWrites.
+	ObserveWrites bool
+	// Enforce is PlanOptions.Enforce.
+	Enforce bool
 	// Registry holds the time limits and Poll the pause between attempts to
 	// reserve; the zero values stand for the defaults.
 	Registry registry.Options
@@ -72,7 +77,7 @@ type RollbackOptions struct {
 // are set for each plan.
 func (opt RollbackOptions) apply() ApplyOptions {
 	return ApplyOptions{
-		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, LeaveLFS: opt.LeaveLFS, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, Observe: opt.Observe},
+		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, LeaveLFS: opt.LeaveLFS, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, Observe: opt.Observe, ObserveWrites: opt.ObserveWrites, Enforce: opt.Enforce},
 		Actor:       opt.Actor, Wait: opt.Wait, Registry: opt.Registry, Poll: opt.Poll, KeepState: opt.KeepState,
 	}
 }
@@ -608,6 +613,17 @@ type dependent struct {
 //   - a rollback of a dependent transaction that has not ended: the dependent
 //     one is listed, and rolling that back goes on with it.
 func dependents(reg registry.Registry, x registry.Tx, probe *footprint.Footprint, self string) ([]dependent, error) {
+	// What the apply of x wrote without its plan saying so is in no record of a
+	// write: the footprint alone has it (13.5, layer 3).
+	unpredicted, err := footprint.New(slices.DeleteFunc(slices.Clone(x.Claims), func(c footprint.Claim) bool {
+		// A write alone: what was claimed to add to a parent leaves what others
+		// did with it.
+		return c.Mode != footprint.Write || !strings.HasPrefix(c.Reason, verify.ObservedWrite)
+	}))
+	if err != nil {
+		// Not the error: it names the key, which has an ID.
+		return nil, fmt.Errorf("transaction %s: a claim of its footprint cannot be read", x.ID)
+	}
 	later, touched := map[string]bool{}, map[string][]string{}
 	for _, tx := range reg.Txs {
 		earlier := tx.Status == registry.Landed && tx.ReleasedSeq <= x.SnapshotSeq
@@ -619,8 +635,14 @@ func dependents(reg registry.Registry, x registry.Tx, probe *footprint.Footprint
 		if err != nil {
 			return nil, fmt.Errorf("transaction %s: %w", tx.ID, err)
 		}
-		for _, c := range footprint.Conflicts(probe, fp) {
-			if a := strings.TrimPrefix(string(c.Mine.Key), "addr:"); !slices.Contains(touched[tx.ID], a) {
+		for _, c := range append(footprint.Conflicts(probe, fp), footprint.Conflicts(unpredicted, fp)...) {
+			// A key of a real object has an ID, which a report does not show:
+			// the transaction is listed, without an address for it.
+			a, address := strings.CutPrefix(string(c.Mine.Key), "addr:")
+			if !address {
+				a = ""
+			}
+			if !slices.Contains(touched[tx.ID], a) {
 				touched[tx.ID] = append(touched[tx.ID], a)
 			}
 		}
@@ -644,7 +666,7 @@ func dependents(reg registry.Registry, x registry.Tx, probe *footprint.Footprint
 			}
 		}
 		if len(touched[tx.ID]) > 0 {
-			out = append(out, dependent{tx: tx, addresses: touched[tx.ID]})
+			out = append(out, dependent{tx: tx, addresses: slices.DeleteFunc(touched[tx.ID], func(a string) bool { return a == "" })})
 		}
 	}
 	return out, nil

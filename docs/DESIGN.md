@@ -122,6 +122,12 @@ before apply. Verification has three layers (13.5):
 3. **Guard writes**, during apply, through an optional proxy that sees each call
    before it is forwarded and can refuse one on an ID reserved by someone else.
 
+One setting, `proxy`, chooses the layers that use a proxy (13.11). Each value
+includes the one before it: `observe` is layer 2, `observe-writes` adds layer 3,
+and `enforce` adds that layer 3 refuses. By a decision of the owner of
+2027-01-01, which replaces "`observe` covers plan and apply", an apply behind a
+new proxy is a greater risk than a plan behind it, so it is chosen apart.
+
 ### 3.4 Partial apply and state merge
 Apply runs the saved, targeted plan in a workspace with its own copy of the
 state. The result is merged into the shared state per resource instance, and
@@ -1537,7 +1543,26 @@ compare-and-swap, checking it against:
 2. transactions released since the snapshot. Overlap here means the plan is
    stale: re-snapshot and re-plan.
 
-All keys are taken at once and never extended, because the saved plan is fixed.
+All keys of a plan are taken at once and never extended for it, because the saved
+plan is fixed. One thing adds to a footprint afterwards: a write call of an apply
+that the plan did not predict (13.5, layer 3). The invariant is that **a footprint
+grows only by claims that passed the conflict check, only while APPLYING, only by
+its holder.** The claim goes in with one compare-and-swap before the call is sent,
+is held and released like every other claim, and never waits: where another
+transaction holds the object, or wrote it and landed since the claimer read the
+state, nothing is added. Places in the queue are not looked at: a ticket holds
+nothing, and its owner meets the claim when it reserves.
+
+**Layer 3 gives up that no two transactions wait in a cycle**, for writes that
+were not predicted. With `enforce`, two applies that each write what the other
+holds are both refused and both end PARTIAL, and neither moves by itself. The
+finding of a refusal waits only for a holder that can still end by itself. Where
+a holder is PARTIAL or QUARANTINED when the report is made, it says `ask_human`
+and names the status: one of two ways, that the holder's own pull request brings
+it to its end, or that this transaction is rolled back. Whatever the status of
+the holder, no command of a refusal acts on it. A report made before
+says `wait`. A consumer that then finds the holder PARTIAL stops waiting and runs
+the command, which is not queued for it, and the new report says `ask_human`.
 So a transaction holds nothing while it waits, and no two of them can wait for
 each other. The retry of a PARTIAL transaction and the rollback of one that is
 not landed are the exceptions: what they start from is held already. Such a one
@@ -2307,7 +2332,8 @@ transaction in the rest; in SQLite the columns came with schema version 4, and
 an older log is migrated when a command opens it to write. The coordinator stores and returns
 the rows, and refuses a second, different row for a position. `reconcile`
 writes one at the end of every run that is not a dry run (13.9).
-`tx_api_calls` is not written: it needs the proxy of 13.5.
+`tx_api_calls` is not written. The proxy of 13.5 sees the calls, and this version
+leaves them unstored: what it did not predict is in the footprint and the report.
 
 **Attempts.** `attempts` has one record for each run of `apply` that got as far
 as asking for its reservation, or that was refused because its plan did not
@@ -3323,17 +3349,106 @@ objects read by data sources and refresh.
   report has and a reservation stores. A plan writes nothing to the coordinator,
   and `tx_api_calls` is not written. The claims are not in the plan digest.
 
-**Layer 3, guard writes (optional).** During apply the same proxy maps each
-write call to a real ID and compares it with the reservation:
-- `observe` (default when the proxy is on): record, and report calls that were
-  not predicted as UNPREDICTED_CALL. These become policy-file fixes. The
-  code comes into the schema of the report with the proxy: no report has it
-  today, and the schema does not name it.
-- `enforce`: also refuse a call to an ID reserved by another transaction, before
-  it is forwarded. The apply then ends PARTIAL.
+**Layer 3, guard writes (optional, experimental).** With `proxy: observe-writes`
+or `enforce`, the engine of an apply goes through the proxy too, as that of the
+observed plan does; with `observe` it does not, and the apply is as with `off`. The proxy decodes write calls to S3, IAM, and EC2 (STS has
+none) and asks whether the reservation covers what each writes: a key of that
+object held in a mode as strong as the write needs.
+- **The world of the proxy is closed.** A table (`internal/proxy`) has, for each
+  action of IAM and EC2 that tfbraid knows, every parameter: which name what is
+  written, which only refer to an object, as the subnet of a new instance, and
+  which are plain values. A request with any other parameter, with one name
+  twice, or with an ID that cannot be a key is unknown as a whole. An action is
+  in the table only where each object that it writes can be keyed as layer 1
+  keys it, natural keys and pairs included: a test compares, for every entry,
+  what layer 1 claims for such a change with what the call claims, and lists the
+  few exceptions with their reasons. So a change that claims a parent which its
+  call does not name, such as the delete of a subnet and its VPC, is not in the
+  table. "Writes nothing that is there" is
+  said by an entry on purpose. For S3 the same holds of the names in the query.
+  A request on these hosts is not a write only where it is positively a read,
+  and an ID of EC2 has to have the form that EC2 gives.
+  A test has a case for every entry, and another fails where the built-in policy
+  has a type of these services that is neither guarded nor listed as not guarded
+  (`docs/usage/proxy.md`).
+- **What permits a write** is a claim on that object's own key, `w`, or `c` for a
+  write that adds to it, and nothing else: holding a table does not permit a
+  write of a route that another holds. Where a repository replaces a rule, the
+  keys are made by its rule, for the objects that the table names: a `touches`
+  of the repository adds no target.
+- **What the apply creates** is claimed (`w`), from the ID in the answer, before
+  the answer reaches the provider: one swap for each object, not listed as
+  unpredicted and not under the bound of writes, with a bound of 20,000 of its
+  own. The claim makes it the apply's own. Where another holds the ID, as the
+  answer to a call that was sent before can name, it is not, and the report has
+  a crossed write; the call is not failed, since it has been made. Where the
+  coordinator does not answer, the report says how many were not claimed.
+- **What went around.** An apply that ends, whose plan writes resources of a
+  service to which no write call came through the proxy, says so in a finding
+  that does not block.
+- **What is not checked.** A parameter that only refers to an object is not a
+  write: `RunInstances` into a subnet that another holds `w` is sent. That
+  dependency is layer 1's, from the plan. Keys are text, as in layer 1: `::/0`
+  and `0:0::/0` are two, the names of inline policies differ by case, and a
+  policy held by its name alone is met by a call that names its ARN only where
+  the call writes the policy itself.
+- A write that is not permitted, and is known, is claimed first, as 13.2 says,
+  unless an object is named by a sensitive value or the bound is reached. In
+  strict mode a claim to add is a claim to write, as a reservation makes it. It
+  is reported as unpredicted, except a part of something that the reservation
+  holds alone or that the apply made, which no plan could name.
+- `observe-writes`: every call is sent on. One that was not predicted is reported as
+  `UNPREDICTED_CALL`, which does not block. Where a rule of the policy file could
+  have told the plan, it is missing or incomplete; a generated name cannot be
+  predicted. Where another transaction holds the object, nothing of that call is
+  claimed, its other objects included, the finding names that transaction, and it
+  says that two transactions wrote one object. **Reconcile, after both have
+  landed, is the repair.**
+- `enforce`: a call that writes what another transaction holds, or has written
+  and landed since the state was read, or of which that cannot be
+  checked because the coordinator does not answer or the transaction is no longer
+  held, is not sent. The provider gets a refusal with fixed text, which the SDK
+  does not send again, and the apply ends as the engine ends it, as a rule
+  PARTIAL. The finding is `REAL_RESOURCE` and names the holder. It says to wait
+  and retry, or `ask_human` for a PARTIAL or QUARANTINED holder (13.2).
+- **A coordinator that fails.** After a failure, `enforce` refuses the writes
+  that follow, and `observe-writes` sends them on unchecked, for 10 seconds
+  without asking, so that an apply is not held up write after write. The log
+  tells no answer from a transaction that was taken over or is no longer
+  APPLYING.
+- **`NO_PROXY` of the job that covers AWS** keeps every write from the proxy:
+  `enforce` refuses before anything is applied, and `observe-writes` reports that
+  nothing was seen.
+- **Never refused.** A write call that cannot be decoded is sent on and counted
+  as unknown, in both modes: among them one with two actions, or with an ID that
+  no key can hold. Calls to other services are not looked at: `enforce` is a
+  guard for what is decoded and not a proof that nothing else was written.
+- **Sensitive values.** An object that is named by one is checked and not
+  claimed, since a key would store the value. The finding says how many, and
+  where it lists such an object, it is by a keyed digest.
+- **Rollback.** What was claimed here is in no record of a write, so the
+  dependents of a rollback (13.8) are looked for by these claims too, by those in
+  mode `w`. A claim whose call was refused by AWS or never sent can so name a
+  dependent that is none, and what was not claimed (sensitive, over the bound,
+  unknown) is not looked for.
+- **Bounds.** One attempt of an apply adds at most 1000 claims; a retry counts
+  anew. After that the coordinator is not asked any more: `enforce` refuses
+  further writes that were not predicted, and `observe-writes` sends them on unclaimed
+  and says so. A finding lists at most 100 keys and counts the rest.
+- **A proxy that fails.** One that cannot start refuses the apply before anything
+  is written. No deadline of the proxy cuts a call that was sent on: the answer
+  of a write can take long, and cutting it would lose what was made. An answer
+  that does not come reaches the provider as a connection that broke. The
+  certificate of the run is good for 7 days.
+- **Who can add claims.** Every program that the engine of the apply starts has
+  the password of the proxy, and can make the apply claim objects up to the
+  bound. It cannot take a claim away.
+- With `off` or `observe`, nothing listens for the apply and the environment of
+  its engine is that of the job.
+- **Not stored.** `tx_api_calls` is left out of this version; the log of the run
+  has the number of write calls and of unknown ones.
 
-Calls the proxy cannot decode are recorded as unknown and never refused. AWS
-comes first; the plugin protocol is not intercepted in v1 because it is
+AWS comes first; the plugin protocol is not intercepted in v1 because it is
 version-sensitive.
 
 ### 13.6 Coordinator and version policy
@@ -8228,7 +8343,7 @@ engine: auto                 # terraform | tofu | auto
 coordinator: auto            # s3://bucket/prefix | gcs://bucket/prefix | azblob://account/container/prefix | postgres://host:port/database/schema | sqlite:path | auto
 apply_on: pr                 # pr | merge
 mode: aggressive             # aggressive | strict
-proxy: off                   # off | observe | enforce
+proxy: off                   # off | observe | observe-writes | enforce
 allow_untested_engine: false
 inputs: []                   # paths relative to the root module, as -input
 keep_state: /mnt/encrypted   # a directory, as -keep-state; not set: nothing is kept
@@ -8239,9 +8354,10 @@ lfs:
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
 that tfbraid does not know is an error with its line, and the log names it (13.10), and so is a `version`
 other than 1: whoever wrote the field expects something of it. `apply_on:
-merge` and `proxy: enforce` are refused as not
-built yet, for the same reason. `proxy: observe` is layer 2 of 13.5; there is
-no option and no variable for it, and tfbraid up to this one refuses the value.
+merge` is refused as not built yet, for the same reason. `proxy: observe` is
+layer 2 of 13.5, `observe-writes` is layers 2 and 3, and `enforce` is
+`observe-writes` with writes refused; there is no option and no variable for
+them, and a tfbraid that does not know a value refuses it.
 `mode: strict` turns strict mode on for every
 command that plans or reserves on this base commit, whatever the coordinator has stored
 (13.9); there is no option and no variable for it. tfbraid up to v0.2.8
@@ -8812,7 +8928,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord/resend` | sends a request of such a client again where that can help: the waits, and when it gives up | nothing |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/isolate` | runs an engine in namespaces of its own, and with credentials of its own (13.10); Linux, and refuses elsewhere | errtext |
-| `internal/proxy` | the HTTPS proxy of a plan, its CA, and the decoding of calls to the objects read (13.5, layer 2) | nothing |
+| `internal/proxy` | the HTTPS proxy of a plan and an apply, its CA, and the decoding of calls to the objects read and written (13.5, layers 2 and 3) | nothing |
 | `internal/regular` | reads files where code of a change may have put a link or a pipe in their place (13.10) | nothing |
 | `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |

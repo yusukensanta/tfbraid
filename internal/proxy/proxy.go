@@ -57,6 +57,10 @@ const (
 	// an observed plan may take. It is twice the longest job on a runner that
 	// GitHub hosts.
 	Lifetime = 12 * time.Hour
+	// applyLifetime is that of the run of an apply, which nothing may cut off:
+	// a certificate that ran out would fail every call that is left. It is
+	// more than the longest job on a runner of one's own, five days.
+	applyLifetime = 7 * 24 * time.Hour
 )
 
 // formDeadline is how long a client has to send the body of a call that is
@@ -87,6 +91,9 @@ type Options struct {
 	// Listen opens the listener. Nil listens on loopback. It is for a test of
 	// a proxy that cannot start or dies.
 	Listen func() (net.Listener, error)
+	// Guard is asked about every write call that can be decoded: the proxy is
+	// then that of an apply. Nil is that of a plan, which asks about none.
+	Guard Guard
 	// Resolve returns the addresses of a host, to refuse those of this
 	// machine. Nil asks the system.
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -100,6 +107,12 @@ type Seen struct {
 	// connections that were passed on unread. Unknown are the calls among
 	// Calls that could not be decoded, and every tunnel is unknown too.
 	Calls, Unknown, Tunnels int
+	// Writes are the write calls that were intercepted, and UnknownWrites
+	// those among them of which nobody can tell what they write: they are sent
+	// on and never refused. Both are counted with a Guard only.
+	Writes, UnknownWrites int
+	// Wrote counts the write calls by their service.
+	Wrote map[string]int
 	// Services counts the intercepted calls by their service, as "S3".
 	Services map[string]int
 	// Over says that more than MaxReads objects were read, so that Reads does
@@ -159,7 +172,11 @@ func Start(opt Options) (*Proxy, error) {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.DisableCompression = true // the answer goes on as it came
 		t.ForceAttemptHTTP2 = false
-		t.ResponseHeaderTimeout = answerDeadline
+		if opt.Guard == nil {
+			// Never for an apply: a write that was sent and not yet answered
+			// would be sent again.
+			t.ResponseHeaderTimeout = answerDeadline
+		}
 		p.opt.Transport = t
 	}
 	var roots *x509.CertPool // nil: those of the system
@@ -213,7 +230,7 @@ func Start(opt Options) (*Proxy, error) {
 			return ctx
 		},
 	}
-	go p.serve(p.outer, listener)
+	go p.listen(listener)
 	go p.serve(p.inner, &channelListener{p, listener.Addr()})
 	return p, nil
 }
@@ -227,6 +244,31 @@ func (p *Proxy) serve(s *http.Server, l net.Listener) {
 	if !p.closed && p.died == nil {
 		p.died = err
 	}
+}
+
+// listen serves the outer connections. The listener of an apply that stops is
+// opened again at the same address, which the engine has: calls that fail
+// there would end the apply worse than it ends without the proxy.
+func (p *Proxy) listen(l net.Listener) {
+	address := l.Addr().String()
+	for range 3 {
+		p.serve(p.outer, l)
+		p.mu.Lock()
+		closed := p.closed
+		p.mu.Unlock()
+		if closed || p.opt.Guard == nil {
+			return
+		}
+		var err error
+		if l, err = net.Listen("tcp", address); err != nil {
+			return
+		}
+		// It is back: the proxy did not stop.
+		p.mu.Lock()
+		p.died = nil
+		p.mu.Unlock()
+	}
+	l.Close()
 }
 
 // Err returns why the proxy stopped serving although it was not closed, or nil.
@@ -248,7 +290,7 @@ func (p *Proxy) Seen() Seen {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := p.seen
-	out.Services = maps.Clone(p.seen.Services)
+	out.Services, out.Wrote = maps.Clone(p.seen.Services), maps.Clone(p.seen.Wrote)
 	for r := range p.reads {
 		out.Reads = append(out.Reads, r)
 	}
@@ -296,6 +338,13 @@ func (p *Proxy) drop(c net.Conn) error {
 	return c.Close()
 }
 
+func (p *Proxy) lifetime() time.Duration {
+	if p.opt.Guard != nil {
+		return applyLifetime
+	}
+	return Lifetime
+}
+
 func (p *Proxy) makeCA() error {
 	var err error
 	if p.caKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
@@ -306,7 +355,7 @@ func (p *Proxy) makeCA() error {
 	}
 	template := &x509.Certificate{
 		SerialNumber: serial(), Subject: pkix.Name{CommonName: "tfbraid proxy, one run"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(Lifetime),
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(p.lifetime()),
 		// Good for the names of AWS alone, whoever holds it.
 		PermittedDNSDomainsCritical: true, PermittedDNSDomains: []string{".amazonaws.com", ".amazonaws.com.cn", ".api.aws"},
 		IsCA: true, BasicConstraintsValid: true, MaxPathLenZero: true,
@@ -517,12 +566,34 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	control.SetReadDeadline(until)
 	service := serviceOf(host).name
 	reads, known := decode(host, r)
+	var call Call
+	var action string
+	var write bool
+	if p.opt.Guard != nil {
+		call, action, write = decodeWrite(host, r)
+	}
 	// A deadline that has passed stays: what was not sent is not waited for
 	// after the answer either.
 	if time.Now().Before(until) {
 		control.SetReadDeadline(time.Time{})
 	}
 	p.note(service, reads, known)
+	if write {
+		p.mu.Lock()
+		p.seen.Writes++
+		if p.seen.Wrote == nil {
+			p.seen.Wrote = map[string]int{}
+		}
+		p.seen.Wrote[service]++
+		if call.Unknown {
+			p.seen.UnknownWrites++
+		}
+		p.mu.Unlock()
+		if len(call.Targets) > 0 && p.opt.Guard.Write(r, call) {
+			refuse(w, service)
+			return
+		}
+	}
 	(&httputil.ReverseProxy{
 		Transport: counted{p}, FlushInterval: -1, ErrorLog: log.New(io.Discard, "", 0),
 		Rewrite: func(to *httputil.ProxyRequest) {
@@ -530,11 +601,23 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			to.Out.URL.RawQuery = to.In.URL.RawQuery // Rewrite drops what it cannot parse
 			to.Out.Host = to.In.Host
 		},
+		ModifyResponse: func(answer *http.Response) error {
+			if write {
+				noteCreated(p.opt.Guard, service, action, answer)
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			// Not one that the client gave up.
 			status := http.StatusBadGateway
 			if r.Context().Err() == nil {
 				status = p.failed(err)
+			}
+			if p.opt.Guard != nil && status != statusCertificate {
+				// In an apply the client sees what it would see without the
+				// proxy, a connection that broke, and decides by its own rules
+				// whether the call can be sent again.
+				panic(http.ErrAbortHandler)
 			}
 			w.WriteHeader(status)
 		},
