@@ -86,8 +86,9 @@ func TestParse(t *testing.T) {
 		{"mode beside lfs", "lfs:\n  leave: [docs]\nmode: strict\n", func() File { f := Defaults(); f.Mode, f.LeaveLFS = "strict", []string{"docs"}; return f }(), ""},
 		{"mode unknown", "mode: careful", File{}, `mode: "careful" is not one of aggressive, strict`},
 		{"proxy observe", "proxy: observe", func() File { f := Defaults(); f.Proxy = "observe"; return f }(), ""},
+		{"proxy observe-writes", "proxy: observe-writes", func() File { f := Defaults(); f.Proxy = "observe-writes"; return f }(), ""},
 		{"proxy enforce", "proxy: enforce", func() File { f := Defaults(); f.Proxy = "enforce"; return f }(), ""},
-		{"proxy as a boolean", "proxy: false", File{}, `proxy: "false" is not one of off, observe, enforce`},
+		{"proxy as a boolean", "proxy: false", File{}, `proxy: "false" is not one of off, observe, observe-writes, enforce`},
 		{"allow_untested_engine as a word", "allow_untested_engine: yes", File{}, `allow_untested_engine: "yes" is not true or false`},
 		{"allow_untested_engine as text", "allow_untested_engine: \"true\"", File{}, "is not true or false"},
 		{"keep_state without a value", "keep_state:", File{}, "keep_state: want one value"},
@@ -436,6 +437,20 @@ func TestWrongCoordinatorIsNotRepeated(t *testing.T) {
 	} {
 		if !strings.Contains(by, want) {
 			t.Errorf("%s, want %s", by, want)
+		}
+	}
+}
+
+// Each value of proxy includes the one before it.
+func TestTheValuesOfProxy(t *testing.T) {
+	for value, want := range map[string][3]bool{
+		"off": {}, "observe": {true, false, false}, "observe-writes": {true, true, false}, "enforce": {true, true, true},
+	} {
+		f := Defaults()
+		f.Proxy = value
+		s := Resolve(f, Options{}, t.TempDir(), func(string) string { return "" })
+		if got := [3]bool{s.Observe, s.ObserveWrites, s.Enforce}; got != want {
+			t.Errorf("%s: observe, observe writes, enforce are %v, want %v", value, got, want)
 		}
 	}
 }

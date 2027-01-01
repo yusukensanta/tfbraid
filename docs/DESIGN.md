@@ -122,6 +122,12 @@ before apply. Verification has three layers (13.5):
 3. **Guard writes**, during apply, through an optional proxy that sees each call
    before it is forwarded and can refuse one on an ID reserved by someone else.
 
+One setting, `proxy`, chooses the layers that use a proxy (13.11). Each value
+includes the one before it: `observe` is layer 2, `observe-writes` adds layer 3,
+and `enforce` adds that layer 3 refuses. By a decision of the owner of
+2027-01-01, which replaces "`observe` covers plan and apply", an apply behind a
+new proxy is a greater risk than a plan behind it, so it is chosen apart.
+
 ### 3.4 Partial apply and state merge
 Apply runs the saved, targeted plan in a workspace with its own copy of the
 state. The result is merged into the shared state per resource instance, and
@@ -3342,9 +3348,9 @@ objects read by data sources and refresh.
   report has and a reservation stores. A plan writes nothing to the coordinator,
   and `tx_api_calls` is not written. The claims are not in the plan digest.
 
-**Layer 3, guard writes (optional, experimental).** With `proxy: observe` or
-`enforce`, the engine of an apply goes through the proxy too, as that of the
-observed plan does. The proxy decodes write calls to S3, IAM, and EC2 (STS has
+**Layer 3, guard writes (optional, experimental).** With `proxy: observe-writes`
+or `enforce`, the engine of an apply goes through the proxy too, as that of the
+observed plan does; with `observe` it does not, and the apply is as with `off`. The proxy decodes write calls to S3, IAM, and EC2 (STS has
 none) and asks whether the reservation covers what each writes: a key of the
 object held in a mode as strong as the write needs, or `w` of what it is part of.
 - **Which objects a call writes** is a table by action (`internal/proxy`), kept
@@ -3358,7 +3364,7 @@ object held in a mode as strong as the write needs, or `w` of what it is part of
   not covered, decodable, and in the table is claimed first, as 13.2 says, unless
   an object is named by a sensitive value or the bound is reached. An object that
   the apply itself created is its own.
-- `observe`: every call is sent on. One that was not predicted is reported as
+- `observe-writes`: every call is sent on. One that was not predicted is reported as
   `UNPREDICTED_CALL`, which does not block. Where a rule of the policy file could
   have told the plan, it is missing or incomplete; a generated name cannot be
   predicted. Where another transaction holds the object, nothing of that call is
@@ -3382,7 +3388,7 @@ object held in a mode as strong as the write needs, or `w` of what it is part of
   dependents of a rollback (13.8) are looked for by these claims too.
 - **Bounds.** One attempt of an apply adds at most 1000 claims; a retry counts
   anew. After that the coordinator is not asked any more: `enforce` refuses
-  further writes that were not predicted, and `observe` sends them on unclaimed
+  further writes that were not predicted, and `observe-writes` sends them on unclaimed
   and says so. A finding lists at most 100 keys and counts the rest.
 - **A proxy that fails.** One that cannot start refuses the apply before anything
   is written. No deadline of the proxy cuts a call that was sent on: the answer
@@ -3392,8 +3398,8 @@ object held in a mode as strong as the write needs, or `w` of what it is part of
 - **Who can add claims.** Every program that the engine of the apply starts has
   the password of the proxy, and can make the apply claim objects up to the
   bound. It cannot take a claim away.
-- Without the setting, nothing listens and the environment of the engine is
-  that of the job.
+- With `off` or `observe`, nothing listens for the apply and the environment of
+  its engine is that of the job.
 - **Not stored.** `tx_api_calls` is left out of this version; the log of the run
   has the number of write calls and of unknown ones.
 
@@ -8280,7 +8286,7 @@ engine: auto                 # terraform | tofu | auto
 coordinator: auto            # s3://bucket/prefix | gcs://bucket/prefix | azblob://account/container/prefix | postgres://host:port/database/schema | sqlite:path | auto
 apply_on: pr                 # pr | merge
 mode: aggressive             # aggressive | strict
-proxy: off                   # off | observe | enforce
+proxy: off                   # off | observe | observe-writes | enforce
 allow_untested_engine: false
 inputs: []                   # paths relative to the root module, as -input
 keep_state: /mnt/encrypted   # a directory, as -keep-state; not set: nothing is kept
@@ -8292,9 +8298,9 @@ lfs:
 that tfbraid does not know is an error with its line, and the log names it (13.10), and so is a `version`
 other than 1: whoever wrote the field expects something of it. `apply_on:
 merge` is refused as not built yet, for the same reason. `proxy: observe` is
-layers 2 and 3 of 13.5, and `enforce` is `observe` with writes refused; there is
-no option and no variable for them, and a tfbraid that does not know a value
-refuses it.
+layer 2 of 13.5, `observe-writes` is layers 2 and 3, and `enforce` is
+`observe-writes` with writes refused; there is no option and no variable for
+them, and a tfbraid that does not know a value refuses it.
 `mode: strict` turns strict mode on for every
 command that plans or reserves on this base commit, whatever the coordinator has stored
 (13.9); there is no option and no variable for it. tfbraid up to v0.2.8

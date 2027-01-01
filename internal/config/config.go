@@ -39,7 +39,7 @@ type File struct {
 	Coordinator         string // as -coordinator takes it, or Auto
 	ApplyOn             string // "pr"
 	Mode                string // "aggressive" or "strict"
-	Proxy               string // "off", "observe", or "enforce"
+	Proxy               string // "off", "observe", "observe-writes", or "enforce"
 	AllowUntestedEngine bool
 	// Inputs are files and directories that git does not track and every plan
 	// needs, as -input takes them: relative to the root module.
@@ -136,7 +136,7 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 		}
 		f.Mode = v
 	case "proxy":
-		if err := oneOf(name, v, "off", "observe", "enforce"); err != nil {
+		if err := oneOf(name, v, "off", "observe", "observe-writes", "enforce"); err != nil {
 			return err
 		}
 		f.Proxy = v
@@ -356,9 +356,11 @@ type Settings struct {
 	// Strict is "mode: strict" of the file. There is no option and no variable
 	// for it: a job must not choose how careful it is.
 	Strict bool
-	// Observe is "proxy: observe" or "enforce" of the file, and Enforce the
-	// latter. Like the mode, they have no option and no variable.
-	Observe, Enforce bool
+	// Observe, ObserveWrites, and Enforce are "proxy" of the file, each value
+	// of which includes the one before it: "observe" is of the plans,
+	// "observe-writes" of the apply as well, and "enforce" refuses. Like the
+	// mode, they have no option and no variable.
+	Observe, ObserveWrites, Enforce bool
 	// Inputs are those of the file, then those of the option.
 	Inputs []string
 	// KeepState is the directory for the state that a backend refused, or ""
@@ -386,7 +388,8 @@ func Resolve(f File, opt Options, root string, getenv func(string) string) Setti
 		Coordinator:         cmp.Or(opt.Coordinator, getenv("TFBRAID_COORDINATOR"), f.Coordinator),
 		AllowUntestedEngine: f.AllowUntestedEngine,
 		Strict:              f.Mode == "strict",
-		Observe:             f.Proxy == "observe" || f.Proxy == "enforce",
+		Observe:             f.Proxy == "observe" || f.Proxy == "observe-writes" || f.Proxy == "enforce",
+		ObserveWrites:       f.Proxy == "observe-writes" || f.Proxy == "enforce",
 		Enforce:             f.Proxy == "enforce",
 		Inputs:              slices.Concat(f.Inputs, opt.Inputs),
 		LeaveLFS:            f.LeaveLFS,

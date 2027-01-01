@@ -78,8 +78,13 @@ type PlanOptions struct {
 	// "proxy: observe": the plan that reads the real objects goes through a
 	// proxy, and what it reads is added to the read set (DESIGN.md 13.5).
 	Observe bool
+	// ObserveWrites says that the configuration asks for "proxy:
+	// observe-writes" or more: the apply goes through the proxy as well
+	// (13.5, layer 3). Observe is true then.
+	ObserveWrites bool
 	// Enforce says that the configuration asks for "proxy: enforce": an apply
-	// refuses a write of what another transaction holds. Observe is true then.
+	// refuses a write of what another transaction holds. ObserveWrites is true
+	// then.
 	Enforce bool
 	// AcceptLoss are addresses at which the plan is refused because the object
 	// that it does not find may be where its provider looked before

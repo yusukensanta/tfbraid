@@ -107,7 +107,7 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 		status()
 		return nil, nil, fmt.Errorf("say in the journal what the %s is about to write: %w", a.noun, err)
 	}
-	// With "proxy: observe" or "enforce", the engine of the apply goes through
+	// With "proxy: observe-writes" or "enforce", the engine of the apply goes through
 	// a proxy (DESIGN.md 13.5, layer 3). This is the one place that wires it.
 	watch, guard, err := opt.guardApply(tmp, reserved, tx.ID, held.epoch, p)
 	if err != nil {
@@ -367,7 +367,7 @@ func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, 
 // guardApply starts the proxy of an apply, or returns nil where the
 // configuration asks for none: then nothing of the apply is different.
 func (opt ApplyOptions) guardApply(tmp string, reserved registry.Registry, id string, epoch int64, p *prepared) (*observation, *writeGuard, error) {
-	if !opt.Observe || p.planFile == "" {
+	if !opt.ObserveWrites || p.planFile == "" {
 		return nil, nil, nil
 	}
 	tx, ok := reserved.Find(id)

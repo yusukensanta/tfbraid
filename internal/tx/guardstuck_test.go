@@ -243,6 +243,10 @@ func TestTheProxyOfAnApplyIsStartedOnlyWhereAsked(t *testing.T) {
 		t.Errorf("without the setting: %v %v %v, %d", watch, guard, err, started)
 	}
 	opt.Observe = true
+	if watch, _, err := opt.guardApply(t.TempDir(), reg, mine, 1, p); watch != nil || err != nil || started != 0 {
+		t.Errorf("with observe, which is of the plans: %v %v, %d", watch, err, started)
+	}
+	opt.ObserveWrites = true
 	if watch, _, err := opt.guardApply(t.TempDir(), reg, mine, 1, p); watch != nil || err == nil ||
 		!strings.Contains(err.Error(), "the proxy of the apply") || started != 1 {
 		t.Errorf("a proxy that cannot start: %v %v, %d", watch, err, started)

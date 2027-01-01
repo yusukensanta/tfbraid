@@ -61,6 +61,8 @@ type RollbackOptions struct {
 	Strict bool
 	// Observe is PlanOptions.Observe.
 	Observe bool
+	// ObserveWrites is PlanOptions.ObserveWrites.
+	ObserveWrites bool
 	// Enforce is PlanOptions.Enforce.
 	Enforce bool
 	// Registry holds the time limits and Poll the pause between attempts to
@@ -75,7 +77,7 @@ type RollbackOptions struct {
 // are set for each plan.
 func (opt RollbackOptions) apply() ApplyOptions {
 	return ApplyOptions{
-		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, LeaveLFS: opt.LeaveLFS, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, Observe: opt.Observe, Enforce: opt.Enforce},
+		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, LeaveLFS: opt.LeaveLFS, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, Observe: opt.Observe, ObserveWrites: opt.ObserveWrites, Enforce: opt.Enforce},
 		Actor:       opt.Actor, Wait: opt.Wait, Registry: opt.Registry, Poll: opt.Poll, KeepState: opt.KeepState,
 	}
 }

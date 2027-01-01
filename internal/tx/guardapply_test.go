@@ -109,7 +109,7 @@ func TestApplyGuardsWhatItWrites(t *testing.T) {
 			if c.held {
 				other = holds(t, f.c, true, roleClaims(t, writtenRole)...)
 			}
-			opt.Observe, opt.Enforce = true, c.enforce
+			opt.Observe, opt.ObserveWrites, opt.Enforce = true, true, c.enforce
 			rep, err := Apply(bounded, opt)
 			if err != nil {
 				t.Fatal(err)
@@ -145,15 +145,23 @@ func TestApplyGuardsWhatItWrites(t *testing.T) {
 	}
 }
 
-// Without "proxy: observe", an apply is as it was: nothing listens, and the
-// engine has the environment of the job.
+// Without "proxy: observe-writes", an apply is as it was: the engine has the
+// environment of the job, and nothing listens for it. With "observe" the one
+// proxy is that of the plan.
 func TestApplyWithoutProxyIsAsItWas(t *testing.T) {
+	for value, observe := range map[string]bool{"off": false, "observe": true} {
+		t.Run(value, func(t *testing.T) { applyAsItWas(t, observe) })
+	}
+}
+
+func applyAsItWas(t *testing.T, observe bool) {
+	t.Helper()
 	bounded := boundedTest(t)
 	f, opt, _ := guardedFixture(t)
 	started := 0
 	proxyOptions = func() proxy.Options {
 		started++
-		return proxy.Options{}
+		return proxy.Options{Resolve: outside, Transport: fine}
 	}
 	const job = "http://127.0.0.1:1"
 	t.Setenv("HTTPS_PROXY", job)
@@ -163,6 +171,11 @@ func TestApplyWithoutProxyIsAsItWas(t *testing.T) {
 	// environment may hold secrets.
 	opt.Engine = wrapped(t, `case "$*" in "apply "*) printf '%s|%s|%s' "$HTTPS_PROXY" "$https_proxy" "$AWS_CA_BUNDLE" > '`+seen+`' ;; esac
 exec '`+f.bin+`' "$@"`)
+	opt.Observe = observe
+	plans := 0
+	if observe {
+		plans = 1
+	}
 	rep, err := Apply(bounded, opt)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +184,7 @@ exec '`+f.bin+`' "$@"`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := job + "|" + job + "|"; string(got) != want || started != 0 {
+	if want := job + "|" + job + "|"; string(got) != want || started != plans {
 		t.Errorf("the engine of the apply had %q, and %d proxies were started: %+v", got, started, rep.Findings)
 	}
 }
@@ -188,7 +201,7 @@ func TestApplyWithAProxyThatCannotStart(t *testing.T) {
 		}
 		return proxy.Options{Listen: func() (net.Listener, error) { return nil, errors.New("no port") }}
 	}
-	opt.Observe = true
+	opt.Observe, opt.ObserveWrites = true, true
 	before := f.state()
 	rep, err := Apply(bounded, opt)
 	if err == nil || !strings.Contains(err.Error(), "nothing was applied") {
@@ -214,7 +227,7 @@ func TestApplyWithAProxyThatCannotStart(t *testing.T) {
 func TestTheClaimIsStoredBeforeTheWriteIsSent(t *testing.T) {
 	bounded := boundedTest(t)
 	f, opt, sent := guardedFixture(t)
-	opt.Observe = true
+	opt.Observe, opt.ObserveWrites = true, true
 	var at atomic.Int32
 	crashPoint = func(point string) {
 		if point != "guard:claimed" {

@@ -54,7 +54,7 @@ lfs:
   what tfbraid has switched on.
 - `apply_on` exists with one value (`pr`). Its other value is refused as not
   built yet.
-- `proxy`: `off`, the default, or `observe` or `enforce`, which are
+- `proxy`: `off`, the default, or `observe`, `observe-writes`, or `enforce`, which are
   experimental. See [Observing reads and guarding writes](proxy.md).
 
 An unknown field or another `version` is an error with the number of the line;

@@ -11,10 +11,11 @@ Set `proxy` in `.tfbraid/config.yaml` of the base branch:
 | Value | While tfbraid plans | While the engine applies |
 |---|---|---|
 | `off` (the default) | no proxy | no proxy |
-| `observe` | reads join the read set | writes that the plan did not predict are claimed and reported |
-| `enforce` | as `observe` | as `observe`, and a write of what another transaction holds is refused |
+| `observe` | reads join the read set | no proxy |
+| `observe-writes` | as `observe` | writes that the plan did not predict are claimed and reported |
+| `enforce` | as `observe` | as `observe-writes`, and a write of what another transaction holds is refused |
 
-**Both are experimental.** They were tried with the AWS provider against an
+**All three are experimental.** They were tried with the AWS provider against an
 emulator and not against AWS.
 
 It takes effect after the merge of that file: a pull request cannot switch it
@@ -36,7 +37,7 @@ start, or stops during the plan, the command ends with an error.
 Where `NO_PROXY` covers AWS (`*`, `amazonaws.com`, a region or a host of S3,
 IAM, EC2, or STS under it), the engine goes there around the proxy. Then what the
 plan reads is not known, and **the change holds the whole state**: take such an
-entry out of `NO_PROXY`, or do without `proxy: observe`. Entries that are
+entry out of `NO_PROXY`, or set `proxy: off`. Entries that are
 addresses, such as those of the metadata services, cover nothing of this.
 
 The proxy reads the calls to S3, IAM, EC2, and STS of AWS, and keeps the type
@@ -102,7 +103,8 @@ What is not seen adds nothing to the read set; nothing else gets weaker.
 
 ## Writes during the apply
 
-The engine of the apply goes through the proxy as well. A write to S3, IAM, or
+With `observe-writes` or `enforce`, the engine of the apply goes through the
+proxy as well. A write to S3, IAM, or
 EC2 that the plan predicted is sent on as it is. One that it did not predict is
 claimed in the coordinator before it is sent, where the proxy can tell what the
 call writes, and is reported. An ID that a call only refers to, such as the
@@ -113,7 +115,7 @@ subnet of a new instance, is not a write.
   could have told the plan, it is missing or incomplete: add what the resource
   touches. A generated name, such as one from `name_prefix`, cannot be
   predicted, and there is nothing to add.
-- `UNPREDICTED_CALL` with `conflicts_with`, in `observe`: this apply wrote an
+- `UNPREDICTED_CALL` with `conflicts_with`, in `observe-writes`: this apply wrote an
   object that another transaction holds, or has written since the state was
   read. The call was sent, and none of its objects is claimed. Run
   `tfbraid reconcile` after both have landed.
@@ -162,7 +164,7 @@ through the proxy, which adds reads, up to the limit above, and can open a
 tunnel from the job to a host that the job can reach, but not to the machine
 itself or its link. It cannot take a read away.
 
-The engine of an apply has a password too. Whoever holds it can make the apply
+With `observe-writes` or `enforce`, the engine of an apply has a password too. Whoever holds it can make the apply
 claim objects, up to the limit of 1000, which the transaction then holds until it
 lands. It cannot take a claim away. The certificate of that proxy is good for 7
 days.

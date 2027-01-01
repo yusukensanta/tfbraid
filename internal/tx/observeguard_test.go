@@ -117,7 +117,7 @@ provider "aws" {}
 			var log bytes.Buffer
 			rep, err := Apply(ctx, ApplyOptions{
 				PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, Coordinator: db, PRRef: "o/r#1",
-					Observe: true, Enforce: c.enforce, Log: &log},
+					Observe: true, ObserveWrites: true, Enforce: c.enforce, Log: &log},
 				AutoApprove: true, Actor: registry.Actor{Kind: "agent", Name: "test"},
 			})
 			if err != nil {
@@ -257,7 +257,7 @@ resource "aws_iam_instance_profile" "new" {
 	var log bytes.Buffer
 	rep, err := Apply(ctx, ApplyOptions{
 		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, Coordinator: db, PRRef: "o/r#1",
-			Observe: true, Enforce: true, Log: &log},
+			Observe: true, ObserveWrites: true, Enforce: true, Log: &log},
 		AutoApprove: true, Actor: registry.Actor{Kind: "agent", Name: "test"},
 	})
 	if err != nil {
