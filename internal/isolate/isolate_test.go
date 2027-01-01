@@ -97,3 +97,18 @@ func TestFamilies(t *testing.T) {
 		}
 	}
 }
+
+// The variables of OpenTelemetry can hold the token of a collector, in the
+// headers. An engine that is run apart, and the code of the change in it, gets
+// none of them unless the user names one.
+func TestNoVariableOfOpenTelemetry(t *testing.T) {
+	env := []string{"OTEL_EXPORTER_OTLP_ENDPOINT=http://c:4318", "OTEL_EXPORTER_OTLP_HEADERS=a=b", "OTEL_EXPORTER_OTLP_TRACES_HEADERS=a=b"}
+	for _, s := range []Settings{{}, {Keys: &Keys{ID: "i", Secret: "s", Token: "t"}}} {
+		for _, phase := range []Phase{Init, Run} {
+			give, left := s.Variables(env, phase)
+			if slices.ContainsFunc(give, func(v string) bool { return strings.HasPrefix(v, "OTEL_") }) || len(left) != len(env) {
+				t.Errorf("given %q, left %q", give, left)
+			}
+		}
+	}
+}

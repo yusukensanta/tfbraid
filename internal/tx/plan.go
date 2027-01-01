@@ -32,6 +32,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/trace"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
@@ -396,9 +397,16 @@ func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused b
 }
 
 // prepare runs steps 1 to 3 of DESIGN.md 3.0 in the directory tmp.
-func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepared, error) {
+func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (_ *prepared, err error) {
 	p := &prepared{rep: report.New(command, opt.now())}
 	rep, logf := &p.rep, opt.logf
+	span := trace.Start(ctx, "plan")
+	defer func() {
+		if err != nil {
+			span.Fail()
+		}
+		span.End()
+	}()
 	var apart *isolate.Settings
 	if opt.Isolate != nil {
 		var err error

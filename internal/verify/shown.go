@@ -61,6 +61,19 @@ func (s Shown) Key(key footprint.Key) string {
 	return prefix + "hmac:" + hex.EncodeToString(sum.Sum(nil))[:digestLength]
 }
 
+// InstanceKey returns what stands for the key of an instance, such as
+// ["alice@example.com"], where an address goes to somebody who need not know
+// it (DESIGN.md 9, "Tracing"). It is keyed like the digests of the IDs, so the
+// same key gives the same text with the same secret.
+func (s Shown) InstanceKey(index string) string {
+	if len(s.Secret) == 0 {
+		return withheld
+	}
+	sum := hmac.New(sha256.New, s.Secret)
+	sum.Write([]byte("tfbraid instance\x00" + index))
+	return "hmac:" + hex.EncodeToString(sum.Sum(nil))[:digestLength]
+}
+
 // ID reports whether the ID of an object of the type may be written for people
 // as it is, which it is where Key writes it.
 func (s Shown) ID(typ string) bool { return s.Policy.names(typ) }
