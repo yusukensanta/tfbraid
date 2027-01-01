@@ -839,17 +839,7 @@ var errNoOwnChange = fmt.Errorf("%w", errNoChange)
 // base branch had that change when the last attempt ran. A conflict then says
 // that it cannot be taken out, and not that it was never merged.
 func changeOf(ctx context.Context, c coord.Coordinator, repo string, x registry.Tx) (registry.Tx, error) {
-	none := func(base, head string) (bool, error) {
-		if base == head {
-			return true, nil
-		}
-		applied, err := mergedTree(ctx, repo, base, head)
-		if err != nil {
-			return false, err
-		}
-		before, err := git(ctx, repo, "rev-parse", "--verify", base+"^{tree}")
-		return err == nil && applied == before, err
-	}
+	none := func(base, head string) (bool, error) { return addsNothing(ctx, repo, base, head) }
 	if empty, err := none(x.BaseSHA, x.HeadSHA); err != nil || !empty {
 		return x, ctx.Err() // what is wrong with the commits is for revertTarget to say
 	}
@@ -887,6 +877,20 @@ func changeOf(ctx context.Context, c coord.Coordinator, repo string, x registry.
 	}
 	x.BaseSHA, x.HeadSHA, x.Status = last.Base, last.Head, registry.Landed
 	return x, nil
+}
+
+// addsNothing reports whether the merge of head into base has the files of
+// base: an apply of the two changed nothing.
+func addsNothing(ctx context.Context, repo, base, head string) (bool, error) {
+	if base == head {
+		return true, nil
+	}
+	applied, err := mergedTree(ctx, repo, base, head)
+	if err != nil {
+		return false, err
+	}
+	before, err := git(ctx, repo, "rev-parse", "--verify", base+"^{tree}")
+	return err == nil && applied == before, err
 }
 
 // revertTarget builds the configuration that rolls x back on the base commit

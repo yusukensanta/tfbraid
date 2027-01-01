@@ -245,7 +245,10 @@ branch ──plan──▶ review ──apply──▶ merge ──land
      `-checked` also records only a commit that follows the base commit of
      the apply, so not a branch from before the change; it does not land a
      rollback of a change that was not merged on a commit that has all of
-     that change by now, and where the clone cannot tell that, it lands with
+     that change by now. For that it fetches the commits of that change from
+     origin by their ID where the clone lacks them, as after a squash whose
+     branch was deleted; the fetch changes no branch. Where it cannot tell
+     all the same, as where origin does not give them, it lands with
      `NOT_MERGED` as a note; and it moves the record of a transaction that
      has landed only to a commit that it would land on. A change that was
      applied on the branch of another pull request is refused once that

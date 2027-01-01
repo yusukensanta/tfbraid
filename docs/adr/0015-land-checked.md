@@ -2,8 +2,10 @@
 
 Status: accepted
 
-Decided on 29 December 2026, in pull request 260 for issue 221, and on
-30 December 2026, after two reviews, in pull requests 260 and 262. Built:
+Decided on 29 December 2026, in pull request 260 for issue 221, on
+30 December 2026, after two reviews, in pull requests 260 and 262, and on
+31 December 2026 for issue 261 (amended: `land -checked` fetches, which
+narrows "tfbraid does not fetch" of DESIGN.md 13.1). Built:
 `LandOptions.Checked` in `internal/tx` (`land.go`, `landcheck.go`), the
 option `-checked` of `tfbraid land`, and the landing by `tx` of
 `action/run.sh`. Tested with git and with engines; "Tests" below names what
@@ -85,6 +87,35 @@ merging it into a branch from before that change makes no difference there.
    checkout that is behind it or lacks the change, change nothing and block
    nothing, as before.
 
+**For rule 2, the landing fetches the commits of the change that the
+rollback undid** (31 December 2026, issue 261). Where the clone lacks the
+base commit or the head commit of that change, `land -checked` fetches it
+from origin by its ID, and then asks the two questions. Where the last
+attempt of that transaction added nothing, the change is that of an earlier
+one, and its commits are fetched too. GitHub gives a commit
+by its ID while a ref has it, and keeps the head of a pull request under
+`refs/pull/N/head` after its branch is deleted. So a squash or a rebase whose
+branch was deleted is refused like a merge commit. The fetch adds objects and
+nothing else: no ref, no tag, no `FETCH_HEAD`. git asks nothing at a
+terminal, and all the fetching of one landing ends after two minutes, with
+what it started. On Windows git alone is ended then: a program that it
+started, such as `git-remote-https` or `ssh`, can live on, and `ssh` can
+still ask at the console. An ID of another length than the IDs of the
+repository have is not fetched, as git takes it for the name of a ref.
+Nothing is fetched into a shallow clone or without a remote that is called
+origin. Where the commit does not come, rule 2 still cannot tell, and the
+landing goes on with the note, which names the commit and says why.
+
+In a partial clone git fetches by itself what a command needs. git 2.45 and
+newer are told not to for the question whether a commit is there
+(`GIT_NO_LAZY_FETCH`), so that it goes through this fetch. An older git
+fetches it by itself, without these bounds. Later reads of trees and files in
+a partial clone are fetches of git as they were before.
+Nothing else of rule 2 changed, and nothing of the other rules.
+
+This amends this decision, and it narrows "tfbraid does not fetch"
+(DESIGN.md 13.1): until 31 December 2026 the binary fetched no commit.
+
 **What `-checked` does not ask: which branch is the base branch.** The clone
 does not say, and no name of a ref is read. The commit that a rollback of a
 merged change applied passes every rule before anyone merged it, and it
@@ -116,12 +147,21 @@ there.
   was written anew since the apply, and a change that was applied on the
   branch of another pull request, once that branch is merged with a squash
   or a rebase.
-- Rule 2 is effective only for a merge that the clone can see whole: a merge
-  commit, a fast-forward, or a squash or rebase whose branch still exists,
-  and only while no later commit changed the same lines. A landing by the
-  book, after the pull request of the change was closed and its branch
-  deleted, has the note every time. The order that protects is for people:
-  close the pull request, then land.
+- Rule 2 is effective only for a merge that the clone can see whole or can
+  fetch: a merge commit, a fast-forward, or a squash or rebase whose commits
+  a ref of origin still has, as `refs/pull/N/head` on GitHub, and only while
+  no later commit changed the same lines. Until 31 December 2026 the commits
+  were not fetched, and a landing by the book, after the pull request of the
+  change was closed and its branch deleted, had the note every time. It has
+  the note now only where origin does not give the commits: it has them on
+  no ref, as for a change without a pull request whose branch was deleted,
+  it gives no commit by its ID, or the clone has no credentials for it. The
+  order that protects there is for people: close the pull request, then
+  land.
+- `land -checked` reaches origin, for that one rollback and for commits that
+  the clone lacks. "tfbraid does not fetch" (DESIGN.md 13.1) stays true of
+  every name: what `-base` stands for is what the clone has, and the action
+  fetches the base branch.
 - Rule 3 can end a landing job that is run again with `-base` as `blocked`
   although the transaction has landed and nothing is wrong: the base branch
   moved, and the clone lost what the first run had, as the branch of a
@@ -149,7 +189,17 @@ there.
   the change.
 - **Refusing where rule 2 cannot tell.** It would refuse every such rollback
   whose pull request was closed and its branch deleted, which is what a
-  person is told to do.
+  person is told to do. That was so before the commits were fetched. Since
+  then it would refuse where a server does not give them, which a person
+  cannot change.
+- **The fetch in the script of the action.** The script fetches what it can
+  name: the base branch, and the head of a pull request by its number. A
+  landing by `tx` names no pull request, and the IDs of the commits are in
+  the coordinator, which the script does not read. And `land -checked` at a
+  machine would not have it.
+- **A next action `fetch` in place of the fetch.** The landing is not
+  refused for what is missing here, so the action would come after the
+  reservation is gone.
 - **The ID of a commit as `base` of a landing by `tx`.** The first form took
   it, as a landing by `pr` does. An ID is what a person who starts the run
   would type, and it names any commit of the repository.
@@ -157,7 +207,8 @@ there.
 ## Not decided
 
 - How a landing tells that a change which was rolled back was merged since,
-  where the clone does not show the merge whole (issue 261).
+  where origin gives the commits of the change no more, or a later commit
+  changed the same lines.
 - A landing of a stacked change, or after a rewritten base branch, without a
   person.
 
@@ -173,13 +224,20 @@ there.
 - `internal/tx`, `TestLandWithCheckedRefusesARollbackWhoseChangeWasMergedSince`
   and `TestLandWithCheckedOfARollbackOfNoChange`: rule 2, and what it does
   not tell.
+- `internal/tx`, `TestLandWithCheckedFetchesTheChangeThatARollbackUndid`: the
+  fetch for rule 2 after a squash and a rebase whose branch was deleted, that
+  it changes no ref, and each way in which nothing is fetched or given.
+- `internal/tx`, `TestLandWithCheckedFetchOfAnUndoneChange`: the command that
+  git gets, an ID of another length, the commits of an earlier attempt, and
+  what the log leaves out. Its test of a partial clone needs git 2.45.
 - `internal/tx`, `TestLandWithCheckedMovesARecordOnlyToWhatItChecked` and
   `TestLandWithCheckedMovesTheRecordOfARepair`: rule 3.
 - `internal/tx`, `TestLandWithCheckedTakesTheBaseBranchAtItsWord`: what the
   binary cannot refuse.
 - `cmd/tfbraid`, `TestLandOptions`, `TestLandCheckedOfARollbackOfAMergedChange`,
-  and `TestLandCheckedOfWhatCanBeChecked`: the option through the binary, the
-  last two with an engine.
+  `TestLandCheckedOfWhatCanBeChecked`, and
+  `TestLandCheckedOfARollbackWhoseChangeWasSquashedSince`: the option through
+  the binary, the last three with an engine.
 - `action`, `TestRunLandByTransaction`, `TestRunLandByTransactionPassesNothingElse`,
   `TestRunLandByTransactionNeedsAPersonToStartIt`,
   `TestRunLandByTransactionTakesTheBaseBranchAsItIsNow`,

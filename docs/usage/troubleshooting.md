@@ -322,7 +322,16 @@ The note says which of these it was:
   nothing says which commits its change is of;
 - that transaction does not say which commits its change is of;
 - the clone does not have the commits of that change, as after the branch of
-  its pull request was deleted;
+  its pull request was deleted, and origin did not give them by their ID.
+  `land -checked` fetches them by itself, and GitHub gives them while
+  `refs/pull/N/head` has them. Origin has them on no ref any more, as for a
+  change without a pull request, or gives no commit by its ID, or the clone
+  has no credentials, or origin was not reached, as for a failure of the
+  network or of DNS; the log has what git said. Or nothing was fetched: the
+  clone is shallow, or it has no remote that is called origin. Or the fetch
+  did not end in two minutes, or it brought no commit of that ID;
+- the transaction that was rolled back names a commit by an ID of another
+  length than the IDs of the repository have, which is not fetched;
 - git could not read the change from its commits in the clone;
 - that transaction was applied in attempts of commits that do not follow each
   other, so nothing says which change it stands for;
