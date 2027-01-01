@@ -29,10 +29,11 @@ TFBRAID_TEST_ENGINE=tofu go test ./internal/engine ./internal/tx ./cmd/tfbraid
 With an engine, the tests of `internal/tx` run in as many processes as the
 machine has processors, each test with its environment and working directory to
 itself, as in one process (`internal/tx/processes_test.go`). On four processors
-the package took 1539 seconds in one process with OpenTofu 1.13.11, and 741
-seconds in four, each time alone on the machine (1 January 2027). What a process
-prints shows when it ends. `TFBRAID_TEST_PROCESSES=1` runs them in one; so do
-`-run` and the options that measure.
+the package took 1595 seconds in one process with OpenTofu 1.13.11, and 785
+seconds in four, each time alone on the machine (1 January 2027). The peak of
+the anonymous memory of all its processes, engines included, was 163 MiB and
+227 MiB. What a process prints shows when it ends.
+`TFBRAID_TEST_PROCESSES=1` runs them in one; so do `TFBRAID_TEST_MOTO`, `-run` and the options that measure.
 
 The tests of `plan -isolate` need Linux and user namespaces. Where a machine
 does not allow them, `go test ./...` skips these tests, and a run with an engine
