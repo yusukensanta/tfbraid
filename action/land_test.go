@@ -241,6 +241,9 @@ git -c protocol.file.allow=always submodule --quiet add "$PWD-sub" sub && git co
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAction(t, tt.command)
+			if tt.command == "apply" {
+				a.env["INPUT_AUTO_APPROVE"] = "true"
+			}
 			dir := t.TempDir()
 			sh(t, dir, "git clone -q file://"+remote+" . && git -c protocol.file.allow=always submodule --quiet update --init && git config protocol.file.allow always && git -C sub config protocol.file.allow always")
 			sh(t, remote, `git -C "$PWD-sub" commit -q --allow-empty -m 'for `+name+`' && git -C sub fetch -q && git -C sub checkout -q origin/main && git commit -qam 'move the submodule' && git -C "$PWD-sub" reset -q --hard HEAD~1`)
@@ -338,6 +341,9 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			a := newAction(t, tt.command)
+			if tt.command == "apply" {
+				a.env["INPUT_AUTO_APPROVE"] = "true"
+			}
 			dir := t.TempDir()
 			// As a job has it: one commit behind, and on no branch.
 			sh(t, dir, "git clone -q file://"+remote+" . && git checkout -q --detach HEAD~1 && git branch -D -q main && git update-ref refs/remotes/origin/main HEAD"+
@@ -502,6 +508,9 @@ func TestRunTakesTheBaseOfTheUsualJobs(t *testing.T) {
 					sh(t, remote, "git commit -q --allow-empty -m three")
 					a := newAction(t, command)
 					a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, base, ""
+					if command == "apply" {
+						a.env["INPUT_AUTO_APPROVE"] = "true"
+					}
 					out, code := a.run()
 					args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
 					if depth != "" && (command == "plan" || command == "apply") {

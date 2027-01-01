@@ -100,9 +100,9 @@ action builds from source at the pinned commit.
 | `unfinished` | land | `true` lands a transaction whose apply did not finish (`-unfinished`). For a run that a person starts for one transaction. Refused with `tx` |
 | `unmerged` | land | `true` lands although the base branch does not have the change that was applied (`-unmerged`). For a run that a person starts for one transaction. Refused with `tx` |
 | `skip-outputs` | land | `true` releases without bringing outputs up to date (`-skip-outputs`) |
-| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
+| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head`. Apply needs it or `auto-approve`: without either, a digest of white space alone included, the action refuses with exit code 1 before it runs the command, and nothing is planned. Give the digest of the approved plan, which `command: plan` made in a job without the credentials of an apply. `tfbraid apply` at a command line [answers such a run with the digest](../usage.md); the action does not, since that plans the head of the pull request in the job of the apply |
 | `digest` | rollback | the digest of the plan of the rollback, `sha256:` and 64 digits, as a run without it gave it as its output. Without it the rollback is planned and nothing is applied; with it that plan is applied, and no other |
-| `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is. A rollback is refused with it: the action applies one by its digest only |
+| `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is. Together with `digest` tfbraid ends with an error, and nothing is planned. A rollback is refused with it: the action applies one by its digest only |
 | `wait` | apply, rollback | how long to queue, such as `15m`. Nothing is waited for where a transaction in the way is QUARANTINED: the step ends at once, with `recover` as the next action |
 | `actor` | apply, land, reconcile with `apply-base`, recover, rollback | `kind:name`; default: the login that started the workflow, as `human:NAME`, or as `agent:NAME` where the login ends in `[bot]` |
 | `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
@@ -216,8 +216,8 @@ other `blocked` of a plan follows `fail-on-blocked`, which is `false` by default
 for plan: there the result says what stands in the way of an apply.
 
 **Where the action refuses before it runs the command**, as for a shallow clone,
-a `base` of another form, or a `tfbraid` that an earlier step installed and that
-is too old, the step fails with exit code 1. The outputs `result` is `error` and
+a `base` of another form, an apply without `digest` and without `auto-approve`,
+or a `tfbraid` that an earlier step installed and that is too old, the step fails with exit code 1. The outputs `result` is `error` and
 `exit-code` is `1`, and for plan, apply, land, status, reconcile, recover, and
 rollback the outputs `report` and `comment-file` are files as after any error,
 with what was wrong in the field `error` of the report. The log of the step has

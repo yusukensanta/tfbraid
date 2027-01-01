@@ -74,6 +74,74 @@ func TestRunApplyWithDigestNeedsTheCommit(t *testing.T) {
 	}
 }
 
+// An apply that has no approval is refused by the script, and tfbraid is not
+// started for it: tfbraid would plan the head of the pull request with the
+// credentials of the apply, to answer with the digest to approve.
+func TestRunApplyNeedsAnApproval(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]map[string]string{
+		"nothing":                {},
+		"a commit and no digest": {"INPUT_HEAD": approvedCommit},
+		"a digest of space":      {"INPUT_DIGEST": " \t\n "},
+		"auto-approve not set":   {"INPUT_AUTO_APPROVE": ""},
+		"auto-approve not true":  {"INPUT_AUTO_APPROVE": "True"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAction(t, "apply")
+			for k, v := range set {
+				a.env[k] = v
+			}
+			out, code := a.run()
+			if args := a.read("args"); code != 1 || args != "" || !strings.Contains(out, "::error title=tfbraid::command apply needs an approval") {
+				t.Fatalf("exit %d, arguments of tfbraid: %q\n%s", code, args, out)
+			}
+			outputs := outputsOf(a)
+			if outputs["result"] != "error" || outputs["exit-code"] != "1" || outputs["digest"] != "" || outputs["commit"] != "" {
+				t.Errorf("outputs: %q", outputs)
+			}
+			followsSchema(t, []byte(a.read("tfbraid-apply-report.json")))
+			if md := a.read("tfbraid-apply-comment.md"); outputs["comment-file"] == "" || !strings.Contains(md, "needs an approval") {
+				t.Errorf("comment: %q", md)
+			}
+		})
+	}
+
+	for name, set := range map[string]struct{ name, value, want string }{
+		"a digest":     {"INPUT_DIGEST", approvedDigest, " -digest " + approvedDigest},
+		"auto-approve": {"INPUT_AUTO_APPROVE", "true", " -auto-approve"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newAction(t, "apply")
+			a.env[set.name] = set.value
+			out, code := a.run()
+			if args := a.read("args"); code != 0 || !strings.HasPrefix(args, "apply ") || !strings.Contains(args, set.want) {
+				t.Errorf("exit %d, arguments of tfbraid: %q\n%s", code, args, out)
+			}
+		})
+	}
+
+	// A run without a digest is how the action plans a rollback and a repair
+	// of the base branch for their approval: these go on to tfbraid.
+	for command, set := range map[string]map[string]string{
+		"rollback":  {},
+		"reconcile": {"INPUT_APPLY_BASE": "true", "INPUT_BASE": ""},
+	} {
+		t.Run(command+" without a digest", func(t *testing.T) {
+			t.Parallel()
+			a := newAction(t, command)
+			for k, v := range set {
+				a.env[k] = v
+			}
+			out, code := a.run()
+			if args := a.read("args"); code != 0 || !strings.HasPrefix(args, command+" ") {
+				t.Errorf("exit %d, arguments of tfbraid: %q\n%s", code, args, out)
+			}
+		})
+	}
+}
+
 // The plan gives the commit that it was made of as an output, beside the
 // digest: the two that an approval passes on to the apply.
 func TestRunGivesTheCommitOfThePlan(t *testing.T) {

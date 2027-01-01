@@ -492,7 +492,7 @@ func TestRunRecoverDoesNotUseFailOnBlocked(t *testing.T) {
 	// For an apply the input still decides.
 	a := newAction(t, "apply")
 	a.stub(3)
-	a.env["INPUT_FAIL_ON_BLOCKED"] = "false"
+	a.env["INPUT_FAIL_ON_BLOCKED"], a.env["INPUT_AUTO_APPROVE"] = "false", "true"
 	if out, code := a.run(); code != 0 {
 		t.Errorf("an apply that is blocked, with fail-on-blocked false: exit %d\n%s", code, out)
 	}

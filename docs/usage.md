@@ -169,6 +169,25 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    a branch whose name looks like an ID, and the ID of an annotated tag, are
    refused as well. `-auto-approve`, which approves no plan, takes any name.
 
+   Without `-digest` and without `-auto-approve`, apply plans the change and
+   stops, as `rollback` and `reconcile -apply` do: the result is `blocked`,
+   the exit code 3, and the finding `PLAN_CHANGED` says that the apply was
+   given no approval. The report has the writes of the plan, `head_sha`,
+   `transaction.plan_digest`, and `apply_command`, and the next action
+   `reapprove` has that apply as its `command`
+   ([example](spec/examples/apply-not-approved.json)). Nothing is reserved or
+   applied. It is no forecast, as the report of `tfbraid plan` is: what other
+   transactions hold is not looked at, so an approved apply can still wait or be
+   refused. `-head` can be a name for this run, since no approval binds a
+   commit yet: the run plans whatever the name stands for, and so runs the
+   providers and the external programs of that commit with its credentials.
+   Where those are the credentials of an apply, plan with `tfbraid plan` and
+   read-only credentials instead. The GitHub Action refuses an apply without either
+   before it runs tfbraid. A change with nothing to do has nothing to approve, and ends
+   with 0. `-digest` and `-auto-approve` together are an error, for apply,
+   rollback, and reconcile alike: a digest approves one plan, and
+   `-auto-approve` whatever the plan is.
+
    tfbraid plans again and applies only if the digest is the same. If the
    pull request, a provider version, a downloaded module, or what a filter of
    git made of a file changed since the approval, it is not: the answer is

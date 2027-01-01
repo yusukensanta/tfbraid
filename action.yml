@@ -82,7 +82,8 @@ inputs:
   digest:
     description: >-
       For apply, the plan digest that was approved, from the output of plan, together with head:
-      a digest is the approval of one commit. For reconcile with apply-base, the digest of the
+      a digest is the approval of one commit. Apply needs it, or auto-approve: without either the
+      step is refused and nothing is planned. For reconcile with apply-base, the digest of the
       repair, from the output of an earlier run. For rollback, the digest of the plan of the
       rollback, sha256: and 64 digits, from the output of a run without one: with it the rollback
       is applied, without it only planned. For merge after an approval by a comment it is

@@ -915,12 +915,16 @@ request. Until then no other change can touch what this one wrote.
 An approval is of a plan and of the commit that it was made of. With -digest,
 give that commit with -head, by its full ID: the report of the plan has it as
 head_sha, and its comment shows it beside the digest. A branch or another name
-is refused, because it can stand for another commit by now.`, stdout, stderr)
+is refused, because it can stand for another commit by now.
+
+Without -digest and -auto-approve it plans the change and shows the plan, with
+the commit and the digest to approve, and reserves and applies nothing: the
+exit code is 3. -digest and -auto-approve exclude each other.`, stdout, stderr)
 	var opt tx.ApplyOptions
 	c.change(&opt.PlanOptions)
 	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan has this `digest`, as printed by plan: the plan that was approved. "+
 		"It is the digest of one commit, which -head has to name by its full ID")
-	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now, of whatever commit -head stands for")
+	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now, of whatever commit -head stands for; not together with -digest")
 	spanVar(c.flags, &opt.Wait, "wait", true, "how long to queue while another transaction is in the way, as a `time` such as 15m or 1d (default: not at all)")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")
@@ -939,8 +943,8 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 		if opt.Registry.Lease < time.Second {
 			return report.Report{}, errors.New("-lease must be at least 1s")
 		}
-		if opt.Digest == "" && !opt.AutoApprove {
-			return report.Report{}, errors.New("give the approved plan with -digest, or -auto-approve")
+		if opt.Digest != "" && opt.AutoApprove {
+			return report.Report{}, tx.ErrDigestAndAuto
 		}
 		// Before the configuration of the base commit is read and before
 		// the coordinator is opened, which can create a file or a key.
@@ -1154,6 +1158,7 @@ Undoes what a transaction wrote, as a transaction of its own: it applies the
 configuration that the base branch has without the change of the transaction,
 with the reservation and the approval of any apply. Without -digest and
 -auto-approve it plans the rollback and shows it, with the digest to approve.
+-digest and -auto-approve exclude each other.
 
 It refuses while a later transaction reads or changes what the transaction
 wrote: roll those back first, the newest first. It refuses a write that cannot
@@ -1176,7 +1181,7 @@ in the repository.`, stdout, stderr)
 	c.inputs(&opt.Inputs, &opt.DefaultInputs)
 	c.leaveLFS = &opt.LeaveLFS
 	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan of the rollback has this `digest`, as an earlier run printed it: the plan that was approved")
-	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan of the rollback is now")
+	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan of the rollback is now; not together with -digest")
 	c.flags.Func("accept-loss", "undo the write of this resource `address` although that loses something, such as the data or the ID of an object "+
 		"that is created again; may be given more than once", func(address string) error {
 		opt.AcceptLoss = append(opt.AcceptLoss, address)
@@ -1191,6 +1196,9 @@ in the repository.`, stdout, stderr)
 			return report.Report{}, errors.New("name the transaction")
 		}
 		opt.TxID = rest[0]
+		if opt.Digest != "" && opt.AutoApprove {
+			return report.Report{}, tx.ErrDigestAndAuto
+		}
 		var err error
 		if opt.Actor, err = parseActor(*actor); err != nil {
 			return report.Report{}, err
@@ -1229,7 +1237,7 @@ With -apply, the base branch is applied where a resource is not as it wants
 it, as one transaction with the reservation and the approval of any apply.
 What a transaction holds is left out. Without -digest and -auto-approve the
 repair is planned and shown, with the digest to approve, and the exit code
-is 3.
+is 3. -digest and -auto-approve exclude each other.
 
 An entry stays, with exit code 4, where the base branch gives the provider of a
 resource other settings than it was last read with, and the object may be where
@@ -1251,7 +1259,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 	c.flags.BoolVar(&opt.Apply, "apply", false, "apply the base branch where a resource is not as its configuration wants it; "+
 		"without -digest and -auto-approve, only plan that and print the digest")
 	c.flags.StringVar(&opt.Digest, "digest", "", "with -apply: apply only if the plan of the repair has this `digest`, as an earlier run printed it: the plan that was approved")
-	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "with -apply: apply whatever the plan of the repair is now")
+	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "with -apply: apply whatever the plan of the repair is now; not together with -digest")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "with -apply: apply with an engine newer than any that tfbraid was tested with")
 	c.flags.Func("accept-loss", "for a resource `address` whose entry the run keeps because its object may be where the provider looked before: "+
 		"believe what the base branch finds, and let the state follow. Repeat it for each. Look for the object first", func(address string) error {
@@ -1269,6 +1277,8 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 			return report.Report{}, errors.New("-apply and -dry-run exclude each other: a dry run changes nothing")
 		case !opt.Apply && (opt.Digest != "" || opt.AutoApprove):
 			return report.Report{}, errors.New("-digest and -auto-approve approve what -apply does: give -apply with them")
+		case opt.Digest != "" && opt.AutoApprove:
+			return report.Report{}, tx.ErrDigestAndAuto
 		case !opt.Apply && opt.KeepState != "":
 			// The option, not yet the setting of the file, which is for
 			// every command that applies and says nothing about this run.

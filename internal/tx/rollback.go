@@ -105,6 +105,9 @@ func Rollback(ctx context.Context, opt RollbackOptions) (out report.Report, _ er
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
 	}
+	if opt.Digest != "" && opt.AutoApprove {
+		return report.Report{}, ErrDigestAndAuto
+	}
 	// As for an apply: before anything is planned.
 	keep := opt.apply()
 	if rep, refused, err := keep.refuseKeepState(ctx, "rollback"); refused || err != nil {

@@ -143,10 +143,7 @@ func Plan(ctx context.Context, opt PlanOptions) (out report.Report, _ error) {
 		}
 		// What an approval of this plan is passed on as: the digest, and the
 		// commit that it is the digest of.
-		rep.ApplyCommand = []string{"tfbraid", "apply", "-head", rep.HeadSHA, "-digest", tx.PlanDigest}
-		for _, a := range p.bound.lost { // the digest is of these, too
-			rep.ApplyCommand = append(rep.ApplyCommand, "-accept-loss", a)
-		}
+		rep.ApplyCommand = approvedBy(rep.HeadSHA, tx.PlanDigest, p.bound.lost)
 	}
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
